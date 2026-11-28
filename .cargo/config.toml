@@ -1,0 +1,5 @@
+# Windows executables link the C runtime statically, so latticelog.exe runs on machines without the Visual C++
+# Redistributable (Windows Server Core containers, fresh installs). Cargo reads this file for every build started
+# inside the repository, with or without --manifest-path.
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]

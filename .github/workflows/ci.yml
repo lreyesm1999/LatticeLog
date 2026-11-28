@@ -210,6 +210,7 @@ jobs:
           cargo build --locked --release --features server-pilot --bin latticelog --manifest-path "$CRATE"
           cli() { tools/llog-scan-rust/target/release/latticelog "$@"; }
           cli demo demo-store
+          mkdir -p drill
           cli backup demo-store drill/backup
           cli export drill/backup --format llog-jsonl --output drill/expected.jsonl
       - uses: actions/upload-artifact@v7
