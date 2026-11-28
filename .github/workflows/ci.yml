@@ -60,8 +60,12 @@ jobs:
         shell: bash
         run: |
           cargo +1.100.0 build --locked --release --features server-pilot --lib --manifest-path tools/llog-scan-rust/Cargo.toml
-          lib="$(ls tools/llog-scan-rust/target/release/llog_scan.dll tools/llog-scan-rust/target/release/libllog_scan.so \
-            tools/llog-scan-rust/target/release/libllog_scan.dylib 2>/dev/null | head -n 1)"
+          # Each OS builds one of these names.
+          lib=""
+          for name in llog_scan.dll libllog_scan.so libllog_scan.dylib; do
+            if [ -f "tools/llog-scan-rust/target/release/$name" ]; then lib="tools/llog-scan-rust/target/release/$name"; fi
+          done
+          test -n "$lib"
           path="$(cygpath -w "$PWD/$lib" 2>/dev/null || echo "$PWD/$lib")"
           LATTICELOG_TEST_NATIVE_ENGINE="$path" dotnet test LatticeLog.sln -c Release --no-build \
             --filter "FullyQualifiedName~Native_engine"
