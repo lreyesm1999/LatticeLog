@@ -14,6 +14,11 @@ updates:
     directory: /sdks/typescript
     schedule:
       interval: weekly
+    ignore:
+      # The SDK supports Node.js 20 and later: its type definitions stay on the oldest supported major, so code
+      # cannot use an API that Node 20 lacks. Raise it together with engines.node.
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
     open-pull-requests-limit: 5
   - package-ecosystem: github-actions
     directory: /
