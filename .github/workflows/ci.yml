@@ -129,16 +129,20 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Rust toolchain
+        if: runner.os == 'Windows'
         shell: bash
         run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal && rustup default "$RUST_TOOLCHAIN"
-      - name: Release build
+      - name: Release build (Windows)
+        if: runner.os == 'Windows'
         shell: bash
         run: |
           cargo build --locked --release --features server-pilot --bin latticelog --manifest-path "$CRATE"
           mkdir -p native
-          cp tools/llog-scan-rust/target/release/latticelog* native/ 2>/dev/null || true
-          rm -f native/*.d native/*.pdb
+          cp tools/llog-scan-rust/target/release/latticelog.exe native/
           ls -la native
+      - name: Release build (Linux, inside Debian 12 as the release does; checks it runs cleanly there)
+        if: runner.os == 'Linux'
+        run: sh scripts/build-linux.sh native/latticelog
       - name: Store commands on the release binary
         if: runner.os == 'Linux'
         run: |

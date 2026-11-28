@@ -33,15 +33,20 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Rust toolchain
+        if: runner.os == 'Windows'
         shell: bash
         run: rustup toolchain install 1.100.0 --profile minimal && rustup default 1.100.0
-      - name: Release build with the tag's version
+      - name: Release build with the tag's version (Windows)
+        if: runner.os == 'Windows'
         shell: bash
         run: |
           export LATTICELOG_VERSION="${GITHUB_REF_NAME#v}"
           cargo build --locked --release --features server-pilot --bin latticelog             --manifest-path tools/llog-scan-rust/Cargo.toml
           mkdir -p dist
           cp "tools/llog-scan-rust/target/release/${{ matrix.file }}" "dist/${{ matrix.asset }}"
+      - name: Release build with the tag's version (Linux, inside Debian 12 for a glibc 2.36 baseline)
+        if: runner.os == 'Linux'
+        run: LATTICELOG_VERSION="${GITHUB_REF_NAME#v}" sh scripts/build-linux.sh "dist/${{ matrix.asset }}"
       - name: The executable reports the tag's version
         shell: bash
         run: |
