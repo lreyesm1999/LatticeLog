@@ -337,7 +337,18 @@ impl Host {
             lock_files.push(paths.legacy_lock.clone());
         }
         for file in lock_files {
-            match take_lock(&file)? {
+            // A service that was just told to stop (`service restart`, a client restarting it) stops answering
+            // before its process exits and drops the lock: wait for it while nothing answers, rather than refusing.
+            let waited = Instant::now();
+            let mut lock = take_lock(&file)?;
+            while lock.is_none()
+                && waited.elapsed() < Duration::from_secs(10)
+                && running(&layout).is_none()
+            {
+                thread::sleep(Duration::from_millis(100));
+                lock = take_lock(&file)?;
+            }
+            match lock {
                 Some(lock) => locks.push(lock),
                 None => {
                     let detail = Endpoint::find(&layout)
