@@ -70,6 +70,14 @@ public sealed class LatticeLoggerOptions
     /// <summary>Internal diagnostics sink. Never routed back into the logger (no recursion, P14-T07).</summary>
     public Action<string>? InternalDiagnostics { get; set; }
 
+    /// <summary>
+    /// Opt-in native engine for <see cref="LatticeLogger.CreateLocal"/>: the path of a trusted native writer library
+    /// (<c>llog_scan.dll</c>, <c>libllog_scan.so</c> or <c>libllog_scan.dylib</c> built from tools/llog-scan-rust with
+    /// the <c>server-pilot</c> feature). Null (default): the <c>LATTICELOG_NATIVE_ENGINE</c> environment variable, else
+    /// the managed writer. Both write the same store format.
+    /// </summary>
+    public string? NativeEngineLibrary { get; set; }
+
     internal TimeSpan EffectiveBatchDelay => BatchMaxDelay ?? Durability switch
     {
         DurabilityMode.Fast => TimeSpan.FromMilliseconds(100),

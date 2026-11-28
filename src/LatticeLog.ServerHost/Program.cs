@@ -22,6 +22,7 @@ if (data is null || tokens is null)
 {
     Console.Error.WriteLine("usage: latticelog-server --data <dir> --tokens <tokens.json> [--listen <url>] [--cert <pfx>] [--allow-insecure-http]");
     Console.Error.WriteLine("                         [--backup-dir <dir>] [--metrics-anonymous] [--replicate-to <url>]");
+    Console.Error.WriteLine("                         [--rust-search-library <path>] [--no-active-block-index]");
     Console.Error.WriteLine("       latticelog-server hash-token <secret>");
     return 2;
 }
@@ -40,6 +41,12 @@ var options = new ServerOptions
     Replication = replicaUrl is null ? null : new ReplicationOptions { Target = new Uri(replicaUrl), Token = replicaToken! },
     DataDirectory = data,
     Tokens = TokenStore.FromFile(tokens),
+    RustSearchLibrary = Opt("rust-search-library", "LATTICELOG_RUST_SEARCH_LIBRARY"),
+    Query = new QueryLimits
+    {
+        UseActiveBlockIndex = !args.Contains("--no-active-block-index")
+        && Environment.GetEnvironmentVariable("LATTICELOG_DISABLE_ACTIVE_BLOCK_INDEX") != "1"
+    },
     IngestTemplate = new IngestServiceOptions { StoreDirectory = "", Diagnostics = m => Console.Error.WriteLine(m) },
     Url = Opt("listen", "LATTICELOG_LISTEN") ?? "http://127.0.0.1:7400",
     CertificatePath = Opt("cert", "LATTICELOG_CERT"),

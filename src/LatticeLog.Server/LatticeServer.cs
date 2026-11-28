@@ -25,6 +25,8 @@ public sealed record QueryLimits
     /// <summary>Records a single request may decode; beyond it the answer is marked partial.</summary>
     public long MaxScannedRecords { get; init; } = 20_000_000;
     public int MaxPageSize { get; init; } = 1_000;
+    /// <summary>Prune active blocks from the colocated writer's exact directory for search requests.</summary>
+    public bool UseActiveBlockIndex { get; init; } = true;
     public long MaxExportRecords { get; init; } = 1_000_000;
     public TimeSpan CursorTtl { get; init; } = TimeSpan.FromHours(1);
 }
@@ -38,6 +40,8 @@ public sealed record ServerOptions
     public IngestServiceOptions IngestTemplate { get; init; } = new() { StoreDirectory = "" };
     public IngestLimits Limits { get; init; } = new();
     public QueryLimits Query { get; init; } = new();
+    /// <summary>Optional path to a trusted experimental Rust projector library for sealed indexed searches.</summary>
+    public string? RustSearchLibrary { get; init; }
     /// <summary>For example <c>https://0.0.0.0:7400</c> or <c>http://127.0.0.1:0</c> (0 = any free port).</summary>
     public string Url { get; init; } = "http://127.0.0.1:7400";
     public string? CertificatePath { get; init; }
@@ -70,6 +74,7 @@ public sealed partial class LatticeServer : IAsyncDisposable
     private readonly SemaphoreSlim _querySlots;
     private readonly ConcurrentDictionary<string, int> _queriesPerToken = new(StringComparer.Ordinal);
     private readonly AuditLog _audit;
+    private RustSearchProjector? _rustSearch;
     private Replicator? _replicator;
 
     private LatticeServer(WebApplication app, ServerOptions options)
@@ -77,7 +82,10 @@ public sealed partial class LatticeServer : IAsyncDisposable
         _app = app;
         _options = options;
         _quota = options.QuotaClock is { } clock ? new QuotaLimiter { Clock = clock } : new QuotaLimiter();
-        _namespaces = new NamespaceRegistry(options.DataDirectory, options.IngestTemplate);
+        _namespaces = new NamespaceRegistry(options.DataDirectory, options.IngestTemplate with
+        {
+            Store = options.IngestTemplate.Store with { PublishActiveDirectory = options.Query.UseActiveBlockIndex },
+        });
         _cursors = CursorSigner.FromDataDirectory(options.DataDirectory, options.Query.CursorTtl);
         _querySlots = new SemaphoreSlim(options.Query.MaxConcurrentQueries);
         _audit = new AuditLog(options.DataDirectory);
@@ -123,16 +131,26 @@ public sealed partial class LatticeServer : IAsyncDisposable
         });
         var app = builder.Build();
         var server = new LatticeServer(app, options);
-        app.MapPost(IngestProtocol.Path, (RequestDelegate)server.HandleIngestAsync);
-        app.MapGet("/v1/health", (RequestDelegate)server.HandleHealthAsync);
-        server.MapReadApi(app);
-        server.MapAdminApi(app);
-        server.MapOps(app);
-        await app.StartAsync().ConfigureAwait(false);
-        if (options.Replication is { } repl) server._replicator = new Replicator(server._namespaces, repl, server.Diagnose);
-        var bound = app.Urls.First();
-        server.BaseAddress = new Uri(bound.Replace("[::]", "127.0.0.1", StringComparison.Ordinal).Replace("0.0.0.0", "127.0.0.1", StringComparison.Ordinal));
-        return server;
+        try
+        {
+            if (options.RustSearchLibrary is not null)
+                server._rustSearch = new RustSearchProjector(options.RustSearchLibrary);
+            app.MapPost(IngestProtocol.Path, (RequestDelegate)server.HandleIngestAsync);
+            app.MapGet("/v1/health", (RequestDelegate)server.HandleHealthAsync);
+            server.MapReadApi(app);
+            server.MapAdminApi(app);
+            server.MapOps(app);
+            await app.StartAsync().ConfigureAwait(false);
+            if (options.Replication is { } repl) server._replicator = new Replicator(server._namespaces, repl, server.Diagnose);
+            var bound = app.Urls.First();
+            server.BaseAddress = new Uri(bound.Replace("[::]", "127.0.0.1", StringComparison.Ordinal).Replace("0.0.0.0", "127.0.0.1", StringComparison.Ordinal));
+            return server;
+        }
+        catch
+        {
+            await server.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
     }
 
     private void Diagnose(string message)
@@ -354,6 +372,7 @@ public sealed partial class LatticeServer : IAsyncDisposable
         if (_replicator is not null) await _replicator.DisposeAsync().ConfigureAwait(false);
         await _app.StopAsync().ConfigureAwait(false);
         await _app.DisposeAsync().ConfigureAwait(false);
+        _rustSearch?.Dispose();
         _namespaces.Abort();
         await _audit.DisposeAsync().ConfigureAwait(false);
     }
@@ -367,6 +386,7 @@ public sealed partial class LatticeServer : IAsyncDisposable
         if (_replicator is not null) await _replicator.DisposeAsync().ConfigureAwait(false);
         await _app.StopAsync().ConfigureAwait(false);
         await _app.DisposeAsync().ConfigureAwait(false);
+        _rustSearch?.Dispose();
         _namespaces.Dispose();
         _querySlots.Dispose();
         await _audit.DisposeAsync().ConfigureAwait(false);

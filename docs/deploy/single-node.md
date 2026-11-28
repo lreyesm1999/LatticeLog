@@ -1,6 +1,6 @@
 # Single-node deployment (P17-T15)
 
-One machine, no Kubernetes. `latticelog-server` receives data from forwarders and serves queries.
+One machine, no Kubernetes. The native Rust `latticelog-server` receives data from forwarders and serves queries.
 
 ## 1. Prepare
 
@@ -17,14 +17,20 @@ One machine, no Kubernetes. `latticelog-server` receives data from forwarders an
 
 ## 2. Start
 
-Binary:
+Build the native binary from the repository root with the same Rust toolchain used in the image.
+
+```bash
+cargo +1.100.0 build --locked --release --manifest-path tools/llog-scan-rust/Cargo.toml --features server-pilot --bin latticelog-server
+```
+
+Run the binary from `tools/llog-scan-rust/target/release/`:
 
 ```bash
 export LATTICELOG_CERT_PASSWORD='…'
 latticelog-server --data /srv/latticelog --tokens /etc/latticelog/tokens.json --listen https://0.0.0.0:7400 --cert /etc/latticelog/server.pfx
 ```
 
-Container (`deploy/Dockerfile`, a *chiseled* image with no shell and a non-root user):
+Container (`deploy/Dockerfile`, with UID and GID 1654):
 
 ```bash
 docker build -f deploy/Dockerfile -t latticelog-server:dev .
@@ -44,17 +50,20 @@ README). If the server is unavailable, data waits on the application's disk, whi
 ## 4. Operations
 
 - **Rotating tokens**: add the new token to the file, switch the clients, then remove the old one. No restart needed.
-- **Upgrading**: stop, replace the binary or image, and start. On startup every namespace is recovered and
-  deduplication is rebuilt from the data, so forwarders can retry without creating duplicates.
+- **Upgrading**: stop the old server, preserve the data directory and configuration, then start the new binary or
+  image. Recovery and deduplication run as namespaces are opened. Store format, event references, and producer
+  acknowledgements carry over from the managed server. Start a new search to replace any managed pagination cursor.
+  The managed host in `src/LatticeLog.ServerHost` can reopen the data directory after the native server stops.
 - **Backups**: hot, with `POST /v1/admin/backup?ns=…` (start with `--backup-dir`) or `latticelog backup`; every copy is
   verified. Also keep `server.key` and the tokens file. Details and restore in `docs/operations/runbook.md`.
 - **Retention, compaction, verification and privacy erasure**: online, without stopping, with `POST /v1/admin/…`
   (`specs/server-api.md` §5). Offline, `latticelog retention|compact|verify` still exist.
 - **Metrics**: `GET /metrics` (Prometheus, admin token). **Console**: `https://host:7400/ui`. **Audit log**:
   `data/audit/`.
-- **Capacity**: one writer thread per namespace. On the reference machine, ~300–600k records/s of ingestion with a
-  few producers (`reports/ingest-v1.md`). Heavy queries compete for CPU with ingestion; if ingestion takes priority,
-  lower `MaxConcurrentQueries`.
+- **Capacity**: writes are serialized within each namespace. The native host defaults to eight concurrent reads,
+  with at most four per token. Use `--max-readers` to tune the global limit. The
+  [mixed workload results](../../tools/llog-scan-rust/README.md#schema-backed-workload) report durable ingestion
+  with concurrent searches.
 
 ## 5. Known limits
 

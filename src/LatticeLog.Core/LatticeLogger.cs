@@ -80,6 +80,12 @@ public sealed class LatticeLogger : ILatticeLogger, IDisposable, IAsyncDisposabl
         var options = new LatticeLoggerOptions();
         configure?.Invoke(options);
         options.Validate();
+        var native = options.NativeEngineLibrary ?? Environment.GetEnvironmentVariable("LATTICELOG_NATIVE_ENGINE");
+        if (native is { Length: > 0 })
+        {
+            options.InternalDiagnostics?.Invoke($"native engine: {native}");
+            return new LatticeLogger(NativeStoreSink.Open(directory, native), options);
+        }
         var store = StoreWriter.Open(directory, storeOptions);
         foreach (var r in store.Recovery)
             options.InternalDiagnostics?.Invoke($"recovered segment {r.SegmentId}: truncated {r.TruncatedBytes} bytes, {r.Issues.Count} issues");

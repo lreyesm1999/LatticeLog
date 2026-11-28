@@ -1,11 +1,29 @@
 using LatticeLog.Storage;
 using LatticeLog.Storage.Codecs;
 using LatticeLog.Storage.Format;
+using LatticeLog.Storage.Json;
 
 namespace LatticeLog.Tests;
 
 public class FormatTests
 {
+    [Fact]
+    public void Friendly_messages_apply_schema_sensitivity_to_placeholders()
+    {
+        var record = new LogRecord
+        {
+            Event = new EventDescriptor(1, "work", 1, Severity.Info, "Route {routing}, region {region}",
+                [new("routing", ValueKind.String, Sensitivity.Secret), new("region", ValueKind.String)]),
+            Attributes = [new("routing", "private-value"), new("region", "west")],
+        };
+        var json = CanonicalJson.ToFriendlyJson(record, "store");
+        Assert.DoesNotContain("private-value", json);
+        using var result = System.Text.Json.JsonDocument.Parse(json);
+        Assert.Equal("Route [REDACTED], region west", result.RootElement.GetProperty("message").GetString());
+        Assert.Equal("Route private-value, region west", CanonicalJson.RenderTemplate(record.Event.MessageTemplate!,
+            record, new FriendlyOptions { Redaction = RedactionPolicy.None }));
+    }
+
     public static IEnumerable<object[]> CodecMatrix()
     {
         foreach (var c in new[] { CodecId.Raw, CodecId.Structural, CodecId.Contextual })

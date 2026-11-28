@@ -122,7 +122,6 @@ public sealed partial class LatticeServer
     private QueryRequest Scope(ReadContext rc, int limitDefault)
     {
         var q = rc.Query;
-        var now = UnixTime.NowUnixNanos();
         var order = q["order"].ToString() switch
         {
             "" or "asc" => SortOrder.Ascending,
@@ -130,6 +129,8 @@ public sealed partial class LatticeServer
             _ => throw new ArgumentException("'order' must be asc or desc"),
         };
         var cursor = q["cursor"].ToString();
+        var engineCursor = cursor.Length == 0 ? null : _cursors.Verify(rc.Namespace, rc.Token.Id, cursor);
+        var now = Cursor.GetReferenceTime(engineCursor) ?? UnixTime.NowUnixNanos();
         return new QueryRequest
         {
             Where = q["where"].ToString() is { Length: > 0 } w ? w : null,
@@ -137,7 +138,8 @@ public sealed partial class LatticeServer
             UntilUnixNanos = TimeArg(q, "until", now),
             Limit = IntArg(q, "limit", limitDefault, 1, _options.Query.MaxPageSize),
             Order = order,
-            Cursor = cursor.Length == 0 ? null : _cursors.Verify(rc.Namespace, rc.Token.Id, cursor),
+            Cursor = engineCursor,
+            ReferenceTimeUnixNanos = now,
             Timeout = rc.Timeout,
             MaxScannedRecords = _options.Query.MaxScannedRecords,
         };
@@ -166,6 +168,8 @@ public sealed partial class LatticeServer
         w.WriteNumber("segments_scanned", res.Stats.SegmentsScanned);
         w.WriteNumber("blocks_scanned", res.Stats.BlocksScanned);
         w.WriteNumber("blocks_pruned", res.Stats.BlocksPruned);
+        w.WriteNumber("active_blocks_pruned", res.Stats.ActiveBlocksPruned);
+        w.WriteNumber("active_segments_indexed", res.Stats.ActiveSegmentsIndexed);
         w.WriteNumber("records_decoded", res.Stats.RecordsDecoded);
         w.WriteNumber("elapsed_ms", Math.Round(res.Stats.ElapsedMs, 3));
         w.WriteEndObject();
@@ -188,7 +192,11 @@ public sealed partial class LatticeServer
     private async Task SearchAsync(HttpContext ctx, ReadContext rc, CancellationToken ct)
     {
         var req = Scope(rc, limitDefault: 100);
-        var res = await Task.Run(() => rc.Engine.Execute(req, ct), ct).ConfigureAwait(false);
+        Func<ActiveSegmentDirectory?>? active = _options.Query.UseActiveBlockIndex
+            ? () => _namespaces.CaptureActiveDirectory(rc.Namespace) : null;
+        var res = await Task.Run(() => rc.Engine.Execute(req, _rustSearch, active, ct), ct).ConfigureAwait(false);
+        if (_rustSearch is not null)
+            ctx.Response.Headers["LatticeLog-Search-Backend"] = res.ProjectedBlocks > 0 ? "rust" : "dotnet";
         var signed = res.NextCursor is null ? null : _cursors.Sign(rc.Namespace, rc.Token.Id, res.NextCursor);
         var redact = rc.Query["redact"].ToString() != "false";
         var fo = new FriendlyOptions { Redaction = redact ? RedactionPolicy.Default : RedactionPolicy.None };

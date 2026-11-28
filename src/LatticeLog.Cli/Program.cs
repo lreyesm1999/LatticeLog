@@ -224,14 +224,16 @@ public static class Program
 
     private static QueryRequest Scope(Args a)
     {
-        var now = UnixTime.NowUnixNanos();
+        var cursor = a.Get("cursor");
+        var now = Cursor.GetReferenceTime(cursor) ?? UnixTime.NowUnixNanos();
         return new QueryRequest
         {
             Where = a.Get("where"),
             SinceUnixNanos = ParseTimeArg(a.Get("since"), now),
             UntilUnixNanos = ParseTimeArg(a.Get("until"), now),
             Limit = Math.Clamp(a.Int("limit", 100), 1, QueryRequest.MaxLimit),
-            Cursor = a.Get("cursor"),
+            Cursor = cursor,
+            ReferenceTimeUnixNanos = now,
             Order = a.Has("desc") ? SortOrder.Descending : SortOrder.Ascending,
             UseIndexes = !a.Has("no-index"),
         };
@@ -355,7 +357,7 @@ public static class Program
         sb.Append(UnixTime.FormatRfc3339(r.TimestampUnixNanos)).Append(' ').Append(r.Severity.ToText().PadRight(5)).Append(' ');
         if (r.ServiceName is { } s) sb.Append('[').Append(s).Append("] ");
         if (r.EffectiveEventName is { } e) sb.Append(e).Append(": ");
-        if (r.Event?.MessageTemplate is { } t) sb.Append(CanonicalJson.RenderTemplate(t, r.Attributes, fo));
+        if (r.Event?.MessageTemplate is { } t) sb.Append(CanonicalJson.RenderTemplate(t, r, fo));
         else if (r.HasBody) sb.Append(r.Body.Kind == ValueKind.Bytes ? Encoding.UTF8.GetString(r.Body.AsBytes()) : fo.Redact(r, "body", r.Body).ToString());
         foreach (var a in r.Attributes) sb.Append(' ').Append(a.Key).Append('=').Append(fo.Redact(r, a.Key, a.Value));
         if (!r.TraceId.IsEmpty) sb.Append(" trace=").Append(r.TraceId);

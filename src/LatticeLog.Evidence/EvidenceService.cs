@@ -327,7 +327,7 @@ public sealed class EvidenceService(QueryEngine engine, EvidenceOptions? options
     private string? Message(LogRecord r)
     {
         string? m = null;
-        if (r.Event?.MessageTemplate is { } t) m = CanonicalJson.RenderTemplate(t, r.Attributes, Friendly());
+        if (r.Event?.MessageTemplate is { } t) m = CanonicalJson.RenderTemplate(t, r, Friendly());
         else if (r.HasBody) m = TerminalText.MessageOf(r.Body);
         if (m is not null && m.Length > _o.MaxStringChars) m = m[.._o.MaxStringChars] + "…";
         return m;

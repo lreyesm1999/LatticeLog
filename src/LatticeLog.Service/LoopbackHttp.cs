@@ -208,7 +208,8 @@ internal static class LoopbackHttp
     private static QueryRequest Scope(Request req, int limitDefault)
     {
         var q = req.Query;
-        var now = UnixTime.NowUnixNanos();
+        var cursor = q.GetValueOrDefault("cursor") is { Length: > 0 } c ? c : null;
+        var now = Cursor.GetReferenceTime(cursor) ?? UnixTime.NowUnixNanos();
         return new QueryRequest
         {
             Where = q.GetValueOrDefault("where") is { Length: > 0 } w ? w : null,
@@ -221,7 +222,8 @@ internal static class LoopbackHttp
                 "desc" => SortOrder.Descending,
                 _ => throw new ArgumentException("'order' must be asc or desc"),
             },
-            Cursor = q.GetValueOrDefault("cursor") is { Length: > 0 } c ? c : null,
+            Cursor = cursor,
+            ReferenceTimeUnixNanos = now,
             Timeout = TimeSpan.FromSeconds(10),
         };
     }

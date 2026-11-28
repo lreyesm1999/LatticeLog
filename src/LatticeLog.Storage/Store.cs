@@ -131,6 +131,8 @@ public sealed class StoreQuotaExceededException(string message) : IOException(me
 public sealed record StoreWriterOptions
 {
     public SegmentWriterOptions Segment { get; init; } = new();
+    /// <summary>Publish an in-memory directory of completed blocks for readers in this process.</summary>
+    public bool PublishActiveDirectory { get; init; }
     public long SegmentMaxBytes { get; init; } = 64L * 1024 * 1024;
     public TimeSpan SegmentMaxAge { get; init; } = TimeSpan.FromHours(1);
     /// <summary>Total store size limit. 0 = unlimited. When exceeded, writes fail explicitly (never silent deletion).</summary>
@@ -182,6 +184,9 @@ public sealed class StoreWriter : IRecordSink
 
     /// <summary>Segment currently open for writing (null between rotations).</summary>
     public ulong? CurrentSegmentId => _current?.SegmentId;
+
+    /// <summary>Thread-safe snapshot. The reader must verify it matches the file it opened before using it.</summary>
+    public ActiveSegmentDirectory? CaptureActiveDirectory() => Volatile.Read(ref _current)?.CaptureActiveDirectory();
 
     /// <summary>Id the next segment will get (segments at or above it do not exist yet).</summary>
     public ulong NextSegmentId => Interlocked.Read(ref _nextSegmentId);
@@ -409,7 +414,8 @@ public sealed class StoreWriter : IRecordSink
         if (_current is null)
         {
             var t0 = Stopwatch.GetTimestamp();
-            seg = _current = OpenNewSegment();
+            seg = OpenNewSegment();
+            Volatile.Write(ref _current, seg);
             Slow("open segment", t0);
         }
         else seg = _current;
@@ -544,7 +550,8 @@ public sealed class StoreWriter : IRecordSink
     {
         var id = AllocateSegmentId();
         var path = StoreLayout.SegmentPath(_root, id);
-        var w = new SegmentWriter(path, id, _options.Segment, publishAfterHeader: true);
+        var segmentOptions = _options.PublishActiveDirectory ? _options.Segment with { PublishActiveDirectory = true } : _options.Segment;
+        var w = new SegmentWriter(path, id, segmentOptions, publishAfterHeader: true);
         _currentOpenedAt = UnixTime.NowUnixNanos();
         return w;
     }
@@ -564,7 +571,7 @@ public sealed class StoreWriter : IRecordSink
             return;
         }
         var seg = _current;
-        _current = null;
+        Volatile.Write(ref _current, null);
         if (seg.RecordCount == 0)
         {
             _durability?.WaitIdle(); // no queued fsync may still reference this handle
@@ -608,7 +615,7 @@ public sealed class StoreWriter : IRecordSink
     private void AbandonCurrent()
     {
         var seg = _current;
-        _current = null;
+        Volatile.Write(ref _current, null);
         if (seg is null) return;
         _durability?.WaitIdle(); // a queued fsync must not race with closing and recovering this file
         try

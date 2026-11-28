@@ -58,6 +58,62 @@ public class LoggerTests
     }
 
     [Fact]
+    public async Task Native_engine_writes_records_the_managed_reader_returns_unchanged()
+    {
+        if (Environment.GetEnvironmentVariable("LATTICELOG_TEST_NATIVE_ENGINE") is not { Length: > 0 } library)
+            return; // Verified when the independently built native library (server-pilot feature) is supplied.
+        var root = TestData.TempDir();
+        var descriptor = new EventDescriptor(7, "order.placed", 1, Severity.Info, "Order {id}",
+            [new("id", ValueKind.Int64), new("card", ValueKind.String, Sensitivity.Secret)]);
+        using (var logger = LatticeLogger.CreateLocal(root, o =>
+               {
+                   o.Durability = DurabilityMode.Durable;
+                   o.MinimumLevel = Severity.Trace;
+                   o.FlushOnProcessExit = false;
+                   o.NativeEngineLibrary = library;
+               }))
+        {
+            var threads = Enumerable.Range(0, 4).Select(t => Task.Run(() =>
+            {
+                for (var i = 0; i < 1000; i++) logger.Info("msg", new LogAttribute("thread", t), new LogAttribute("i", i), new LogAttribute("price", 1.5));
+            })).ToArray();
+            await Task.WhenAll(threads);
+            var shaped = new LogRecord { TimestampUnixNanos = UnixTime.NowUnixNanos(), Severity = Severity.Error, Event = descriptor };
+            shaped.Attributes = [new("id", 42L), new("card", "4111")];
+            shaped.Exception = new ExceptionInfo("System.Exception", "bad", "at X", []);
+            logger.Write(shaped);
+            var res = await logger.FlushAsync(AckLevel.FsyncConfirmed);
+            Assert.Equal(AckLevel.FsyncConfirmed, res.Level);
+            Assert.Null(res.Error);
+            Assert.Equal(4001UL, logger.GetStats().LastSequence);
+        }
+        var rep = new ScanReport();
+        var all = StoreReader.Open(root).ReadAll(rep).ToList();
+        Assert.True(rep.IsClean);
+        Assert.Equal(4001, all.Count);
+        Assert.Equal(Enumerable.Range(1, 4001).Select(i => (ulong)i), all.Select(r => r.Sequence));
+        foreach (var g in all.Where(r => r.Event is null).GroupBy(r => r.Attributes[0].Value.AsInt64()))
+        {
+            var idx = g.Select(r => r.Attributes[1].Value.AsInt64()).ToList();
+            Assert.Equal(idx.OrderBy(x => x), idx);
+            Assert.All(g, r => Assert.Equal(1.5, r.Attributes[2].Value.AsDouble()));
+        }
+        var last = all.Single(r => r.Event is not null);
+        Assert.Equal("order.placed", last.Event!.Name);
+        Assert.Equal(Sensitivity.Secret, last.Event.Fields[1].Sensitivity);
+        Assert.Equal(42L, last.Attributes.Single(a => a.Key == "id").Value.AsInt64());
+        Assert.Equal("bad", last.Exception!.Message);
+
+        // The managed writer continues the native one's store.
+        using (var logger = LatticeLogger.CreateLocal(root, o => { o.Durability = DurabilityMode.Durable; o.FlushOnProcessExit = false; }))
+        {
+            logger.Info("managed again");
+            await logger.FlushAsync(AckLevel.FsyncConfirmed);
+            Assert.Equal(4002UL, logger.GetStats().LastSequence);
+        }
+    }
+
+    [Fact]
     public void Saturation_drop_policy_counts_every_drop()
     {
         var sink = new MemorySink { Delay = 50 };

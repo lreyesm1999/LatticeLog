@@ -5,18 +5,23 @@
 #   docker run -p 7400:7400 -v latticelog-data:/data -v ./tokens.json:/config/tokens.json:ro \
 #     -v ./server.pfx:/run/secrets/server.pfx:ro -e LATTICELOG_CERT_PASSWORD=... latticelog-server:dev
 
-FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
+FROM rust:1.100-slim-bookworm AS build
 WORKDIR /src
-COPY . .
-# global.json pins the SDK of the development machines; the image brings its own .NET 10 SDK.
-RUN rm -f global.json \
- && dotnet publish src/LatticeLog.ServerHost/LatticeLog.ServerHost.csproj -c Release -o /out --no-self-contained \
- && mkdir -p /data-template
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends libssl-dev pkg-config \
+ && rm -rf /var/lib/apt/lists/*
+COPY tools/llog-scan-rust tools/llog-scan-rust
+COPY src/LatticeLog.Server/ui src/LatticeLog.Server/ui
+RUN cargo build --locked --release --manifest-path tools/llog-scan-rust/Cargo.toml \
+      --features server-pilot --bin latticelog-server \
+ && install -D -m 0755 tools/llog-scan-rust/target/release/latticelog-server /out/latticelog-server \
+ && mkdir /data-template
 
-# Chiseled image: no shell, no package manager, non-root user (uid 1654, $APP_UID in the .NET images).
-FROM mcr.microsoft.com/dotnet/aspnet:10.0-noble-chiseled
-WORKDIR /app
-COPY --from=build /out .
+FROM debian:bookworm-slim
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates libssl3 \
+ && rm -rf /var/lib/apt/lists/*
+COPY --from=build /out/latticelog-server /usr/local/bin/latticelog-server
 # The data directory must belong to the non-root user, or the server cannot create its stores. A named volume mounted
 # on /data takes this ownership the first time it is used.
 COPY --from=build --chown=1654:1654 /data-template /data
@@ -26,6 +31,6 @@ ENV LATTICELOG_DATA=/data \
     LATTICELOG_CERT=/run/secrets/server.pfx
 VOLUME ["/data"]
 EXPOSE 7400
-USER 1654
+USER 1654:1654
 # Health: GET /v1/health (no token needed; returns 503 if a namespace store failed).
-ENTRYPOINT ["./latticelog-server"]
+ENTRYPOINT ["/usr/local/bin/latticelog-server"]

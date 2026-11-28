@@ -113,6 +113,12 @@ public static class IncrementalImporter
                 result.Files.Add(new(file.Path, st.Format, 0, st.Records, st.Offset, size, end < size ? "waiting for the line being written" : "up to date"));
                 continue;
             }
+            if (format == LogFormat.Text && !st.HasTextTimestampCheckpoint)
+            {
+                // Older checkpoints lack the timestamp. Recover it once from the bytes already consumed.
+                st.LastTextTimestamp = st.Offset == 0 ? null : RawTextImporter.FindLastTimestamp(fs, st.Offset);
+                st.HasTextTimestampCheckpoint = true;
+            }
             cp.Pending = st.Key;
             cp.StoreLastSequence = w.LastSequence;
             cp.Save(checkpointPath);
@@ -120,7 +126,9 @@ public static class IncrementalImporter
             var newDefs = new List<string>();
             var range = new RangeStream(fs, st.Offset, end);
             var loss = new LossReport();
-            IEnumerable<LogRecord> records = RecordParsers.Parse(format, range, Path.GetFileName(file.Path), o.DefaultService, st.Defs, newDefs, loss, now);
+            var lastTextTimestamp = st.LastTextTimestamp;
+            IEnumerable<LogRecord> records = RecordParsers.Parse(format, range, Path.GetFileName(file.Path), o.DefaultService, st.Defs, newDefs, loss, now,
+                lastTextTimestamp);
             if (o.DedupeProducerSequence)
             {
                 var floor = st.LastProducerSeq;
@@ -143,6 +151,8 @@ public static class IncrementalImporter
             }
             foreach (var r in records)
             {
+                if (format == LogFormat.Text && !r.TryGetAttribute(RawTextImporter.AttrParse, out _))
+                    lastTextTimestamp = r.TimestampUnixNanos;
                 produced++;
                 if (produced <= alreadyStored) continue; // already in the store (crash or cancellation mid-range)
                 if (r.Sequence > maxSeq) maxSeq = r.Sequence;
@@ -176,6 +186,7 @@ public static class IncrementalImporter
             st.Offset = end;
             st.Skip = 0;
             st.LastProducerSeq = maxSeq;
+            st.LastTextTimestamp = lastTextTimestamp;
             st.Defs.AddRange(newDefs);
             st.Size = size;
             (st.TailLen, st.TailHash) = HashRange(fs, Math.Max(0, end - HeadBytes), end);
@@ -303,6 +314,9 @@ internal sealed class FileState
     public ulong LastProducerSeq { get; set; }
     public int TailLen { get; set; }
     public string TailHash { get; set; } = "";
+    public bool HasTextTimestampCheckpoint { get; set; }
+    /// <summary>Last explicit raw-text timestamp before <see cref="Offset"/>. Null when the prefix had none.</summary>
+    public long? LastTextTimestamp { get; set; }
     /// <summary>latticelog.jsonl definition lines (header, contexts, schemas) before <see cref="Offset"/>.</summary>
     public List<string> Defs { get; } = [];
 }
@@ -323,11 +337,12 @@ internal sealed class ImportCheckpoint
         cp.StoreLastSequence = (ulong)n["store_last_sequence"]!;
         cp.Pending = (string?)n["pending"];
         cp.NextFileId = (long?)n["next_file_id"] ?? 0;
-        foreach (var f in n["files"]!.AsArray())
+        foreach (var entry in n["files"]!.AsArray())
         {
+            var f = entry?.AsObject() ?? throw new InvalidDataException($"{path}: missing file checkpoint.");
             var st = new FileState
             {
-                Key = (string)f!["key"]!,
+                Key = (string)f["key"]!,
                 Path = (string)f["path"]!,
                 Format = (string)f["format"]!,
                 HeadLen = (int)f["head_len"]!,
@@ -340,6 +355,8 @@ internal sealed class ImportCheckpoint
                 LastProducerSeq = (ulong?)f["last_producer_seq"] ?? 0,
                 TailLen = (int?)f["tail_len"] ?? 0,
                 TailHash = (string?)f["tail_sha256"] ?? "",
+                HasTextTimestampCheckpoint = f.ContainsKey("last_text_timestamp_unix_nanos"),
+                LastTextTimestamp = (long?)f["last_text_timestamp_unix_nanos"],
             };
             foreach (var d in f["defs"] as JsonArray ?? []) st.Defs.Add((string)d!);
             cp.Files.Add(st);
@@ -352,7 +369,7 @@ internal sealed class ImportCheckpoint
         var files = new JsonArray();
         foreach (var f in Files)
         {
-            files.Add((JsonNode)new JsonObject
+            var file = new JsonObject
             {
                 ["key"] = f.Key,
                 ["path"] = f.Path,
@@ -368,7 +385,9 @@ internal sealed class ImportCheckpoint
                 ["tail_len"] = f.TailLen,
                 ["tail_sha256"] = f.TailHash,
                 ["defs"] = new JsonArray(f.Defs.Select(d => (JsonNode?)JsonValue.Create(d)).ToArray()),
-            });
+            };
+            if (f.HasTextTimestampCheckpoint) file["last_text_timestamp_unix_nanos"] = f.LastTextTimestamp;
+            files.Add((JsonNode)file);
         }
         var node = new JsonObject
         {

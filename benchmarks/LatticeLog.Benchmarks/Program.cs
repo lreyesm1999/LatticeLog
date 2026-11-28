@@ -24,6 +24,12 @@ if (affinityArg >= 0)
 if (args.Length > 0 && args[0] == "latency") return FixedRate.Run(args[1..]);
 // End-to-end remote ingestion (P16-T14): dotnet run -c Release --project benchmarks/LatticeLog.Benchmarks -- ingest
 if (args.Length > 0 && args[0] == "ingest") return await IngestBench.Run(args[1..]);
+// Projected read-only scan using the production .NET decoder, comparable to tools/llog-scan-rust.
+if (args.Length > 0 && args[0] == "scan") return await ScanBench.Run(args[1..]);
+if (args.Length > 0 && args[0] == "search-http") return await HttpSearchBench.Run(args[1..]);
+if (args.Length > 0 && args[0] == "search-mixed") return await MixedSearchBench.Run(args[1..]);
+if (args is ["search-pilot-verify", var pilot]) return await MixedSearchBench.VerifyRustPilot(pilot);
+if (args.Length > 0 && args[0] == "search-http-server") return await HttpBenchServer.Serve(args[1..]);
 
 // In-process toolchain: no separate build of a generated project (also avoids depending on the system `dotnet` on PATH).
 var config = DefaultConfig.Instance.AddJob(Job.Default.WithToolchain(InProcessEmitToolchain.Instance).WithWarmupCount(5).WithIterationCount(15));

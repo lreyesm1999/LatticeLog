@@ -53,6 +53,18 @@ jobs:
           cargo --version
       - run: dotnet build LatticeLog.sln -c Release
       - run: dotnet test LatticeLog.sln -c Release --no-build
+      - name: Native CLI, MCP and storage compatibility
+        run: rustup toolchain install 1.100.0 --profile minimal
+      - run: cargo +1.100.0 test --locked --features server-pilot --manifest-path tools/llog-scan-rust/Cargo.toml
+      - name: .NET SDK on the native engine (the managed reader checks what the native writer stored)
+        shell: bash
+        run: |
+          cargo +1.100.0 build --locked --release --features server-pilot --lib --manifest-path tools/llog-scan-rust/Cargo.toml
+          lib="$(ls tools/llog-scan-rust/target/release/llog_scan.dll tools/llog-scan-rust/target/release/libllog_scan.so \
+            tools/llog-scan-rust/target/release/libllog_scan.dylib 2>/dev/null | head -n 1)"
+          path="$(cygpath -w "$PWD/$lib" 2>/dev/null || echo "$PWD/$lib")"
+          LATTICELOG_TEST_NATIVE_ENGINE="$path" dotnet test LatticeLog.sln -c Release --no-build \
+            --filter "FullyQualifiedName~Native_engine"
       - name: Python SDK tests (local mode, structlog)
         run: python -m unittest discover -s sdks/python/tests
       - name: Independent reader on golden files (gate G4)

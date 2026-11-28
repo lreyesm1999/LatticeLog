@@ -4,6 +4,7 @@ using System.Text.Json.Nodes;
 using LatticeLog.Ingest;
 using LatticeLog.Server;
 using LatticeLog.Storage;
+using LatticeLog.Storage.Format;
 using LatticeLog.Storage.Json;
 
 namespace LatticeLog.Tests;
@@ -20,7 +21,7 @@ public class ServerApiTests
         TokenStore.Create("ops", "ops-secret", TokenScopes.Read | TokenScopes.Admin, ["*"]),
     ];
 
-    private static async Task<LatticeServer> Start(string data, QueryLimits? query = null, string? backups = null)
+    private static async Task<LatticeServer> Start(string data, QueryLimits? query = null, string? backups = null, string? rust = null)
         => await LatticeServer.StartAsync(new ServerOptions
         {
             BackupDirectory = backups,
@@ -28,6 +29,7 @@ public class ServerApiTests
             Tokens = TokenStore.FromTokens(Tokens),
             IngestTemplate = new IngestServiceOptions { StoreDirectory = "", Store = new StoreWriterOptions { MinFreeDiskBytes = 0, SegmentMaxBytes = 8 * 1024 } },
             Query = query ?? new QueryLimits(),
+            RustSearchLibrary = rust,
             Url = "http://127.0.0.1:0",
         });
 
@@ -81,6 +83,128 @@ public class ServerApiTests
     }
 
     private static string Q(string s) => Uri.EscapeDataString(s);
+
+    [Theory]
+    [InlineData(CodecId.Raw)]
+    [InlineData(CodecId.Structural)]
+    [InlineData(CodecId.Contextual)]
+    public async Task Rust_search_preserves_events_redaction_cursors_and_scan_limits(CodecId codec)
+    {
+        if (Environment.GetEnvironmentVariable("LATTICELOG_TEST_RUST_SEARCH_LIBRARY") is not { Length: > 0 } library)
+            return; // Native integration is verified when the independently built library is supplied.
+        var data = TestData.TempDir();
+        var store = Path.Combine(data, "ns", "acme~prod");
+        var records = Orders(240, "acme-orders");
+        var descriptor = new EventDescriptor(134, "bench.shape", 1, Severity.Info, null,
+            [new("i", ValueKind.Int64), new("password", ValueKind.String, Sensitivity.Secret)]);
+        for (var i = 0; i < records.Count; i++)
+        {
+            records[i].OperationId = "op-" + i / 2;
+            records[i].CorrelationId = "correlation";
+            records[i].SpanId = new SpanId((ulong)i / 2 + 1);
+            records[i].TraceFlags = 1;
+            records[i].Event = descriptor;
+            if (i % 10 == 9) records[i].Exception = new ExceptionInfo("Test", "failure", null, []);
+            records[i].SetBody(Value.From(new Value[] { "payload", i.ToString(System.Globalization.CultureInfo.InvariantCulture) }));
+        }
+        using (var writer = StoreWriter.Open(store, new StoreWriterOptions
+        {
+            MinFreeDiskBytes = 0,
+            SegmentMaxBytes = 1,
+            Segment = new SegmentWriterOptions { Codec = codec, Compression = Compression.Deflate, MaxRecordsPerBlock = 32 },
+        }))
+        {
+            writer.WriteBatch(records.GetRange(0, 128));
+            writer.WriteBatch(records.GetRange(128, 112));
+        }
+
+        const string search = "/v1/search?ns=acme%2Fprod";
+        var time = "&since=" + Q(UnixTime.FormatRfc3339(records[100].TimestampUnixNanos));
+        var high = "&where=" + Q("level >= ERROR AND level <= FATAL");
+        var asc = search + time + high + "&limit=2";
+        var desc = search + time + high + "&limit=2&order=desc";
+        var partial = search + time + high + "&limit=100";
+        var unsupported = search + "&where=" + Q("event = 'order.failed'") + "&limit=2&order=desc";
+        var limits = new QueryLimits { MaxScannedRecords = 64 };
+        var routes = new[] { asc, desc, desc + "&redact=false", partial, unsupported };
+        var reference = new Dictionary<string, JsonNode>();
+        string baselineCursor;
+        await using (var managed = await Start(data, limits))
+        {
+            foreach (var route in routes)
+            {
+                var reply = await Get(managed.BaseAddress, route, "acme-r");
+                Assert.Equal(HttpStatusCode.OK, reply.Status);
+                reference.Add(route, reply.Json!);
+            }
+            baselineCursor = (string)reference[asc]["coverage"]!["next_cursor"]!;
+            var page = await Get(managed.BaseAddress, asc + "&cursor=" + Q(baselineCursor), "acme-r");
+            Assert.Equal(HttpStatusCode.OK, page.Status);
+            reference.Add(asc + "&cursor=" + Q(baselineCursor), page.Json!);
+        }
+        Assert.True((bool)reference[partial]["coverage"]!["partial_results"]!);
+        Assert.Equal("[REDACTED]", (string?)reference[desc]["events"]![0]!["attributes"]!["password"]);
+        Assert.StartsWith("s3cr3t-", (string?)reference[desc + "&redact=false"]["events"]![0]!["attributes"]!["password"]);
+
+        string rustCursor;
+        await using (var rust = await Start(data, limits, rust: library))
+        {
+            foreach (var (route, expected) in reference)
+            {
+                var actual = await Get(rust.BaseAddress, route, "acme-r");
+                Assert.Equal(HttpStatusCode.OK, actual.Status);
+                var backend = route == unsupported ? "dotnet" : "rust";
+                Assert.Equal(backend, Assert.Single(actual.Raw.Headers.GetValues("LatticeLog-Search-Backend")));
+                AssertSamePage(expected, actual.Json!);
+            }
+            var page = await Get(rust.BaseAddress, asc, "acme-r");
+            rustCursor = (string)page.Json!["coverage"]!["next_cursor"]!;
+            Assert.Equal(HttpStatusCode.BadRequest, (await Get(rust.BaseAddress, desc + "&cursor=" + Q(rustCursor), "acme-r")).Status);
+        }
+        await using (var managed = await Start(data, limits))
+        {
+            var result = await Get(managed.BaseAddress, asc + "&cursor=" + Q(rustCursor), "acme-r");
+            Assert.Equal(HttpStatusCode.OK, result.Status);
+            AssertSamePage(reference[asc + "&cursor=" + Q(baselineCursor)], result.Json!);
+        }
+
+        static void AssertSamePage(JsonNode expected, JsonNode actual)
+        {
+            Assert.Equal((string?)expected["filter"], (string?)actual["filter"]);
+            Assert.True(JsonNode.DeepEquals(expected["events"], actual["events"]), $"Expected {expected["events"]}, got {actual["events"]}");
+            var expectedCoverage = expected["coverage"]!.DeepClone().AsObject();
+            var actualCoverage = actual["coverage"]!.DeepClone().AsObject();
+            Assert.Equal(expectedCoverage.Remove("next_cursor"), actualCoverage.Remove("next_cursor"));
+            Assert.True(JsonNode.DeepEquals(expectedCoverage, actualCoverage), $"Expected {expectedCoverage}, got {actualCoverage}");
+            Assert.Equal((long?)expected["stats"]!["records_decoded"], (long?)actual["stats"]!["records_decoded"]);
+        }
+    }
+
+    [Fact]
+    public async Task Search_prunes_active_blocks_and_keeps_out_of_order_ingest_visible()
+    {
+        await using var server = await LatticeServer.StartAsync(new ServerOptions
+        {
+            DataDirectory = TestData.TempDir(),
+            Tokens = TokenStore.FromTokens(Tokens),
+            Url = "http://127.0.0.1:0",
+            IngestTemplate = new IngestServiceOptions { StoreDirectory = "", Store = new StoreWriterOptions { MinFreeDiskBytes = 0 } },
+        });
+        var rows = Orders(300, "acme-orders");
+        const long expectedTime = 1_760_000_000_000_000_000L;
+        for (var i = 0; i < rows.Count; i++)
+            rows[i].TimestampUnixNanos = i == 249 ? expectedTime : expectedTime + 1_000_000 + i * 1_000;
+        await Ingest(server.BaseAddress, "acme-w", rows);
+        var before = Q(UnixTime.FormatRfc3339(expectedTime));
+        var page = await Get(server.BaseAddress, $"/v1/search?ns=acme%2Fprod&until={before}&order=desc", "acme-r");
+        Assert.Equal(HttpStatusCode.OK, page.Status);
+        var hit = Assert.Single(page.Json!["events"]!.AsArray());
+        Assert.Equal(249L, (long?)hit!["attributes"]!["i"]);
+        Assert.True((bool)page.Json["coverage"]!["includes_unsealed_segments"]!);
+        Assert.False((bool)page.Json["coverage"]!["partial_results"]!);
+        Assert.Equal(2L, (long?)page.Json["stats"]!["active_blocks_pruned"]);
+        Assert.Equal(100L, (long?)page.Json["stats"]!["records_decoded"]);
+    }
 
     [Fact]
     public async Task Namespaces_are_isolated_and_scopes_are_enforced()
@@ -155,6 +279,29 @@ public class ServerApiTests
         var expired = await Get(shortLived.BaseAddress, $"/v1/search?ns={Q("acme/prod")}&limit=10&cursor={Q(soon)}", "acme-r");
         Assert.Equal(HttpStatusCode.BadRequest, expired.Status);
         Assert.Contains("expired", (string?)expired.Json!["message"]);
+    }
+
+    [Fact]
+    public async Task Signed_search_cursor_keeps_the_first_pages_relative_time_bounds()
+    {
+        await using var server = await Start(TestData.TempDir());
+        var orders = Orders(12, "acme-orders");
+        var eventTime = UnixTime.NowUnixNanos() - TimeSpan.FromMinutes(5).Ticks * 100;
+        foreach (var order in orders) order.TimestampUnixNanos = eventTime;
+        await Ingest(server.BaseAddress, "acme-w", orders);
+
+        var path = $"/v1/search?ns={Q("acme/prod")}&limit=10";
+        const string window = "&since=24h&until=1m";
+        var first = await Get(server.BaseAddress, path + window, "acme-r");
+        Assert.Equal(HttpStatusCode.OK, first.Status);
+        Assert.Equal(10, first.Json!["events"]!.AsArray().Count);
+        var cursor = "&cursor=" + Q((string)first.Json["coverage"]!["next_cursor"]!);
+
+        var second = await Get(server.BaseAddress, path + window + cursor, "acme-r");
+        Assert.Equal(HttpStatusCode.OK, second.Status);
+        Assert.Equal((string?)first.Json["filter"], (string?)second.Json!["filter"]);
+        Assert.Equal([10, 11], second.Json["events"]!.AsArray().Select(e => (int)e!["attributes"]!["i"]!));
+        Assert.Equal(HttpStatusCode.BadRequest, (await Get(server.BaseAddress, path + "&since=12h&until=1m" + cursor, "acme-r")).Status);
     }
 
     [Fact]

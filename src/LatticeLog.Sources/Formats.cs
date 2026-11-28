@@ -147,13 +147,13 @@ internal static class RecordParsers
     /// context/schema lines across incremental runs; new definition lines are appended to <paramref name="newDefs"/>.
     /// </summary>
     public static IEnumerable<LogRecord> Parse(LogFormat format, Stream range, string fileName, string? defaultService, IReadOnlyList<string> defs,
-        List<string> newDefs, LossReport loss, long now)
+        List<string> newDefs, LossReport loss, long now, long? previousTextTimestamp = null)
     {
         var svcCtx = defaultService is null ? null : new ContextSnapshot(ContextKind.Resource, null, [new("service.name", defaultService)], null);
         switch (format)
         {
             case LogFormat.Text:
-                return RawTextImporter.Read(range, fileName, now, svcCtx);
+                return RawTextImporter.Read(range, fileName, now, svcCtx, previousTimestampUnixNanos: previousTextTimestamp);
             case LogFormat.LatticeJsonl:
                 return Exchange(range, defs, newDefs, svcCtx, loss, now);
             case LogFormat.OtlpJsonLines:

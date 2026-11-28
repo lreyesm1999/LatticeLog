@@ -318,12 +318,26 @@ async function connect() {
   }
 }
 
-async function loadSpan() {
+let spanLoad = null;
+function loadSpan() {
+  const ns = state.ns;
+  const token = state.token;
+  if (spanLoad?.ns === ns && spanLoad.token === token) return spanLoad.promise;
+  const request = { ns, token };
+  spanLoad = request;
+  request.promise = readSpan(ns, () => spanLoad === request && state.ns === ns && state.token === token).finally(() => {
+    if (spanLoad === request) spanLoad = null;
+  });
+  return request.promise;
+}
+
+async function readSpan(ns, isCurrent) {
   state.span = null;
   $("source-span").textContent = "";
-  if (!state.ns) return;
+  if (!ns) return true;
   try {
-    const res = await api("/v1/catalog");
+    const res = await api("/v1/catalog", { ns });
+    if (!isCurrent()) return false;
     let min = Infinity; let max = -Infinity; let records = 0; let size = 0; let sealed = 0;
     const services = new Set();
     for (const s of res.segments) {
@@ -337,9 +351,10 @@ async function loadSpan() {
     state.span = { min: Number.isFinite(min) ? min : null, max: Number.isFinite(max) ? max : null, records, bytes: size, segments: res.segments.length, sealed, services, raw: res };
     const sp = state.span;
     $("source-span").textContent = sp.max === null
-      ? `${state.ns}: no indexed events yet (events still being written appear in searches).`
-      : `${state.ns}: ${num(sp.records)} events from ${fmtShort(sp.min)} to ${fmtShort(sp.max)} · newest ${ago(sp.max)} · ${bytes(sp.bytes)} on disk`;
+      ? `${ns}: no indexed events yet (events still being written appear in searches).`
+      : `${ns}: ${num(sp.records)} events from ${fmtShort(sp.min)} to ${fmtShort(sp.max)} · newest ${ago(sp.max)} · ${bytes(sp.bytes)} on disk`;
   } catch { /* the catalog is optional context */ }
+  return isCurrent();
 }
 
 /** When the chosen preset holds nothing, widen it to the smallest one that reaches the newest event. */
@@ -358,7 +373,7 @@ async function sourceChanged() {
   state.zoom = null;
   renderChips();
   if (!state.ns) { showNoSource(); return; }
-  await loadSpan();
+  if (!await loadSpan()) return;
   const note = fitRange();
   await refreshView(note);
 }
@@ -890,7 +905,7 @@ function drill(key) {
 // ------------------------------------------------------------------ storage
 
 async function catalog() {
-  await loadSpan();
+  if (!await loadSpan()) return;
   const tbody = $("segments").tBodies[0];
   const cards = $("catalog-cards");
   tbody.replaceChildren();
@@ -1691,7 +1706,8 @@ async function applyLive(change) {
   if (state.view === "sources") { renderExplorerParts(); return; }
   if (!state.ns || !(change.all || change.sources.has(state.ns))) return;
   dropStatsCache();
-  await loadSpan();
+  if (state.view === "catalog") return catalog();
+  if (!await loadSpan()) return;
   if (state.view === "search") return liveSearch();
   if (state.view === "stats") return stats(true);
   if (state.view === "catalog") return catalog();

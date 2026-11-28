@@ -1,5 +1,6 @@
 using LatticeLog.Query;
 using LatticeLog.Storage;
+using LatticeLog.Storage.Format;
 using LatticeLog.Storage.Json;
 
 namespace LatticeLog.Tests;
@@ -92,6 +93,76 @@ public class QueryTests
         } while (cursor is not null && pages < 1000);
         Assert.Equal(expected, got);
         Assert.Throws<ArgumentException>(() => engine.Execute(new QueryRequest { Where = "level >= ERROR", Cursor = Cursor.Encode(engine.Store.Info.StoreId, "other", 5, order) }));
+    }
+
+    [Fact]
+    public void Active_block_bounds_are_immutable_and_do_not_assume_time_order()
+    {
+        var root = TestData.TempDir();
+        var options = new StoreWriterOptions
+        {
+            PublishActiveDirectory = true,
+            MinFreeDiskBytes = 0,
+            Segment = new SegmentWriterOptions
+            {
+                Codec = CodecId.Contextual,
+                Compression = Compression.Deflate,
+                MaxRecordsPerBlock = 2,
+                CreatedUnixNanos = 12345
+            },
+        };
+        using var writer = StoreWriter.Open(root, options);
+        var resource = new ContextSnapshot(ContextKind.Resource, null, [new("service.name", "active-test")], null);
+        LogRecord Event(long time, string name) => new() { TimestampUnixNanos = time, EventName = name, Context = resource };
+        LogRecord[] input = [Event(1_000, "future"), Event(1_001, "future"),
+            Event(200, "late"), Event(100, "late"), Event(2_000, "future"), Event(2_001, "future")];
+        writer.WriteBatch(input);
+        var captured = writer.CaptureActiveDirectory()!;
+        var filter = new QueryRequest { SinceUnixNanos = 100, UntilUnixNanos = 200, Order = SortOrder.Descending, Limit = 1 };
+        var engine = QueryEngine.Open(root);
+        var first = engine.Execute(filter, null, writer.CaptureActiveDirectory, default);
+        Assert.Equal((ulong)4, Assert.Single(first.Hits).Record.Sequence);
+        Assert.Equal("active-test", first.Hits[0].Record.ServiceName);
+        Assert.True(first.Truncated);
+        Assert.False(first.Partial);
+        Assert.True(first.IncludesUnsealedSegments);
+        Assert.Equal(2, first.Stats.ActiveBlocksPruned);
+        Assert.Equal(2, first.Stats.RecordsDecoded);
+        var next = engine.Execute(filter with { Cursor = first.NextCursor }, null, writer.CaptureActiveDirectory, default);
+        Assert.Equal((ulong)3, Assert.Single(next.Hits).Record.Sequence);
+        Assert.False(next.Truncated);
+        var asc = engine.Execute(filter with { Order = SortOrder.Ascending, Limit = 10 }, null, writer.CaptureActiveDirectory, default);
+        Assert.Equal(new ulong[] { 3, 4 }, asc.Hits.Select(hit => hit.Record.Sequence));
+        Assert.Equal(2, asc.Stats.ActiveBlocksPruned);
+        var whollyOutside = engine.Execute(filter with { UntilUnixNanos = 90, SinceUnixNanos = null }, null, writer.CaptureActiveDirectory, default);
+        Assert.Empty(whollyOutside.Hits);
+        Assert.Equal(3, whollyOutside.Stats.ActiveBlocksPruned);
+        Assert.Equal(0, whollyOutside.Stats.BytesRead);
+        using (var otherStore = StoreWriter.Open(TestData.TempDir(), options))
+        {
+            otherStore.WriteBatch(input);
+            Assert.Equal(captured.Length, otherStore.CaptureActiveDirectory()!.Length);
+            var wrongStore = engine.Execute(filter, null, otherStore.CaptureActiveDirectory, default);
+            Assert.Equal(0, wrongStore.Stats.ActiveSegmentsIndexed);
+            Assert.Equal((ulong)4, Assert.Single(wrongStore.Hits).Record.Sequence);
+        }
+
+        writer.WriteBatch([Event(150, "later-append"), Event(9_300, "future")]);
+        Assert.True(writer.CaptureActiveDirectory()!.Length > captured.Length);
+        var stale = QueryEngine.Open(root).Execute(filter with { Limit = 10 }, null, () => captured, default);
+        Assert.Equal(new ulong[] { 7, 4, 3 }, stale.Hits.Select(hit => hit.Record.Sequence));
+        Assert.Equal(0, stale.Stats.ActiveSegmentsIndexed);
+
+        writer.SealCurrent();
+        writer.WriteBatch([Event(121, "after-rotation"), Event(10_000, "future")]);
+        var rotated = QueryEngine.Open(root);
+        var scoped = filter with { Limit = 10 };
+        var indexed = rotated.Execute(scoped, null, writer.CaptureActiveDirectory, default);
+        var fallback = rotated.Execute(scoped with { UseIndexes = false });
+        Assert.Equal(new ulong[] { 9, 7, 4, 3 }, indexed.Hits.Select(hit => hit.Record.Sequence));
+        Assert.Equal(fallback.Hits.Select(hit => hit.Record.Sequence), indexed.Hits.Select(hit => hit.Record.Sequence));
+        Assert.False(indexed.Partial);
+        Assert.Equal(1, indexed.Stats.ActiveSegmentsIndexed);
     }
 
     [Fact]

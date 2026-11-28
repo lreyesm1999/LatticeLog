@@ -436,9 +436,10 @@ public sealed class McpServer
         var sources = Selected(a).Where(s => s.HasStore).ToList();
         var order = a["newest_first"]?.GetValue<bool>() == true ? SortOrder.Descending : SortOrder.Ascending;
         var limit = Math.Clamp(Int(a, "limit", 50), 1, _limits.MaxSearchLimit);
-        var baseReq = Scope(a) with { Limit = limit, Order = order };
         var cursorKey = SearchKey(a, sources, order);
-        var cursors = DecodeMultiCursor((string?)a["cursor"], cursorKey, sources);
+        var cursors = DecodeMultiCursor((string?)a["cursor"], cursorKey, out var referenceTime);
+        var now = referenceTime ?? UnixTime.NowUnixNanos();
+        var baseReq = Scope(a, now) with { Limit = limit, Order = order };
         var perSource = new List<(SourceInfo Source, QueryResult Result)>();
         foreach (var s in sources)
         {
@@ -476,7 +477,7 @@ public sealed class McpServer
             }
             else if (res.NextCursor is not null) next[s.Name] = res.NextCursor;
         }
-        string? nextCursor = next.Count == 0 ? null : EncodeMultiCursor(cursorKey, next);
+        string? nextCursor = next.Count == 0 ? null : EncodeMultiCursor(cursorKey, next, now);
         var partial = perSource.Any(x => x.Result.Partial);
         using var ms = new MemoryStream();
         using (var w = new Utf8JsonWriter(ms, CanonicalJson.WriterOptions))
@@ -519,15 +520,16 @@ public sealed class McpServer
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key)))[..16];
     }
 
-    private static string EncodeMultiCursor(string key, Dictionary<string, string> perSource)
+    private static string EncodeMultiCursor(string key, Dictionary<string, string> perSource, long referenceTime)
     {
-        var o = new JsonObject { ["v"] = 2, ["k"] = key, ["s"] = new JsonObject(perSource.Select(kv => KeyValuePair.Create(kv.Key, (JsonNode?)JsonValue.Create(kv.Value)))) };
+        var o = new JsonObject { ["v"] = 2, ["k"] = key, ["t"] = referenceTime, ["s"] = new JsonObject(perSource.Select(kv => KeyValuePair.Create(kv.Key, (JsonNode?)JsonValue.Create(kv.Value)))) };
         return Convert.ToBase64String(Encoding.UTF8.GetBytes(o.ToJsonString())).TrimEnd('=').Replace('+', '-').Replace('/', '_');
     }
 
     /// <summary>Null for a first page; otherwise the per-source cursors ("" = start of that source).</summary>
-    private static Dictionary<string, string?>? DecodeMultiCursor(string? cursor, string key, IReadOnlyList<SourceInfo> sources)
+    private static Dictionary<string, string?>? DecodeMultiCursor(string? cursor, string key, out long? referenceTime)
     {
+        referenceTime = null;
         if (cursor is null) return null;
         try
         {
@@ -536,6 +538,7 @@ public sealed class McpServer
             var o = JsonNode.Parse(Encoding.UTF8.GetString(Convert.FromBase64String(b64))) as JsonObject;
             if (o is null || (int?)o["v"] != 2) throw new ArgumentException("Invalid cursor.");
             if ((string?)o["k"] != key) throw new ArgumentException("Cursor was issued for a different query or source selection.");
+            referenceTime = (long?)o["t"];
             var d = new Dictionary<string, string?>(StringComparer.Ordinal);
             foreach (var (name, v) in o["s"]!.AsObject()) d[name] = (string?)v is { Length: > 0 } c ? c : null;
             return d;
@@ -571,9 +574,9 @@ public sealed class McpServer
         return TraceId.TryParse(s.ToLowerInvariant(), out var t) ? t : throw new ArgumentException("'trace_id' must be 32 hex characters.");
     }
 
-    private static QueryRequest Scope(JsonObject a)
+    private static QueryRequest Scope(JsonObject a, long? referenceTime = null)
     {
-        var now = UnixTime.NowUnixNanos();
+        var now = referenceTime ?? UnixTime.NowUnixNanos();
         return new QueryRequest
         {
             Where = (string?)a["where"],

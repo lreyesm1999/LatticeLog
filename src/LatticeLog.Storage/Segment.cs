@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Collections.Immutable;
 using Microsoft.Win32.SafeHandles;
 using System.IO.Compression;
 using LatticeLog.Storage.Codecs;
@@ -14,6 +15,26 @@ public sealed record SegmentWriterOptions
     public CompressionLevel DeflateLevel { get; init; } = CompressionLevel.Fastest;
     /// <summary>Fixed creation time (deterministic golden files). Null = now.</summary>
     public long? CreatedUnixNanos { get; init; }
+    internal bool PublishActiveDirectory { get; init; }
+}
+
+/// <summary>An immutable directory of a writer's completed frames. It contains no record bodies or live catalogs.</summary>
+public sealed class ActiveSegmentDirectory
+{
+    internal ActiveSegmentDirectory(string fullPath, ulong segmentId, long createdUnixNanos, ImmutableList<BlockIndexEntry> blocks)
+    {
+        FullPath = fullPath;
+        SegmentId = segmentId;
+        CreatedUnixNanos = createdUnixNanos;
+        Blocks = blocks;
+        Length = blocks.Count == 0 ? Llog.FileHeaderSize : blocks[^1].Offset + blocks[^1].Length;
+    }
+
+    public ulong SegmentId { get; }
+    public long CreatedUnixNanos { get; }
+    public long Length { get; }
+    internal string FullPath { get; }
+    internal ImmutableList<BlockIndexEntry> Blocks { get; }
 }
 
 /// <summary>
@@ -29,6 +50,8 @@ public sealed class SegmentWriter : IDisposable
     private readonly ByteWriter _payload = new(64 * 1024);
     private readonly ByteWriter _frame = new(64 * 1024);
     private readonly SegmentWriterOptions _options;
+    private readonly string? _activePath;
+    private ImmutableList<BlockIndexEntry>? _activeBlocks;
     private bool _sealed;
 
     public string Path { get; }
@@ -37,6 +60,8 @@ public sealed class SegmentWriter : IDisposable
     public long RecordCount => _index.Current.RecordCount;
     public long CreatedUnixNanos { get; }
     public SegmentIndex CurrentIndex => _index.Current;
+    internal ActiveSegmentDirectory? CaptureActiveDirectory()
+        => Volatile.Read(ref _activeBlocks) is { } blocks ? new(_activePath!, SegmentId, CreatedUnixNanos, blocks) : null;
     /// <summary>True once the footer was written and the file closed.</summary>
     public bool IsSealed => Volatile.Read(ref _sealedFlag) != 0;
     private int _sealedFlag;
@@ -51,6 +76,11 @@ public sealed class SegmentWriter : IDisposable
     public SegmentWriter(string path, ulong segmentId, SegmentWriterOptions? options = null, bool publishAfterHeader = false)
     {
         _options = options ?? new SegmentWriterOptions();
+        if (_options.PublishActiveDirectory)
+        {
+            _activePath = System.IO.Path.GetFullPath(path);
+            _activeBlocks = ImmutableList<BlockIndexEntry>.Empty;
+        }
         Path = path;
         SegmentId = segmentId;
         CreatedUnixNanos = _options.CreatedUnixNanos ?? UnixTime.NowUnixNanos();
@@ -147,6 +177,7 @@ public sealed class SegmentWriter : IDisposable
         }
         Length += _frame.Length;
 
+        BlockIndexEntry entry;
         if (records is not null)
         {
             long min = long.MaxValue, max = long.MinValue;
@@ -157,12 +188,14 @@ public sealed class SegmentWriter : IDisposable
                 if (r.TimestampUnixNanos < min) min = r.TimestampUnixNanos;
                 if (r.TimestampUnixNanos > max) max = r.TimestampUnixNanos;
             }
-            _index.AddBlock(new BlockIndexEntry(offset, _frame.Length, type, count, min, max, records[start].Sequence, records[start + count - 1].Sequence));
+            entry = new BlockIndexEntry(offset, _frame.Length, type, count, min, max, records[start].Sequence, records[start + count - 1].Sequence);
         }
         else
         {
-            _index.AddBlock(new BlockIndexEntry(offset, _frame.Length, type, count, 0, 0, 0, 0));
+            entry = new BlockIndexEntry(offset, _frame.Length, type, count, 0, 0, 0, 0);
         }
+        _index.AddBlock(entry);
+        if (_activeBlocks is { } active) Volatile.Write(ref _activeBlocks, active.Add(entry));
         return _frame.Length;
     }
 
@@ -244,6 +277,9 @@ public sealed class DecodedBlock(BlockIndexEntry entry, List<LogRecord> records,
     public BlockIndexEntry Entry { get; } = entry;
     public List<LogRecord> Records { get; } = records;
     public ulong SegmentId { get; } = segmentId;
+    public int ScannedRecords { get; init; } = records.Count;
+    public bool UsedProjection { get; init; }
+    public bool HasMoreMatches { get; init; }
 }
 
 /// <summary>Streaming reader of one segment (P06-T01). Never loads the whole file.</summary>
@@ -252,6 +288,7 @@ public sealed class SegmentReader : IDisposable
     private readonly FileStream _fs;
     private SegmentTables? _tables;
     private long _tablesLoadedUpTo = -1;
+    private byte[]? _projectionSchemas;
 
     public string Path { get; }
     public FileHeader Header { get; }
@@ -318,35 +355,51 @@ public sealed class SegmentReader : IDisposable
 
     private static (FrameHeader, byte[]) ReadFrameAt(FileStream fs, long offset, long fileLength)
     {
+        var h = ReadFrameHeaderAt(fs, offset, fileLength);
+        var payload = new byte[h.PayloadLength];
+        ReadPayload(fs, offset, h, payload);
+        return (h, Decompress(h, payload));
+    }
+
+    private static FrameHeader ReadFrameHeaderAt(FileStream fs, long offset, long fileLength)
+    {
         Span<byte> hb = stackalloc byte[Llog.FrameHeaderSize];
         fs.Position = offset;
         fs.ReadExactly(hb);
         if (!FrameHeader.TryRead(hb, out var h)) throw new LlogFormatException($"Corrupt frame header at {offset}.");
         if (h.Validate() is { } err) throw new LlogFormatException($"Invalid frame at {offset}: {err}.");
         if (offset + h.TotalLength > fileLength) throw new LlogFormatException($"Frame at {offset} extends past end of file.");
-        var payload = new byte[h.PayloadLength];
+        return h;
+    }
+
+    private static void ReadPayload(FileStream fs, long offset, FrameHeader h, Span<byte> payload)
+    {
         fs.ReadExactly(payload);
         if (Checksum.Crc32(payload) != h.PayloadCrc) throw new LlogFormatException($"Payload checksum mismatch at {offset}.");
-        return (h, Decompress(h, payload));
     }
 
     internal static byte[] Decompress(FrameHeader h, byte[] payload)
     {
         if (h.Compression == Compression.None) return payload;
         var output = new byte[h.DecodedLength];
-        using var ms = new MemoryStream(payload, writable: false);
+        Inflate(payload, payload.Length, output);
+        return output;
+    }
+
+    private static void Inflate(byte[] payload, int storedLength, Span<byte> output)
+    {
+        using var ms = new MemoryStream(payload, 0, storedLength, writable: false);
         using var ds = new DeflateStream(ms, CompressionMode.Decompress);
         var total = 0;
         while (total < output.Length)
         {
-            var n = ds.Read(output, total, output.Length - total);
+            var n = ds.Read(output[total..]);
             if (n == 0) break;
             total += n;
         }
         if (total != output.Length) throw new LlogFormatException("Decompressed size smaller than declared.");
         Span<byte> one = stackalloc byte[1];
         if (ds.Read(one) != 0) throw new LlogFormatException("Decompressed size larger than declared.");
-        return output;
     }
 
     private readonly record struct RawFrame(long Offset, FrameHeader Header, byte[]? Payload, string? Error);
@@ -521,15 +574,18 @@ public sealed class SegmentReader : IDisposable
 
     /// <summary>Random access: decode a single records block using the footer directory (loads schema/context blocks before it).</summary>
     public DecodedBlock ReadBlockAt(BlockIndexEntry entry)
+        => ReadBlockAt(entry, null, default, 0);
+
+    /// <summary>Projected random access on sealed segments with a readable footer catalog.</summary>
+    public DecodedBlock ReadBlockAt(BlockIndexEntry entry, IRecordProjector? projector, RecordProjection filter, int maxMatches)
     {
         if (Index is null) throw new InvalidOperationException("Random access requires a sealed segment.");
         if (FooterCatalog is not null)
         {
+            if (projector is not null)
+                return ReadProjectedBlock(entry, projector, filter, maxMatches, FooterCatalog);
             var (fh, fdata) = ReadFrameAt(_fs, entry.Offset, Length);
-            if (fh.Type != BlockType.Records) throw new LlogFormatException("Index entry does not point to a records block.");
-            var flist = new List<LogRecord>((int)fh.RecordCount);
-            RecordCodec.Decode(fh.Codec, fdata, (int)fh.RecordCount, FooterCatalog, flist);
-            return new DecodedBlock(entry, flist, Header.SegmentId);
+            return DecodeRecords(entry, fh, fdata, FooterCatalog);
         }
         if (_tables is null || entry.Offset < _tablesLoadedUpTo)
         {
@@ -548,10 +604,176 @@ public sealed class SegmentReader : IDisposable
             _tablesLoadedUpTo = b.Offset + 1;
         }
         var (h, data) = ReadFrameAt(_fs, entry.Offset, Length);
+        return DecodeRecords(entry, h, data, _tables);
+    }
+
+    /// <summary>
+    /// Prunes complete active record blocks without decoding them. An incompatible snapshot or unreadable catalog
+    /// leaves the caller on the regular recovering scan. Skipped record payloads are not verified.
+    /// </summary>
+    public bool TryReadActiveBlocks(ActiveSegmentDirectory? directory, Func<BlockIndexEntry, bool> keep, bool descending,
+        ScanReport report, out IEnumerable<DecodedBlock> records, out int pruned, CancellationToken ct = default)
+    {
+        records = [];
+        pruned = 0;
+        if (directory is null || IsSealed || FooterError is not null || directory.SegmentId != Header.SegmentId
+            || directory.CreatedUnixNanos != Header.CreatedUnixNanos || directory.Length != Length
+            || !string.Equals(directory.FullPath, System.IO.Path.GetFullPath(Path),
+                OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+            return false;
+
+        var selected = new List<BlockIndexEntry>();
+        var skipped = 0;
+        foreach (var block in directory.Blocks)
+        {
+            if (block.Type != BlockType.Records) continue;
+            if (keep(block)) selected.Add(block);
+            else skipped++;
+        }
+        if (!descending && skipped == 0) return false; // The ordinary sequential scan is cheaper here.
+        if (selected.Count == 0)
+        {
+            pruned = skipped;
+            return true;
+        }
+
+        var catalog = new SegmentTables();
+        long bytesRead = 0;
+        try
+        {
+            // Catalog references are cumulative. Open definitions only as far as the newest candidate.
+            foreach (var block in directory.Blocks)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (block.Offset >= selected[^1].Offset) break;
+                if (block.Type is not (BlockType.Schema or BlockType.Context)) continue;
+                var payload = ReadActiveFrame(block);
+                if (block.Type == BlockType.Schema) catalog.DecodeSchemaBlock(payload);
+                else catalog.DecodeContextBlock(payload);
+                bytesRead += block.Length;
+            }
+        }
+        catch (Exception ex) when (ex is LlogFormatException or InvalidDataException or IOException or ArgumentException or OverflowException)
+        {
+            // Let the ordinary scan report the issue and recover whatever it can with the prefix catalog.
+            return false;
+        }
+
+        pruned = skipped;
+        report.BytesRead += bytesRead;
+        if (descending) selected.Reverse();
+        records = ReadActiveMatches(selected, catalog, report, ct);
+        return true;
+    }
+
+    private byte[] ReadActiveFrame(BlockIndexEntry block)
+    {
+        var (frame, payload) = ReadFrameAt(_fs, block.Offset, Length);
+        if (frame.Type != block.Type || frame.RecordCount != block.RecordCount || frame.TotalLength != block.Length)
+            throw new LlogFormatException("Frame header differs from the active directory.");
+        return payload;
+    }
+
+    private IEnumerable<DecodedBlock> ReadActiveMatches(List<BlockIndexEntry> selected, SegmentTables catalog, ScanReport report, CancellationToken ct)
+    {
+        foreach (var block in selected)
+        {
+            ct.ThrowIfCancellationRequested();
+            DecodedBlock? result = null;
+            try
+            {
+                var (frame, data) = ReadFrameAt(_fs, block.Offset, Length);
+                if (frame.RecordCount != block.RecordCount || frame.TotalLength != block.Length)
+                    throw new LlogFormatException("Frame header differs from the active directory.");
+                report.BytesRead += block.Length;
+                result = DecodeRecords(block, frame, data, catalog);
+            }
+            catch (Exception ex) when (ex is LlogFormatException or InvalidDataException or IOException or ArgumentException or OverflowException)
+            {
+                report.Add(new ScanIssue(IssueKind.UndecodableBlock, Path, block.Offset, block.Length, ex.Message, block.RecordCount));
+            }
+            if (result is not null) yield return result;
+        }
+    }
+
+    private DecodedBlock DecodeRecords(BlockIndexEntry entry, FrameHeader h, ReadOnlySpan<byte> data, SegmentTables catalog)
+    {
         if (h.Type != BlockType.Records) throw new LlogFormatException("Index entry does not point to a records block.");
         var list = new List<LogRecord>((int)h.RecordCount);
-        RecordCodec.Decode(h.Codec, data, (int)h.RecordCount, _tables, list);
+        RecordCodec.Decode(h.Codec, data, (int)h.RecordCount, catalog, list);
         return new DecodedBlock(entry, list, Header.SegmentId);
+    }
+
+    private DecodedBlock ReadProjectedBlock(BlockIndexEntry entry, IRecordProjector projector, RecordProjection filter,
+        int maxMatches, SegmentTables catalog)
+    {
+        var frame = ReadFrameHeaderAt(_fs, entry.Offset, Length);
+        if (frame.Type != BlockType.Records) throw new LlogFormatException("Index entry does not point to a records block.");
+        var storedLength = (int)frame.PayloadLength;
+        var stored = ArrayPool<byte>.Shared.Rent(storedLength);
+        byte[]? inflated = null;
+        try
+        {
+            var data = stored.AsSpan(0, storedLength);
+            ReadPayload(_fs, entry.Offset, frame, data);
+            if (frame.Compression == Compression.Deflate)
+            {
+                var decodedLength = (int)frame.DecodedLength;
+                inflated = ArrayPool<byte>.Shared.Rent(decodedLength);
+                data = inflated.AsSpan(0, decodedLength);
+                Inflate(stored, storedLength, data);
+            }
+            return TryProject(projector, filter, maxMatches, frame, data, entry, catalog)
+                ?? DecodeRecords(entry, frame, data, catalog);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(stored);
+            if (inflated is not null) ArrayPool<byte>.Shared.Return(inflated);
+        }
+    }
+
+    private DecodedBlock? TryProject(IRecordProjector projector, RecordProjection filter, int maxMatches,
+        FrameHeader frame, ReadOnlySpan<byte> data, BlockIndexEntry entry, SegmentTables catalog)
+    {
+        var count = (int)frame.RecordCount;
+        var capacity = Math.Clamp(maxMatches, 0, Math.Min(count, 10_000));
+        var buffer = ArrayPool<ProjectedRecord>.Shared.Rent(capacity);
+        try
+        {
+            _projectionSchemas ??= PackProjectionSchemas(catalog);
+            var output = buffer.AsSpan(0, capacity);
+            var matches = projector.Select(frame.Codec, data, count, _projectionSchemas, catalog.Contexts.Count, filter, output);
+            if (matches < 0 || matches > count) return null;
+            var records = RecordCodec.DecodeSelected(frame.Codec, data, catalog, output[..Math.Min(matches, capacity)]);
+            return new DecodedBlock(entry, records, Header.SegmentId)
+            {
+                ScannedRecords = count,
+                UsedProjection = true,
+                HasMoreMatches = matches > capacity,
+            };
+        }
+        catch (Exception ex) when (ex is LlogFormatException or OverflowException)
+        {
+            // The ordinary decoder remains the source of integrity diagnostics if the projector cannot proceed.
+            return null;
+        }
+        finally { ArrayPool<ProjectedRecord>.Shared.Return(buffer); }
+    }
+
+    private static byte[] PackProjectionSchemas(SegmentTables catalog)
+    {
+        var writer = new ByteWriter();
+        try
+        {
+            foreach (var schema in catalog.Schemas)
+            {
+                writer.WriteUInt16(checked((ushort)schema.Fields.Count));
+                foreach (var field in schema.Fields) writer.WriteByte((byte)field.Kind);
+            }
+            return writer.ToArray();
+        }
+        finally { writer.Release(); }
     }
 
     /// <summary>Schema and context catalogs of this segment (event contracts, P12-T13).</summary>

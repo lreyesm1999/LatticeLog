@@ -383,6 +383,13 @@ public class ServiceTests(ITestOutputHelper output)
         Assert.Contains(ns["namespaces"]!.AsArray(), n => (string?)n == "orders");
         var search = JsonNode.Parse(await http.GetStringAsync("v1/search?ns=orders&where=level%20%3E%3D%20ERROR&order=desc"))!;
         Assert.Equal(3, search["events"]!.AsArray().Count);
+        const string relativeSearch = "v1/search?ns=orders&since=10000d&limit=20";
+        var firstPage = JsonNode.Parse(await http.GetStringAsync(relativeSearch))!;
+        Assert.Equal(20, firstPage["events"]!.AsArray().Count);
+        var cursor = Uri.EscapeDataString((string)firstPage["coverage"]!["next_cursor"]!);
+        var secondPage = JsonNode.Parse(await http.GetStringAsync(relativeSearch + "&cursor=" + cursor))!;
+        Assert.Equal(10, secondPage["events"]!.AsArray().Count);
+        Assert.Equal((string?)firstPage["filter"], (string?)secondPage["filter"]);
         var stats = JsonNode.Parse(await http.GetStringAsync("v1/stats?ns=orders&by=level"))!;
         Assert.Equal(30, (long)stats["total"]!);
         // The console's histogram: bucket groups by time (keys are bucket starts) and still counts every event.

@@ -249,7 +249,7 @@ public static class CanonicalJson
         if (r.EffectiveEventName is { } en) w.WriteString("event", en);
         if (r.EffectiveEventId != 0) w.WriteNumber("event_id", r.EffectiveEventId);
         if (r.ServiceName is { } svc) w.WriteString("service", svc);
-        if (r.Event?.MessageTemplate is { } tmpl && o.RenderMessage) w.WriteString("message", RenderTemplate(tmpl, r.Attributes, o));
+        if (r.Event?.MessageTemplate is { } tmpl && o.RenderMessage) w.WriteString("message", RenderTemplate(tmpl, r, o));
         if (r.HasBody) { w.WritePropertyName("body"); WriteValue(w, o.Redact(null, "body", r.Body), JsonValueStyle.Friendly, o.MaxStringChars); }
         if (r.Attributes.Length > 0)
         {
@@ -282,6 +282,12 @@ public static class CanonicalJson
     }
 
     public static string RenderTemplate(string template, IReadOnlyList<LogAttribute> attrs, FriendlyOptions? o = null)
+        => RenderTemplate(template, attrs, o, record: null);
+
+    public static string RenderTemplate(string template, LogRecord record, FriendlyOptions options)
+        => RenderTemplate(template, record.Attributes, options, record);
+
+    private static string RenderTemplate(string template, IReadOnlyList<LogAttribute> attrs, FriendlyOptions? o, LogRecord? record)
     {
         var sb = new StringBuilder(template.Length + 32);
         for (var i = 0; i < template.Length; i++)
@@ -301,7 +307,7 @@ public static class CanonicalJson
                 {
                     if (a.Key == name)
                     {
-                        var v = o is null ? a.Value : o.Redact(null, a.Key, a.Value);
+                        var v = o is null ? a.Value : o.Redact(record, a.Key, a.Value);
                         sb.Append(v.ToString());
                         found = true;
                         break;

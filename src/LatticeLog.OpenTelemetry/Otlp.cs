@@ -516,6 +516,13 @@ public static class RawLines
     {
         var buf = new byte[64 * 1024];
         using var line = new MemoryStream();
+        void Append(int offset, int count)
+        {
+            if (line.Length + count > maxLineBytes)
+                throw new InvalidDataException($"Line longer than {maxLineBytes} bytes.");
+            line.Write(buf, offset, count);
+        }
+
         int n;
         while ((n = s.Read(buf, 0, buf.Length)) > 0)
         {
@@ -523,13 +530,12 @@ public static class RawLines
             for (var i = 0; i < n; i++)
             {
                 if (buf[i] != (byte)'\n') continue;
-                line.Write(buf, start, i - start);
+                Append(start, i - start);
                 yield return (line.ToArray(), true);
                 line.SetLength(0);
                 start = i + 1;
             }
-            line.Write(buf, start, n - start);
-            if (line.Length > maxLineBytes) throw new InvalidDataException($"Line longer than {maxLineBytes} bytes.");
+            Append(start, n - start);
         }
         if (line.Length > 0) yield return (line.ToArray(), false);
     }
@@ -547,12 +553,17 @@ public static class RawTextImporter
     public const string AttrParse = "latticelog.parse";
 
     public static IEnumerable<LogRecord> Read(Stream input, string fileName, long importTimeNanos, ContextSnapshot? context = null, int maxLineBytes = 1 << 20)
+        => Read(input, fileName, importTimeNanos, context, previousTimestampUnixNanos: null, maxLineBytes);
+
+    /// <summary>Reads a continuation of the same file, using the last explicit timestamp from the preceding range.</summary>
+    public static IEnumerable<LogRecord> Read(Stream input, string fileName, long importTimeNanos, ContextSnapshot? context,
+        long? previousTimestampUnixNanos, int maxLineBytes = 1 << 20)
     {
         context ??= new ContextSnapshot(ContextKind.Resource, null, [], null);
         var fileCtx = new ContextSnapshot(ContextKind.Custom, "file", [new(AttrFile, fileName)], context);
-        long? lastTs = null;
-        // Lines before the first timestamped one (a "# Run: …" banner, the tail of a traceback at the start of an
-        // appended range) have no previous time to inherit: they wait for the next timestamp instead of getting the
+        long? lastTs = previousTimestampUnixNanos;
+        // Lines before the first timestamped one (a "# Run: …" banner, for example)
+        // have no previous time to inherit: they wait for the next timestamp instead of getting the
         // import time, which would put them hours or months away from their neighbours. Bounded; past the bound,
         // or when the input has no timestamp at all, they keep the import time.
         var leading = new List<LogRecord>();
@@ -560,7 +571,7 @@ public static class RawTextImporter
         {
             var r = new LogRecord { ObservedUnixNanos = importTimeNanos, Context = fileCtx, Flags = RecordFlags.RawImport };
             r.SetBody(Value.From(bytes));
-            var (ts, sev, _) = ParsePrefix(bytes);
+            var (ts, sev) = ParsePrefix(bytes);
             r.Severity = sev;
             r.Attributes = hadNewline ? [] : [new(AttrNoFinalNewline, true)];
             if (ts is { } t)
@@ -592,6 +603,8 @@ public static class RawTextImporter
     public const string ParseInheritedNext = "timestamp_not_found_inherited_next";
     public const string ParseImportTime = "timestamp_not_found_import_time";
     private const int MaxLeadingLines = 10_000;
+    private const int PrefixBytes = 256;
+    private static readonly UTF8Encoding StrictUtf8 = new(false, true);
 
     private static void Stamp(LogRecord r, long nanos, string status)
     {
@@ -599,26 +612,62 @@ public static class RawTextImporter
         r.Attributes = [new(AttrParse, status), .. r.Attributes];
     }
 
-    private static (long? Ts, Severity Sev, string Status) ParsePrefix(byte[] line)
+    /// <summary>Finds the last explicit timestamp in the committed prefix of a seekable raw file.</summary>
+    public static long? FindLastTimestamp(Stream input, long end)
+    {
+        const int BlockBytes = 64 * 1024;
+        var buffer = new byte[BlockBytes + PrefixBytes];
+        var position = end;
+        while (position > 0)
+        {
+            var start = Math.Max(0, position - BlockBytes);
+            // Overlap the next block so a line starting across the boundary still has its full parse window.
+            var chunk = buffer.AsSpan(0, (int)Math.Min(buffer.Length, end - start));
+            input.Position = start;
+            input.ReadExactly(chunk);
+            var newline = chunk[..(int)(position - start)].LastIndexOf((byte)'\n');
+            while (newline >= 0)
+            {
+                if (TimestampAtStart(chunk[(newline + 1)..]) is { } timestamp) return timestamp;
+                newline = chunk[..newline].LastIndexOf((byte)'\n');
+            }
+            if (start == 0) return TimestampAtStart(chunk);
+            position = start;
+        }
+        return null;
+    }
+
+    private static long? TimestampAtStart(ReadOnlySpan<byte> input)
+    {
+        var prefix = input[..Math.Min(input.Length, PrefixBytes)];
+        var newline = prefix.IndexOf((byte)'\n');
+        return ParsePrefix(newline < 0 ? prefix : prefix[..newline]).Ts;
+    }
+
+    private static (long? Ts, Severity Sev) ParsePrefix(ReadOnlySpan<byte> line)
     {
         // Terminal colour codes (ESC[2m…ESC[0m) wrap the timestamp and level in many console loggers; they are skipped
         // for parsing only — the body keeps the exact bytes. The window is wide enough for the codes plus the prefix.
-        const int Window = 256;
+        line = line[..Math.Min(line.Length, PrefixBytes)];
+        if (line.StartsWith("\uFEFF"u8)) line = line["\uFEFF"u8.Length..];
         string text;
-        try { text = new UTF8Encoding(false, true).GetString(line, 0, Math.Min(line.Length, Window)); }
-        catch (DecoderFallbackException) { text = Encoding.Latin1.GetString(line, 0, Math.Min(line.Length, Window)); }
+        try { text = StrictUtf8.GetString(line); }
+        catch (DecoderFallbackException) { text = Encoding.Latin1.GetString(line); }
         text = TerminalText.StripAnsi(text);
         var parts = text.Split([' ', '\t', '[', ']', '|'], StringSplitOptions.RemoveEmptyEntries);
         long? ts = null;
         var sev = Severity.Unspecified;
-        if (parts.Length > 0 && UnixTime.TryParseRfc3339(parts[0], out var t)) ts = t;
+        // "2024-01-01 12:00:00": a date followed by a time is one timestamp. Parsing the date alone would give midnight.
+        if (parts.Length > 1 && !parts[0].Contains(':') && char.IsAsciiDigit(parts[1][0])
+            && UnixTime.TryParseRfc3339(parts[0] + "T" + parts[1], out var joined)) ts = joined;
+        else if (parts.Length > 0 && UnixTime.TryParseRfc3339(parts[0], out var t)) ts = t;
         else if (parts.Length > 1 && UnixTime.TryParseRfc3339(parts[0] + "T" + parts[1], out var t2)) ts = t2;
         foreach (var p in parts.Take(4))
             if (SeverityExtensions.TryParse(p.Trim(':'), out var s) && !char.IsDigit(p[0])) { sev = s; break; }
-        return (ts, sev, ts is null ? ParseInheritedPrevious : "ok");
+        return (ts, sev);
     }
 
-    /// <summary>Writes records produced by <see cref="Read"/> back to the exact original bytes.</summary>
+    /// <summary>Writes records produced by <see cref="Read(Stream, string, long, ContextSnapshot, int)"/> back to the exact original bytes.</summary>
     public static void Export(IEnumerable<LogRecord> records, Stream output)
     {
         foreach (var r in records)

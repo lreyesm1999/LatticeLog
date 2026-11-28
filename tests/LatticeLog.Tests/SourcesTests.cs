@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json.Nodes;
 using LatticeLog.Cli;
 using LatticeLog.Mcp;
+using LatticeLog.OpenTelemetry;
 using LatticeLog.Sources;
 using LatticeLog.Storage;
 using Xunit.Abstractions;
@@ -233,15 +234,16 @@ public class SourcesTests(ITestOutputHelper output)
         var env = new Env();
         var a = StartFile(PythonSource(env.Root, "alpha"), "p-1", 1, "alpha");
         var b = StartFile(PythonSource(env.Root, "beta"), "p-1", 1, "beta");
-        Append(a, string.Concat(Enumerable.Range(1, 30).Select(i => Rec((ulong)i, "alpha", t: 1_763_500_000_000_000_000) + "\n")));
-        Append(b, string.Concat(Enumerable.Range(1, 20).Select(i => Rec((ulong)i, "beta", t: 1_763_500_000_000_000_000 + 500_000) + "\n")));
+        var now = UnixTime.NowUnixNanos();
+        Append(a, string.Concat(Enumerable.Range(1, 30).Select(i => Rec((ulong)i, "alpha", t: now) + "\n")));
+        Append(b, string.Concat(Enumerable.Range(1, 20).Select(i => Rec((ulong)i, "beta", t: now + 500_000) + "\n")));
         var server = new McpServer(env.Catalog());
         var seen = new List<(string, long)>();
         string? cursor = null;
         var pages = 0;
         do
         {
-            var args = new JsonObject { ["source"] = "*", ["limit"] = 7 };
+            var args = new JsonObject { ["source"] = "*", ["limit"] = 7, ["since"] = "24h" };
             if (cursor is not null) args["cursor"] = cursor;
             var res = Ok(server, "search_events", args);
             var times = res["events"]!.AsArray().Select(e => (string)e!["time"]!).ToList();
@@ -339,6 +341,46 @@ public class SourcesTests(ITestOutputHelper output)
         var invoices = StoreReader.Open(src.StoreRoot).ReadAll(new ScanReport())
             .Select(x => x.TryGetAttribute("invoice", out var v) ? v.AsInt64() : -1).Where(x => x >= 0).ToList();
         Assert.Equal(invoices.Count, invoices.Distinct().Count()); // no duplicates
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Raw_text_remigration_inherits_from_the_last_timestamp_in_the_committed_prefix(bool legacyCheckpoint)
+    {
+        var env = new Env();
+        var log = Path.Combine(env.Old, "app.log");
+        // In an older checkpoint, finding the timestamp requires reading backwards across a block boundary.
+        File.WriteAllText(log, "header\n2020-01-01T00:00:00Z ERROR first\n" + new string('x', 64 * 1024 - 20) + "\n");
+        var m = new LogMigrator(env.Catalog());
+        Assert.Equal(3, m.Migrate(log, "app").Imported);
+        var source = env.Catalog().Sources.Single(s => s.Name == "app");
+
+        if (legacyCheckpoint)
+        {
+            var path = source.CheckpointPath!;
+            var checkpoint = JsonNode.Parse(File.ReadAllText(path))!;
+            Assert.True(checkpoint["files"]![0]!.AsObject().Remove("last_text_timestamp_unix_nanos"));
+            File.WriteAllText(path, checkpoint.ToJsonString());
+        }
+
+        Append(log, "   at FirstFrame()\n");
+        Assert.Equal(1, new LogMigrator(env.Catalog()).Migrate(log, "app").Imported);
+        Append(log, "   at SecondFrame()\n2020-01-02T00:00:00Z INFO second\n");
+        Assert.Equal(2, new LogMigrator(env.Catalog()).Migrate(log, "app").Imported);
+        Append(log, "   at ThirdFrame()\n");
+        Assert.Equal(1, new LogMigrator(env.Catalog()).Migrate(log, "app").Imported);
+
+        var events = StoreReader.Open(source.StoreRoot).ReadAll(new ScanReport()).ToList();
+        Assert.Equal(7, events.Count);
+        Assert.Equal(events[1].TimestampUnixNanos, events[3].TimestampUnixNanos);
+        Assert.Equal(events[1].TimestampUnixNanos, events[4].TimestampUnixNanos);
+        Assert.Equal(events[5].TimestampUnixNanos, events[6].TimestampUnixNanos);
+        foreach (var i in new[] { 3, 4, 6 })
+        {
+            Assert.True(events[i].TryGetAttribute(RawTextImporter.AttrParse, out var parse));
+            Assert.Equal(RawTextImporter.ParseInheritedPrevious, parse.AsString());
+        }
     }
 
     [Fact]

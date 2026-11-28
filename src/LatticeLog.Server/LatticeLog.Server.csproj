@@ -5,6 +5,7 @@
     <Description>LatticeLog server (P16-P17): HTTP ingestion with idempotent deduplication and group commit, plus a read API (search, events, traces, stats, context packs, export, catalog) per namespace, with scoped tokens, quotas and limits.</Description>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
   <ItemGroup>

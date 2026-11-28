@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using LatticeLog.Storage;
+using LatticeLog.Storage.Codecs;
 using LatticeLog.Storage.Format;
 
 namespace LatticeLog.Query;
@@ -16,6 +17,8 @@ public sealed record QueryRequest
     public long? UntilUnixNanos { get; init; }
     public int Limit { get; init; } = 100;
     public string? Cursor { get; init; }
+    /// <summary>The reference time used by the caller to resolve relative time bounds for this page.</summary>
+    public long? ReferenceTimeUnixNanos { get; init; }
     public SortOrder Order { get; init; } = SortOrder.Ascending;
     /// <summary>Stop after decoding this many records (resource limit, P11-T13). Reported as partial.</summary>
     public long MaxScannedRecords { get; init; } = 50_000_000;
@@ -33,6 +36,9 @@ public sealed record QueryStats
     public Dictionary<string, int> SegmentsPruned { get; } = [];
     public long BlocksScanned { get; set; }
     public long BlocksPruned { get; set; }
+    /// <summary>Active blocks ruled out from the writer's in-memory directory before payload I/O.</summary>
+    public long ActiveBlocksPruned { get; set; }
+    public int ActiveSegmentsIndexed { get; set; }
     public long RecordsDecoded { get; set; }
     public long RecordsMatched { get; set; }
     public long BytesRead { get; set; }
@@ -58,18 +64,34 @@ public sealed record QueryResult
     public required string Plan { get; init; }
     /// <summary>The active (unsealed) segment was read as of the scan: newer records may exist (near-real-time).</summary>
     public bool IncludesUnsealedSegments { get; init; }
+    public int ProjectedBlocks { get; init; }
 }
 
 /// <summary>Opaque, versioned pagination cursor bound to the store and the query text (P11-T12).</summary>
 public static class Cursor
 {
     public static string Encode(string storeId, string queryKey, ulong lastSequence, SortOrder order)
+        => Encode(storeId, queryKey, lastSequence, order, null);
+
+    internal static string Encode(string storeId, string queryKey, ulong lastSequence, SortOrder order, long? referenceTime)
     {
-        var json = JsonSerializer.Serialize(new CursorData(1, storeId, Hash(queryKey), lastSequence, order == SortOrder.Descending), CursorJson.Default.CursorData);
+        var json = JsonSerializer.Serialize(new CursorData(1, storeId, Hash(queryKey), lastSequence, order == SortOrder.Descending, referenceTime), CursorJson.Default.CursorData);
         return Convert.ToBase64String(Encoding.UTF8.GetBytes(json)).TrimEnd('=').Replace('+', '-').Replace('/', '_');
     }
 
+    /// <summary>Gets the first page's reference time, if present. The query engine still validates the cursor against the query.</summary>
+    public static long? GetReferenceTime(string? cursor) => cursor is null ? null : Read(cursor).T;
+
     public static ulong Decode(string cursor, string storeId, string queryKey, SortOrder order)
+    {
+        var d = Read(cursor);
+        if (d.S != storeId) throw new ArgumentException("Cursor belongs to another store.");
+        if (d.Q != Hash(queryKey)) throw new ArgumentException("Cursor was issued for a different query.");
+        if (d.D != (order == SortOrder.Descending)) throw new ArgumentException("Cursor was issued for a different sort order.");
+        return d.L;
+    }
+
+    private static CursorData Read(string cursor)
     {
         try
         {
@@ -77,10 +99,7 @@ public static class Cursor
             b64 = b64.PadRight(b64.Length + (4 - b64.Length % 4) % 4, '=');
             var d = JsonSerializer.Deserialize(Encoding.UTF8.GetString(Convert.FromBase64String(b64)), CursorJson.Default.CursorData)!;
             if (d.V != 1) throw new ArgumentException("Unsupported cursor version.");
-            if (d.S != storeId) throw new ArgumentException("Cursor belongs to another store.");
-            if (d.Q != Hash(queryKey)) throw new ArgumentException("Cursor was issued for a different query.");
-            if (d.D != (order == SortOrder.Descending)) throw new ArgumentException("Cursor was issued for a different sort order.");
-            return d.L;
+            return d;
         }
         catch (Exception ex) when (ex is FormatException or JsonException or NullReferenceException)
         {
@@ -90,7 +109,8 @@ public static class Cursor
 
     private static string Hash(string s) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(s)))[..16];
 
-    internal sealed record CursorData(int V, string S, string Q, ulong L, bool D);
+    internal sealed record CursorData(int V, string S, string Q, ulong L, bool D,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] long? T);
 }
 
 /// <summary>
@@ -112,6 +132,15 @@ public sealed class QueryEngine(StoreReader store)
     }
 
     public QueryResult Execute(QueryRequest req, CancellationToken ct = default)
+        => Execute(req, null, ct);
+
+    /// <summary>Uses an optional projected decoder for eligible random-access blocks.</summary>
+    public QueryResult Execute(QueryRequest req, IRecordProjector? projector, CancellationToken ct)
+        => Execute(req, projector, null, ct);
+
+    /// <summary>Uses an exact in-process writer directory for an active segment, when available.</summary>
+    public QueryResult Execute(QueryRequest req, IRecordProjector? projector, Func<ActiveSegmentDirectory?>? activeDirectory,
+        CancellationToken ct)
     {
         var sw = Stopwatch.StartNew();
         var limit = Math.Clamp(req.Limit, 1, QueryRequest.MaxLimit);
@@ -120,6 +149,7 @@ public sealed class QueryEngine(StoreReader store)
         var match = Evaluator.Compile(expr);
         var constraints = req.UseIndexes ? PruningConstraints.From(expr) : new PruningConstraints();
         ulong? cursorSeq = req.Cursor is null ? null : Cursor.Decode(req.Cursor, Store.Info.StoreId, queryKey, req.Order);
+        var projection = req.UseIndexes && projector is not null ? ProjectionFilter.TryCreate(expr, cursorSeq, req.Order) : null;
         if (cursorSeq is { } cs)
         {
             if (req.Order == SortOrder.Ascending) constraints.AfterSequence = cs; else constraints.BeforeSequence = cs;
@@ -130,6 +160,7 @@ public sealed class QueryEngine(StoreReader store)
         var truncated = false;
         string? partialReason = null;
         var unsealed = false;
+        var projectedBlocks = 0;
         var deadline = sw.Elapsed + req.Timeout;
 
         var segIds = req.Order == SortOrder.Ascending ? Store.SegmentIds : Store.SegmentIds.Reverse().ToList();
@@ -160,11 +191,14 @@ public sealed class QueryEngine(StoreReader store)
             {
                 stats.SegmentsScanned++;
                 if (!reader.IsSealed) unsealed = true;
-                foreach (var block in Blocks(reader, constraints, req.Order, report, stats))
+                var active = req.UseIndexes && !reader.IsSealed ? activeDirectory?.Invoke() : null;
+                foreach (var block in Blocks(reader, constraints, req.Order, report, stats,
+                    projection is null ? null : projector, projection.GetValueOrDefault(), () => limit - hits.Count, active, ct))
                 {
                     ct.ThrowIfCancellationRequested();
                     stats.BlocksScanned++;
-                    stats.RecordsDecoded += block.Records.Count;
+                    stats.RecordsDecoded += block.ScannedRecords;
+                    if (block.UsedProjection) projectedBlocks++;
                     IEnumerable<LogRecord> recs = req.Order == SortOrder.Ascending ? block.Records : Enumerable.Reverse(block.Records);
                     foreach (var r in recs)
                     {
@@ -173,6 +207,11 @@ public sealed class QueryEngine(StoreReader store)
                         stats.RecordsMatched++;
                         if (hits.Count == limit) { truncated = true; break; }
                         hits.Add(new QueryHit(r, block.SegmentId, block.Entry.Offset));
+                    }
+                    if (block.HasMoreMatches)
+                    {
+                        stats.RecordsMatched++;
+                        truncated = true;
                     }
                     if (truncated) break;
                     if (stats.RecordsDecoded >= req.MaxScannedRecords) { partialReason = $"scan limit of {req.MaxScannedRecords} records reached"; break; }
@@ -184,7 +223,7 @@ public sealed class QueryEngine(StoreReader store)
         stats.ElapsedMs = sw.Elapsed.TotalMilliseconds;
         string? next = null;
         if ((truncated || partialReason is not null) && hits.Count > 0)
-            next = Cursor.Encode(Store.Info.StoreId, queryKey, hits[^1].Record.Sequence, req.Order);
+            next = Cursor.Encode(Store.Info.StoreId, queryKey, hits[^1].Record.Sequence, req.Order, req.ReferenceTimeUnixNanos);
         return new QueryResult
         {
             StoreId = Store.Info.StoreId,
@@ -198,10 +237,13 @@ public sealed class QueryEngine(StoreReader store)
             Stats = stats,
             Plan = Explain(expr, constraints, req),
             IncludesUnsealedSegments = unsealed,
+            ProjectedBlocks = projectedBlocks,
         };
     }
 
-    private static IEnumerable<DecodedBlock> Blocks(SegmentReader reader, PruningConstraints c, SortOrder order, ScanReport report, QueryStats stats)
+    private static IEnumerable<DecodedBlock> Blocks(SegmentReader reader, PruningConstraints c, SortOrder order, ScanReport report,
+        QueryStats stats, IRecordProjector? projector, RecordProjection projection, Func<int> remaining,
+        ActiveSegmentDirectory? active, CancellationToken ct)
     {
         if (reader.Index is { } idx && (order == SortOrder.Descending || idx.Blocks.Any(b => b.Type == BlockType.Records && c.ExcludeBlock(b, idx) is not null)))
         {
@@ -211,11 +253,12 @@ public sealed class QueryEngine(StoreReader store)
             if (order == SortOrder.Descending) blocks = blocks.Reverse();
             foreach (var b in blocks)
             {
+                ct.ThrowIfCancellationRequested();
                 if (c.ExcludeBlock(b, idx) is not null) { stats.BlocksPruned++; continue; }
                 DecodedBlock? decoded = null;
                 try
                 {
-                    decoded = reader.ReadBlockAt(b);
+                    decoded = reader.ReadBlockAt(b, projector, projection, remaining());
                     report.BytesRead += b.Length;
                 }
                 catch (Exception ex) when (ex is LlogFormatException or InvalidDataException or IOException)
@@ -224,6 +267,15 @@ public sealed class QueryEngine(StoreReader store)
                 }
                 if (decoded is not null) yield return decoded;
             }
+            yield break;
+        }
+        if (active is not null && reader.TryReadActiveBlocks(active, b => c.ExcludeBlock(b) is null, order == SortOrder.Descending,
+            report, out var activeRecords, out var pruned, ct))
+        {
+            stats.ActiveSegmentsIndexed++;
+            stats.ActiveBlocksPruned += pruned;
+            stats.BlocksPruned += pruned;
+            foreach (var block in activeRecords) yield return block;
             yield break;
         }
         // Unsealed segment (no footer index) or nothing to prune: sequential scan.
@@ -370,7 +422,9 @@ public sealed class QueryEngine(StoreReader store)
             catch (Exception ex) when (ex is LlogFormatException or IOException) { report.Add(new ScanIssue(IssueKind.UnsupportedFile, Store.SegmentPath(id), 0, 0, ex.Message)); continue; }
             using var _ = reader;
             stats.SegmentsScanned++;
-            foreach (var block in pending is null ? Blocks(reader, constraints, SortOrder.Ascending, report, stats) : PendingBlocks(reader, pending, report))
+            foreach (var block in pending is null
+                ? Blocks(reader, constraints, SortOrder.Ascending, report, stats, null, default, static () => 0, null, ct)
+                : PendingBlocks(reader, pending, report))
             {
                 stats.BlocksScanned++;
                 stats.RecordsDecoded += block.Records.Count;

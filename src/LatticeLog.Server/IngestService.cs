@@ -72,6 +72,7 @@ public sealed class IngestService : IDisposable
 
     public string StoreId => _store.Info.StoreId;
     public ulong LastSequence => _store.LastSequence;
+    internal ActiveSegmentDirectory? CaptureActiveDirectory() => _store.CaptureActiveDirectory();
     public string? Failure => _failure;
 
     public ulong CommittedThrough(string producer)

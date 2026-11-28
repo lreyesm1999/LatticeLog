@@ -206,6 +206,52 @@ public class EvidenceAndInteropTests
     }
 
     [Fact]
+    public void Raw_text_import_reads_a_date_and_time_separated_by_a_space()
+    {
+        using var input = new MemoryStream("2024-01-01 12:00:00,250 INFO started\n[2024-01-01 12:00:05] ERROR failed\n"u8.ToArray());
+        var records = RawTextImporter.Read(input, "app.log", 1_000).ToList();
+
+        Assert.True(UnixTime.TryParseRfc3339("2024-01-01T12:00:00.25Z", out var first));
+        Assert.True(UnixTime.TryParseRfc3339("2024-01-01T12:00:05Z", out var second));
+        Assert.Equal([first, second], records.Select(r => r.TimestampUnixNanos));
+        Assert.Equal([Severity.Info, Severity.Error], records.Select(r => r.Severity));
+    }
+
+    [Fact]
+    public void Raw_text_import_parses_a_utf8_bom_without_changing_the_export()
+    {
+        var original = "\uFEFF2020-01-01T00:00:00Z ERROR first\n2020-01-02T00:00:00Z INFO second\n"u8.ToArray();
+        using var input = new MemoryStream(original);
+        var records = RawTextImporter.Read(input, "bom.log", 1_000).ToList();
+
+        Assert.True(UnixTime.TryParseRfc3339("2020-01-01T00:00:00Z", out var first));
+        Assert.Equal(first, records[0].TimestampUnixNanos);
+        Assert.Equal(Severity.Error, records[0].Severity);
+        Assert.False(records[0].TryGetAttribute(RawTextImporter.AttrParse, out _));
+        using var output = new MemoryStream();
+        RawTextImporter.Export(records, output);
+        Assert.Equal(original, output.ToArray());
+    }
+
+    [Theory]
+    [InlineData(8, false)]
+    [InlineData(8, true)]
+    [InlineData(64 * 1024, false)]
+    [InlineData(64 * 1024, true)]
+    public void Raw_line_limit_is_enforced_before_yielding_the_line(int limit, bool newline)
+    {
+        var ending = newline ? "\n" : "";
+        using var exact = new MemoryStream(Encoding.ASCII.GetBytes(new string('a', limit) + ending));
+        var accepted = Assert.Single(RawLines.Split(exact, limit));
+        Assert.Equal(limit, accepted.Line.Length);
+        Assert.Equal(newline, accepted.HadNewline);
+
+        using var oversized = new MemoryStream(Encoding.ASCII.GetBytes(new string('a', limit + 1) + ending));
+        using var lines = RawLines.Split(oversized, limit).GetEnumerator();
+        Assert.Throws<InvalidDataException>(() => lines.MoveNext());
+    }
+
+    [Fact]
     public void Raw_text_import_reads_lines_coloured_with_ansi_codes()
     {
         // structlog's console renderer redirected to a file (CRLF): ESC[2m<time>ESC[0m [ESC[31mESC[1merror   ESC[0m] …

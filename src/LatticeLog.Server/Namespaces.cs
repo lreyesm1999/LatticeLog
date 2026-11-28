@@ -1,4 +1,6 @@
+using System.Collections.Concurrent;
 using System.Text.RegularExpressions;
+using LatticeLog.Storage;
 
 namespace LatticeLog.Server;
 
@@ -27,7 +29,7 @@ public sealed class NamespaceRegistry : IDisposable
 {
     private readonly string _root;
     private readonly IngestServiceOptions _template;
-    private readonly Dictionary<string, IngestService> _open = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, IngestService> _open = new(StringComparer.Ordinal);
     private bool _disposed;
 
     public NamespaceRegistry(string dataDirectory, IngestServiceOptions template)
@@ -65,6 +67,9 @@ public sealed class NamespaceRegistry : IDisposable
     {
         lock (_open) return _open.Select(kv => (kv.Key, kv.Value)).ToList();
     }
+
+    internal ActiveSegmentDirectory? CaptureActiveDirectory(string ns)
+        => _open.TryGetValue(ns, out var service) ? service.CaptureActiveDirectory() : null;
 
     /// <summary>Test-only crash simulation for every open namespace.</summary>
     public void Abort()

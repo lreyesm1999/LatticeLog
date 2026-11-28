@@ -76,6 +76,54 @@ public static class RecordCodec
         if (!r.End) throw new LlogFormatException("Trailing bytes after last record in block.");
     }
 
+    internal static List<LogRecord> DecodeSelected(CodecId codec, ReadOnlySpan<byte> payload, SegmentTables tables,
+        ReadOnlySpan<ProjectedRecord> locations)
+    {
+        var output = new List<LogRecord>(locations.Length);
+        if (locations.IsEmpty) return output;
+        var start = new ByteReader(payload);
+        var dictionary = codec == CodecId.Raw ? null : BlockDictionary.Read(ref start);
+        var state = dictionary is null ? null : new StructState(codec == CodecId.Contextual);
+        var nextOffset = start.Position;
+        foreach (ref readonly var location in locations)
+        {
+            if (location.Offset < nextOffset || location.Offset >= payload.Length)
+                throw new LlogFormatException("Invalid projected record offset.");
+            var r = new ByteReader(payload[(int)location.Offset..]);
+            var p = (P)r.ReadVarUInt();
+            r = new ByteReader(payload[(int)location.Offset..]);
+            TraceId? trace = null;
+            if (location.TraceOffset != 0)
+            {
+                var traceReader = new ByteReader(payload);
+                traceReader.ReadBytes(checked((int)location.TraceOffset));
+                trace = TraceId.FromBytes(traceReader.ReadBytes(16));
+            }
+            LogRecord? previous = null;
+            if (state is not null)
+            {
+                state.PrevSeq = location.PreviousSequence;
+                state.PrevTs = location.PreviousTimestamp;
+                if ((p & P.CtxInherit) != 0)
+                {
+                    var contextBits = (P)location.ContextPresence;
+                    if ((contextBits & ~P.CtxFields) != 0 || location.ContextOffset > payload.Length)
+                        throw new LlogFormatException("Invalid projected context.");
+                    previous = new LogRecord();
+                    var context = new ByteReader(payload[(int)location.ContextOffset..]);
+                    ReadContextHead(ref context, dictionary, state, contextBits, previous, trace);
+                    if ((contextBits & P.ContextRef) != 0) previous.Context = tables.GetContext(location.ContextReference);
+                }
+            }
+            var record = DecodeOne(ref r, dictionary, tables, state, previous, trace);
+            if (record.Sequence != location.Sequence || record.TimestampUnixNanos != location.Timestamp)
+                throw new LlogFormatException("Projected restart state differs from record.");
+            output.Add(record);
+            nextOffset = (int)location.Offset + r.Position;
+        }
+        return output;
+    }
+
     private sealed class StructState(bool contextual)
     {
         public readonly bool Contextual = contextual;
@@ -194,7 +242,8 @@ public static class RecordCodec
         }
     }
 
-    private static LogRecord DecodeOne(ref ByteReader r, BlockDictionary? dict, SegmentTables tables, StructState? st, LogRecord? prev)
+    private static LogRecord DecodeOne(ref ByteReader r, BlockDictionary? dict, SegmentTables tables, StructState? st, LogRecord? prev,
+        TraceId? projectedTrace = null)
     {
         var praw = r.ReadVarUInt();
         if ((praw & ~(ulong)P.AllKnown) != 0) throw new LlogFormatException($"Unknown record presence bits 0x{praw:x}.");
@@ -229,34 +278,7 @@ public static class RecordCodec
         }
         if ((p & P.EventName) != 0) rec.EventName = ValueCodec.ReadText(ref r, dict);
         if ((p & P.Body) != 0) { rec.Body = ValueCodec.Read(ref r, dict); rec.HasBody = true; }
-        if ((p & P.TraceId) != 0)
-        {
-            if (st?.Traces is { } traces)
-            {
-                var k = r.ReadVarUInt();
-                if (k == 0)
-                {
-                    rec.TraceId = TraceId.FromBytes(r.ReadBytes(16));
-                    traces.List.Add(rec.TraceId);
-                }
-                else
-                {
-                    if (k > (ulong)traces.List.Count) throw new LlogFormatException("Trace reference out of range.");
-                    rec.TraceId = traces.List[(int)k - 1];
-                }
-            }
-            else rec.TraceId = TraceId.FromBytes(r.ReadBytes(16));
-            if (rec.TraceId.IsEmpty) throw new LlogFormatException("Present trace id is all zeros.");
-        }
-        if ((p & P.SpanId) != 0)
-        {
-            rec.SpanId = new SpanId(r.ReadUInt64());
-            if (rec.SpanId.IsEmpty) throw new LlogFormatException("Present span id is zero.");
-        }
-        if ((p & P.TraceFlags) != 0) rec.TraceFlags = r.ReadByte();
-        if ((p & P.OperationId) != 0) rec.OperationId = ValueCodec.ReadText(ref r, dict);
-        if ((p & P.ParentOperationId) != 0) rec.ParentOperationId = ValueCodec.ReadText(ref r, dict);
-        if ((p & P.CorrelationId) != 0) rec.CorrelationId = ValueCodec.ReadText(ref r, dict);
+        ReadContextHead(ref r, dict, st, p, rec, projectedTrace);
         if ((p & P.Exception) != 0) rec.Exception = ValueCodec.ReadException(ref r, dict);
         if ((p & P.ContextRef) != 0) rec.Context = tables.GetContext(r.ReadVarUInt());
         if ((p & P.Flags) != 0)
@@ -302,6 +324,40 @@ public static class RecordCodec
             }
         }
         return rec;
+    }
+
+    private static void ReadContextHead(ref ByteReader r, BlockDictionary? dict, StructState? state, P p, LogRecord record,
+        TraceId? projectedTrace)
+    {
+        if ((p & P.TraceId) != 0)
+        {
+            if (state?.Traces is { } traces)
+            {
+                var reference = r.ReadVarUInt();
+                if (reference == 0)
+                {
+                    record.TraceId = TraceId.FromBytes(r.ReadBytes(16));
+                    if (projectedTrace is null) traces.List.Add(record.TraceId);
+                }
+                else if (projectedTrace is { } trace) record.TraceId = trace;
+                else
+                {
+                    if (reference > (ulong)traces.List.Count) throw new LlogFormatException("Trace reference out of range.");
+                    record.TraceId = traces.List[(int)reference - 1];
+                }
+            }
+            else record.TraceId = TraceId.FromBytes(r.ReadBytes(16));
+            if (record.TraceId.IsEmpty) throw new LlogFormatException("Present trace id is all zeros.");
+        }
+        if ((p & P.SpanId) != 0)
+        {
+            record.SpanId = new SpanId(r.ReadUInt64());
+            if (record.SpanId.IsEmpty) throw new LlogFormatException("Present span id is zero.");
+        }
+        if ((p & P.TraceFlags) != 0) record.TraceFlags = r.ReadByte();
+        if ((p & P.OperationId) != 0) record.OperationId = ValueCodec.ReadText(ref r, dict);
+        if ((p & P.ParentOperationId) != 0) record.ParentOperationId = ValueCodec.ReadText(ref r, dict);
+        if ((p & P.CorrelationId) != 0) record.CorrelationId = ValueCodec.ReadText(ref r, dict);
     }
 }
 

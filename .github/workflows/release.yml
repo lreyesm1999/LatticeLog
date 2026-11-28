@@ -3,6 +3,7 @@
 # version, and attaches the executables, the Windows installer (latticelog-win-x64.msi, tested by installing and
 # uninstalling it) plus SHA256SUMS. `latticelog update` downloads from these releases and verifies
 # the checksum before running `setup`. A tag with a hyphen (v1.2.0-beta.1) is published as a pre-release.
+# The native (Rust) CLI is attached next to them as latticelog-native-<platform>; its `update` installs those.
 name: release
 on:
   push:
@@ -61,8 +62,46 @@ jobs:
           name: release-${{ matrix.rid }}
           path: dist/latticelog-*
 
+  native:
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - os: windows-2022
+            rid: win-x64
+            file: latticelog.exe
+            asset: latticelog-native-win-x64.exe
+          - os: ubuntu-latest
+            rid: linux-x64
+            file: latticelog
+            asset: latticelog-native-linux-x64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Rust toolchain
+        shell: bash
+        run: rustup toolchain install 1.100.0 --profile minimal
+      - name: Native CLI with the tag's version
+        shell: bash
+        run: |
+          export LATTICELOG_VERSION="${GITHUB_REF_NAME#v}"
+          cargo +1.100.0 build --locked --release --features server-pilot --bin latticelog \
+            --manifest-path tools/llog-scan-rust/Cargo.toml
+          mkdir -p dist
+          cp "tools/llog-scan-rust/target/release/${{ matrix.file }}" "dist/${{ matrix.asset }}"
+      - name: The executable reports the tag's version
+        shell: bash
+        run: |
+          reported="$("dist/${{ matrix.asset }}" --version)"
+          echo "$reported"
+          test "$reported" = "latticelog ${GITHUB_REF_NAME#v}"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-native-${{ matrix.rid }}
+          path: dist/latticelog-*
+
   publish:
-    needs: build
+    needs: [build, native]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -84,5 +123,5 @@ jobs:
           prerelease=""
           case "$GITHUB_REF_NAME" in *-*) prerelease="--prerelease" ;; esac
           gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "LatticeLog ${GITHUB_REF_NAME#v}" \
-            --notes "Install or update: on Windows run latticelog-win-x64.msi; elsewhere download the executable for your platform and run \`latticelog setup\`; or run \`llog update\` on an installed LatticeLog. Verify downloads against SHA256SUMS." \
+            --notes "Install or update: on Windows run latticelog-win-x64.msi; elsewhere download the executable for your platform and run \`latticelog setup\`; or run \`llog update\` on an installed LatticeLog. The native (Rust) CLI is latticelog-native-<platform>: run its \`setup\` the same way; its \`llog update\` installs native releases. Verify downloads against SHA256SUMS." \
             $prerelease

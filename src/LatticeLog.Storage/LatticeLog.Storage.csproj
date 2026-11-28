@@ -5,6 +5,8 @@
     <Description>LatticeLog storage engine: open .llog binary segment format (writer, reader, recovery, compaction) and lossless JSONL exchange.</Description>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <!-- NativeStoreSink calls the opt-in native writer through function pointers. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
   <ItemGroup>
