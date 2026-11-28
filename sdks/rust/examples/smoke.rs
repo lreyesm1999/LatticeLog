@@ -1,4 +1,4 @@
-//! Driven by tests/LatticeLog.Tests (SdkTests.cs, SourcesTests.cs). Usage:
+//! Driven by tests/sdk/interop.py. Usage:
 //!
 //! ```text
 //! smoke offline <folder>                      write 300 records, no server

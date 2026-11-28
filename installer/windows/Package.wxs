@@ -27,7 +27,7 @@
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
 
     <!-- The executable's own icon, so Settings → Apps, the Start menu and Explorer all show the same one. -->
-    <Icon Id="LatticeLogIcon" SourceFile="..\..\src\LatticeLog.Cli\latticelog.ico" />
+    <Icon Id="LatticeLogIcon" SourceFile="..\..\tools\llog-scan-rust\assets\latticelog.ico" />
     <Property Id="ARPPRODUCTICON" Value="LatticeLogIcon" />
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/lreyesm1999/LatticeLog" />
     <Property Id="ARPHELPLINK" Value="https://github.com/lreyesm1999/LatticeLog/blob/main/SUPPORT.md" />
@@ -66,8 +66,8 @@
 
     <Component Id="CoreFiles" Directory="INSTALLFOLDER" Guid="9E3C1F44-6B0A-4C59-9C2B-3F1C0E7A5D21">
       <File Id="LatticeLogExe" Name="latticelog.exe" Source="$(ExePath)" />
-      <!-- Every release reports file version 0.1.0.0, so an executable left by `latticelog setup` would be kept as
-           "same version": delete it first so this package's copy is the one installed. -->
+      <!-- The executable carries no file version, so Windows Installer could keep one left by `latticelog setup` (or by
+           an older release) instead of this package's copy: delete it first so this package's copy is installed. -->
       <RemoveFile Id="ReplaceExistingExe" Name="latticelog.exe" On="install" />
       <!-- Files that `latticelog setup` creates next to the executable. -->
       <RemoveFile Id="RemoveWindowless" Name="latticelogw.exe" On="uninstall" />

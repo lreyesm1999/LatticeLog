@@ -4,6 +4,11 @@ This page summarizes the measurement reports in [`reports/`](../reports). The re
 one has its raw data (CSV in [`research/results/`](../research/results)), its method and an "honest reading" section
 that lists where LatticeLog loses. Nothing here was re-measured for this page.
 
+> All results on this page were measured with the former .NET implementation, which was removed when LatticeLog
+> became native (it remains in git history up to commit `c59fa10`). The `.llog` format is the same, so the size
+> results still describe today's files; the timings describe the .NET code, not the Rust one. Measurements of the
+> Rust engine against the .NET one are in [`tools/llog-scan-rust/README.md`](../tools/llog-scan-rust/README.md).
+
 ## Hardware
 
 | | |
@@ -31,10 +36,11 @@ not generalize.** Repeating them on stable hardware and on Linux is an open road
 
 ## Versions and datasets
 
-- **Benchmark harness:** BenchmarkDotNet 0.15.8 (in-process toolchain) for the hot path; a custom fixed-rate harness
-  (`benchmarks/LatticeLog.Benchmarks -- latency`) that records every sample and measures response time from the
+- **Benchmark harness** (removed with the .NET implementation): BenchmarkDotNet 0.15.8 (in-process toolchain) for
+  the hot path; a custom fixed-rate harness (`benchmarks/LatticeLog.Benchmarks -- latency`) that records every sample and measures response time from the
   scheduled instant, so stalls are not hidden (coordinated omission).
-- **Synthetic workloads:** 8 deterministic generators with seed 1 (`research/LatticeLog.Lab/Workloads.cs`). Every
+- **Synthetic workloads:** 8 deterministic generators with seed 1 (`research/LatticeLog.Lab/Workloads.cs`, also
+  removed). Every
   lossless variant is verified by the SHA-256 of the rebuilt canonical JSONL.
 - **Loghub-2.0:** Zenodo record 8275861 (CC-BY-4.0; Jiang et al., ISSTA 2024), MD5-verified, first 200,000 lines of each
   dataset, read from the zips. Manifest: [`research/dataset-manifest.yaml`](../research/dataset-manifest.yaml).
@@ -44,15 +50,12 @@ not generalize.** Repeating them on stable hardware and on Linux is an open road
 ## Reproduce
 
 ```bash
-scripts/reproduce.sh            # tests, baseline, latency benchmark and, if the dataset is present, Loghub-2.0
+scripts/reproduce.sh            # cargo tests, golden files with tools/pyllog, Python SDK tests, documented examples, SDK interop
 pwsh scripts/reproduce.ps1      # same on Windows
-
-dotnet run -c Release --project research/LatticeLog.Lab -- baseline --events 100000 --reps 3 --out research/results
-dotnet run -c Release --project research/LatticeLog.Lab -- loghub --lines 200000
-dotnet run -c Release --project benchmarks/LatticeLog.Benchmarks -- --filter '*Enabled*'
-dotnet run -c Release --project benchmarks/LatticeLog.Benchmarks -- latency
 ```
 
+The reproduction scripts check correctness; they do not rerun the measurements above. The lab and benchmark commands
+that produced the reports are in git history up to commit `c59fa10` and need that checkout and its .NET SDK.
 Synthetic sizes should match byte for byte on another machine with the same runtime (DEFLATE and zstd may vary between
 library versions). Timings will not.
 

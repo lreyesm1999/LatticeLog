@@ -986,8 +986,8 @@ fn delete_installed_files(dir: &Path, output: &mut dyn Write) -> io::Result<()> 
 /// The release asset of the native build for this OS and architecture; `None` when none is built.
 pub fn asset_name() -> Option<&'static str> {
     match (std::env::consts::OS, std::env::consts::ARCH) {
-        ("windows", "x86_64") => Some("latticelog-native-win-x64.exe"),
-        ("linux", "x86_64") => Some("latticelog-native-linux-x64"),
+        ("windows", "x86_64") => Some("latticelog-win-x64.exe"),
+        ("linux", "x86_64") => Some("latticelog-linux-x64"),
         _ => None,
     }
 }
@@ -1367,13 +1367,10 @@ mod tests {
     fn checksums_are_found_by_file_name() {
         let hash = "a".repeat(64);
         let sums = format!(
-            "{hash}  latticelog-native-win-x64.exe\n{}  other\n",
+            "{hash}  latticelog-win-x64.exe\n{}  other\n",
             "b".repeat(64)
         );
-        assert_eq!(
-            expected_hash(&sums, "latticelog-native-win-x64.exe"),
-            Some(hash)
-        );
+        assert_eq!(expected_hash(&sums, "latticelog-win-x64.exe"), Some(hash));
         assert_eq!(expected_hash(&sums, "missing"), None);
     }
 

@@ -1,4 +1,4 @@
-# Builds the Windows installer (MSI) from a fresh Native AOT executable, installs it silently on a clean runner with
+# Builds the Windows installer (MSI) from a fresh native executable, installs it silently on a clean runner with
 # every feature, checks what it set up, uninstalls it and checks that nothing is left. release.yml does the same for
 # every tag before publishing.
 name: installer
@@ -8,8 +8,7 @@ on:
       - 'installer/**'
       - 'scripts/build-msi.ps1'
       - 'scripts/test-msi.ps1'
-      - 'src/LatticeLog.Cli/**'
-      - 'src/LatticeLog.Service/**'
+      - 'tools/llog-scan-rust/**'
       - '.github/workflows/installer.yml'
   workflow_dispatch:
 
@@ -22,15 +21,21 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-dotnet@v6
-        with:
-          global-json-file: global.json
-      - name: Native AOT publish
+      - name: Rust toolchain
+        run: rustup toolchain install 1.100.0 --profile minimal && rustup default 1.100.0
+      - name: Release build
         shell: pwsh
-        run: dotnet publish src/LatticeLog.Cli -c Release -r win-x64 -p:PublishAot=true "-p:Version=0.0.0-ci.${{ github.run_number }}" -o aot
+        run: |
+          $env:LATTICELOG_VERSION = "0.0.0-ci.${{ github.run_number }}"
+          cargo build --locked --release --features server-pilot --bin latticelog --manifest-path tools/llog-scan-rust/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: WiX toolset (.NET SDK, only to build the MSI)
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.x'
       - name: Build the MSI
         shell: pwsh
-        run: ./scripts/build-msi.ps1 -Exe aot/latticelog.exe -Version "0.0.0-ci.${{ github.run_number }}" -OutDir dist
+        run: ./scripts/build-msi.ps1 -Exe tools/llog-scan-rust/target/release/latticelog.exe -Version "0.0.0-ci.${{ github.run_number }}" -OutDir dist
       - name: Install, check, uninstall, check
         shell: pwsh
         run: ./scripts/test-msi.ps1 -Msi dist/latticelog-win-x64.msi -Version "0.0.0-ci.${{ github.run_number }}"

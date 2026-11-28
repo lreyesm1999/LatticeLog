@@ -11,6 +11,7 @@ use std::{
 };
 
 mod catalog;
+mod demo;
 mod install;
 mod markdown;
 mod mcp_query;
@@ -24,6 +25,7 @@ mod shim;
 const HELP: &str = "latticelog — native local log tools
 
   init <dir> [--format json]
+  demo <dir> [--orders N]
   inspect <dir|file.llog> [--format json]
   query <dir> [--where Q] [--since TIME] [--until TIME] [--desc] [--limit N]
               [--cursor C] [--format json|jsonl|text] [--explain] [--no-index] [--no-redact]
@@ -281,6 +283,7 @@ fn run(
             &["pretty", "desc"],
             &["where", "since", "until", "top", "format"],
         ),
+        "demo" => Args::parse(tokens.into_iter(), &[], &["orders"]),
         _ => {
             return Err(Error::usage(format!(
                 "unknown command {command:?}; run latticelog --help"
@@ -289,6 +292,21 @@ fn run(
     }?;
     if command == "service" {
         return service_command(&args, output, diagnostics);
+    }
+    if command == "demo" {
+        let [dir] = args.positional.as_slice() else {
+            return Err(Error::usage("Usage: latticelog demo <dir> [--orders N]"));
+        };
+        let orders = match args.get("orders") {
+            Some(text) => text
+                .parse::<u64>()
+                .ok()
+                .filter(|n| (1..=1_000_000).contains(n))
+                .ok_or_else(|| Error::usage("--orders takes a number from 1 to 1000000"))?,
+            None => 2000,
+        };
+        write!(output, "{}", demo::run(Path::new(dir), orders)?)?;
+        return Ok(0);
     }
     if command == "ui" {
         if !args.positional.is_empty() {

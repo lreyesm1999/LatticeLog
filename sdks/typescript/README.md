@@ -118,7 +118,7 @@ logger.child({ module: "billing" }).error({ err, order_id: 991, event: "payment_
 - **`latticelog/winston`**: `new LatticeLogTransport({ logger: log })`. winston hands transports the `info` object
   itself, so metadata keeps its types. `format.timestamp()` becomes the record time.
 
-Both map fields the way the .NET importer maps pino/structlog JSON, so live and migrated logs answer the same
+Both map fields the way `latticelog import --format jsonl` and `latticelog migrate` map pino/structlog JSON, so live and migrated logs answer the same
 queries:
 
 - `msg` / `message` → body.
@@ -158,7 +158,7 @@ CRC-32 checked and sent in the 48-byte `LLIB` envelope of [`specs/ingest-protoco
 
 ## Guarantees and counters
 
-Writing is asynchronous in every mode, as in the .NET logger ([`specs/durability.md`](../../specs/durability.md)). A
+Writing is asynchronous in every mode, as in the other SDKs ([`specs/durability.md`](../../specs/durability.md)). A
 logging call returning `true` means *accepted in memory*, never "persisted". `await log.flush({ fsync })` waits for
 everything accepted before the call. It reports the level actually reached (`WrittenToOs`, `FsyncConfirmed`) and any
 write error.
@@ -265,6 +265,6 @@ npm test        # tsc, then node:test: values, local mode, server mode (fake ing
 npm run bench -- D:/bench 500000
 ```
 
-Cross-language tests against the real server and the MCP catalog: `tests/LatticeLog.Tests/SdkTests.cs` and
-`SourcesTests.cs`. They build this package (running `npm ci` first when TypeScript is missing) and run
+Cross-language tests against the real server and the MCP catalog: [`tests/sdk/interop.py`](../../tests/sdk/interop.py)
+(checks `typescript` and `typescript-local`). They build this package (running `npm ci` first when TypeScript is missing) and run
 `examples/smoke.mjs` with the `node` on PATH. They are skipped when node is not installed.

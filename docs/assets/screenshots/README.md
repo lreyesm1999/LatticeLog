@@ -5,7 +5,7 @@ Real screenshots of the console (`llog ui`) taken on 2026-11-23 from commit `649
 
 | file | what it shows | data |
 |---|---|---|
-| `console-sources.png` | the source explorer with five sources | `orders-api` (`examples/dotnet-console`), `checkout-web` (`examples/aspnetcore --smoke`), `demo-api` (`examples/developer-flow/demo_api.py`), `billing-legacy` (`make_legacy_log.py` + `--append 5000`, migrated) and `checkout-legacy` (below, migrated) |
+| `console-sources.png` | the source explorer with five sources | `orders-api` (the former `examples/dotnet-console`, now `latticelog demo`), `checkout-web` (the former `examples/aspnetcore --smoke`, removed with the .NET code), `demo-api` (`examples/developer-flow/demo_api.py`), `billing-legacy` (`make_legacy_log.py` + `--append 5000`, migrated) and `checkout-legacy` (below, migrated) |
 | `console-search.png` | `checkout-legacy`, all time: the day's volume and the incident's errors in red | synthetic |
 | `console-errors.png` | the same source filtered to errors: `httpx.ReadTimeout` between 14:05 and 14:35 | synthetic |
 

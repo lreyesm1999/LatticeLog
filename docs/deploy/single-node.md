@@ -1,6 +1,6 @@
 # Single-node deployment (P17-T15)
 
-One machine, no Kubernetes. The native Rust `latticelog-server` receives data from forwarders and serves queries.
+One machine, no Kubernetes. The native Rust `latticelog-server` receives data from the SDKs and serves queries.
 
 ## 1. Prepare
 
@@ -44,16 +44,17 @@ of each namespace.
 
 ## 3. Applications
 
-Applications write to their local store, and a `Forwarder` (package `LatticeLog.Ingest`) ships to the server (see the
-README). If the server is unavailable, data waits on the application's disk, which has its own quota.
+Applications write with an SDK in server mode ([Python](../../sdks/python), [Rust](../../sdks/rust),
+[TypeScript](../../sdks/typescript), [PHP](../../sdks/php)), which keeps records on local disk and ships them to the
+server. If the server is unavailable, data waits on the application's disk, which has its own quota.
 
 ## 4. Operations
 
 - **Rotating tokens**: add the new token to the file, switch the clients, then remove the old one. No restart needed.
 - **Upgrading**: stop the old server, preserve the data directory and configuration, then start the new binary or
   image. Recovery and deduplication run as namespaces are opened. Store format, event references, and producer
-  acknowledgements carry over from the managed server. Start a new search to replace any managed pagination cursor.
-  The managed host in `src/LatticeLog.ServerHost` can reopen the data directory after the native server stops.
+  acknowledgements carry over from the former .NET server. Start a new search to replace a pagination cursor issued
+  by it.
 - **Backups**: hot, with `POST /v1/admin/backup?ns=…` (start with `--backup-dir`) or `latticelog backup`; every copy is
   verified. Also keep `server.key` and the tokens file. Details and restore in `docs/operations/runbook.md`.
 - **Retention, compaction, verification and privacy erasure**: online, without stopping, with `POST /v1/admin/…`

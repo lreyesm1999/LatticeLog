@@ -13,17 +13,17 @@ Either install the single executable (recommended, [Install](install.md)):
 .\latticelog-win-x64.exe setup --clients claude-code,cursor --yes   # also starts the per-user service
 ```
 
-or build from source and let `mcp install` point the client at `dotnet <path>/latticelog.dll`:
+or build from source and let `mcp install` point the client at the executable you built:
 
 ```bash
-dotnet build LatticeLog.sln -c Release
-dotnet run -c Release --no-build --project src/LatticeLog.Cli -- mcp install --client cursor --dry-run
+cargo build --release --features server-pilot --bin latticelog --manifest-path tools/llog-scan-rust/Cargo.toml
+tools/llog-scan-rust/target/release/latticelog mcp install --client cursor --dry-run
 ```
 
 ## 2. Tell LatticeLog where your services write
 
 ```bash
-latticelog roots add ./logs          # per-user; every service folder or .NET store under it is a source
+latticelog roots add ./logs          # per-user; every service folder or LatticeLog store under it is a source
 latticelog sources                   # what the agent will see
 ```
 
@@ -42,20 +42,21 @@ Or commit a `latticelog.toml` to your project (`roots = ["logs"]`); see
 | Claude Desktop | `latticelog mcp install --client claude-desktop` | the app's `claude_desktop_config.json` (user) |
 | VS Code | `latticelog mcp install --client vscode` | `.vscode/mcp.json` (project) |
 
-The entry it writes looks like this (from a `--dry-run` with a source build; an installed executable is just
-`"command": "<path>/latticelog", "args": ["mcp"]`):
+The entry it writes looks like this (from a `--dry-run` with the installed executable; a source build points at
+`tools/llog-scan-rust/target/release/latticelog` instead):
 
 ```json
 {
   "mcpServers": {
     "latticelog": {
-      "command": "C:\\Users\\you\\AppData\\Local\\Microsoft\\dotnet\\dotnet.exe",
-      "args": ["C:\\src\\LatticeLog\\src\\LatticeLog.Cli\\bin\\Release\\net10.0\\latticelog.dll", "mcp"],
-      "env": { "DOTNET_ROOT": "C:\\Users\\you\\AppData\\Local/Microsoft/dotnet" }
+      "command": "C:\Users\you\AppData\Local\Programs\LatticeLog\latticelog.exe",
+      "args": ["mcp"]
     }
   }
 }
 ```
+
+When `LATTICELOG_CONFIG_DIR` or `LATTICELOG_DATA_DIR` is set, the entry also carries them in `"env"`.
 
 VS Code files use a top-level `"servers"` key instead of `"mcpServers"`; `mcp install` writes the right one. Restart the client (or reload its MCP servers). To remove the entry: `latticelog mcp uninstall --client <name>`.
 

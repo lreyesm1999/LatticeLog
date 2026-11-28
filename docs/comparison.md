@@ -9,12 +9,11 @@ are welcome as issues or pull requests.
 
 ## Summary
 
-| | LatticeLog | Serilog | NLog | Seq | OpenTelemetry .NET | Grafana Loki |
+| | LatticeLog | Serilog | NLog | Seq | OpenTelemetry | Grafana Loki |
 |---|---|---|---|---|---|---|
 | Category | Library + local store + query engine | Logging library | Logging library | Centralized log server with UI | Telemetry SDK and wire protocol | Log aggregation backend |
 | Where logs end up | `.llog` files in a folder (optionally shipped to `latticelog-server`) | Any sink: files, consoles, servers | Any target: files, consoles, servers | Seq's server | Any OTLP backend | Loki (object storage + index) |
 | Typed attributes kept in storage | Yes (Int64, Decimal, UUID, timestamps, bytes, maps…) | Depends on the sink | Depends on the target | Structured JSON events | Typed on the wire; storage depends on the backend | Labels are indexed; line content is text |
-| Compile-time generated log methods | `[LatticeEvent]` generator | Not built in; MEL's `[LoggerMessage]` works through `ILogger` | Same as Serilog | n/a | n/a | n/a |
 | Query engine included | Yes, local (CLI, MCP, console, HTTP) | No | No | Yes | No | Yes (LogQL) |
 | Needs a server | No | No | No | Yes | No, but a backend to store | Yes |
 | Open storage format with an independent reader | Yes ([spec](../specs/llog-format-v0.md), [reader](../tools/pyllog)) | Text/JSON sinks are open formats | Same | No | n/a | Server-internal |
@@ -25,8 +24,9 @@ are welcome as issues or pull requests.
 
 ## When to use which
 
-- **You only need to write logs somewhere** and already have a backend: Serilog or NLog through `ILogger` are mature
-  and have hundreds of sinks. LatticeLog can be added as one more `ILogger` provider without replacing them.
+- **You only need to write logs somewhere** and already have a backend: Serilog or NLog in .NET are mature and have
+  hundreds of sinks. LatticeLog has no .NET SDK; in Python, Rust and Node.js its SDKs plug into the logging library
+  you already use (`logging`/structlog, `tracing`/`log`, pino/winston) without replacing it.
 - **A team needs a shared, searchable log UI today:** Seq or a Loki/Grafana stack. LatticeLog's server is single-node
   and alpha.
 - **You standardize on OpenTelemetry:** keep it. LatticeLog imports OTLP/JSON and exports to it, so a local store can
