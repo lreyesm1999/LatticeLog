@@ -96,19 +96,34 @@ class LocalStore:
     # ------------------------------------------------------------------ manifest and process folders
 
     def _ensure_manifest(self) -> dict:
+        """Reads the folder's manifest, creating it if absent. Processes starting together all end up with one manifest
+        (one producer id): it is written whole to a private temp file and then linked into place, so its name never
+        points at an empty or half-written file."""
         path = os.path.join(self.folder, MANIFEST)
-        if os.path.exists(path):
-            with open(path, encoding="utf-8") as f:
-                m = json.load(f)
-            if m.get("format") != SOURCE_FORMAT or m.get("version") != SOURCE_VERSION:
-                raise ValueError(f"{path}: not a {SOURCE_FORMAT} v{SOURCE_VERSION} manifest")
-            if m.get("service") != self.service:
-                raise ValueError(f"{self.folder} belongs to service {m.get('service')!r}, not {self.service!r}; use one folder per service")
-            if self.environment is not None and m.get("environment") != self.environment:
-                m["environment"] = self.environment
-                _atomic_write(path, json.dumps(m, indent=2))
-            return m
-        m = {
+        while True:
+            m = _read_manifest(path)
+            if m is not None:
+                break
+            if _create_manifest(path, self._new_manifest()):
+                return self._read_back(path)
+            # Lost the race: another process created it between our read and our create. Read theirs.
+        if m.get("format") != SOURCE_FORMAT or m.get("version") != SOURCE_VERSION:
+            raise ValueError(f"{path}: not a {SOURCE_FORMAT} v{SOURCE_VERSION} manifest")
+        if m.get("service") != self.service:
+            raise ValueError(f"{self.folder} belongs to service {m.get('service')!r}, not {self.service!r}; use one folder per service")
+        if self.environment is not None and m.get("environment") != self.environment:
+            m["environment"] = self.environment
+            _atomic_write(path, json.dumps(m, indent=2))
+        return m
+
+    def _read_back(self, path: str) -> dict:
+        m = _read_manifest(path)
+        if m is None:  # created a moment ago and already gone: someone deleted the folder under us
+            raise OSError(f"{path}: manifest disappeared right after it was created")
+        return m
+
+    def _new_manifest(self) -> dict:
+        return {
             "format": SOURCE_FORMAT,
             "version": SOURCE_VERSION,
             "service": self.service,
@@ -119,16 +134,6 @@ class LocalStore:
             "layout": "process-folders",
             "created": _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         }
-        try:
-            # O_EXCL: two processes starting at once must not both write a manifest with different producer ids.
-            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL)
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                f.write(json.dumps(m, indent=2))
-                f.flush()
-                os.fsync(f.fileno())
-            return m
-        except FileExistsError:
-            return self._ensure_manifest()
 
     def _process_folders(self) -> list[tuple[int, str]]:
         out = []
@@ -329,10 +334,125 @@ class LocalStore:
                 self._plock = None
 
 
-def _atomic_write(path: str, text: str):
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        f.write(text)
+# How long a reader waits for a manifest that exists but is empty or unparsable. With this SDK the manifest appears
+# whole, but an older SDK (or another one) may still create it in two steps: create the file, then write it.
+MANIFEST_WAIT_SECONDS = 5.0
+
+
+def _read_manifest(path: str) -> dict | None:
+    """The parsed manifest, or None if there is none. Waits while it is empty or not yet complete JSON (another process
+    is still writing it); if it stays that way, raises ValueError naming the file."""
+    deadline = time.monotonic() + MANIFEST_WAIT_SECONDS
+    delay = 0.005
+    while True:
+        try:
+            with open(path, encoding="utf-8") as f:
+                text = f.read()
+        except FileNotFoundError:
+            return None
+        except PermissionError:
+            # Windows: the file is being replaced (environment update) at this very moment.
+            text = None
+        if text is not None:
+            try:
+                m = json.loads(text)
+                if isinstance(m, dict):
+                    return m
+            except ValueError:
+                pass  # empty or half-written: another process is still creating it; wait below
+        if time.monotonic() >= deadline:
+            what = "empty" if text is not None and not text.strip() else "not valid JSON"
+            raise ValueError(f"{path}: manifest is {what} after {MANIFEST_WAIT_SECONDS:g} s; if no process is creating "
+                             f"it, it was left by a crash: delete it and start again")
+        time.sleep(delay)
+        delay = min(delay * 2, 0.1)
+
+
+def _create_manifest(path: str, manifest: dict) -> bool:
+    """Puts ``manifest`` at ``path`` only if nothing is there yet. True if this call created it, False if one existed.
+
+    The content is written and fsynced to a temp file in the same folder first, then given the final name with an
+    operation that never replaces an existing file: a hard link (POSIX, NTFS), or a rename on Windows (which refuses
+    to overwrite). Readers therefore never see a partial manifest, and exactly one of several racing processes wins."""
+    tmp = _temp_path(path)
+    try:
+        with open(tmp, "x", encoding="utf-8") as f:
+            f.write(json.dumps(manifest, indent=2))
+            f.flush()
+            os.fsync(f.fileno())
+        try:
+            os.link(tmp, path)
+        except FileExistsError:
+            return False
+        except OSError:
+            # File system without hard links (FAT, some network shares).
+            if os.name == "nt":
+                try:
+                    os.rename(tmp, path)  # fails with FileExistsError instead of overwriting
+                except FileExistsError:
+                    return False
+            else:
+                return _create_exclusive(path, manifest)
+        _sync_dir(os.path.dirname(path))
+        return True
+    finally:
+        try:
+            os.remove(tmp)
+        except FileNotFoundError:
+            pass  # renamed into place
+
+
+def _create_exclusive(path: str, manifest: dict) -> bool:
+    """Fallback without hard links on POSIX: O_EXCL create, then write. Readers wait out the short empty moment."""
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL)
+    except FileExistsError:
+        return False
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(json.dumps(manifest, indent=2))
         f.flush()
         os.fsync(f.fileno())
-    os.replace(tmp, path)
+    return True
+
+
+def _temp_path(path: str) -> str:
+    # Unique per call: processes writing at the same time must never share a temp file.
+    return f"{path}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
+
+
+def _sync_dir(directory: str):
+    if os.name == "nt":
+        return  # directories cannot be opened for fsync on Windows; NTFS journals the link itself
+    try:
+        fd = os.open(directory, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass  # some file systems do not support fsync on a directory
+    finally:
+        os.close(fd)
+
+
+def _atomic_write(path: str, text: str):
+    tmp = _temp_path(path)
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        for attempt in range(50):
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError:
+                # Windows: another process has the target open for reading for a moment.
+                if attempt == 49:
+                    raise
+                time.sleep(0.01)
+    finally:
+        try:
+            os.remove(tmp)
+        except FileNotFoundError:
+            pass  # os.replace moved it into place: nothing left to clean up

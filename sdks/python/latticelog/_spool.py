@@ -9,6 +9,7 @@ import threading
 import uuid
 
 from ._jsonl import dumps
+from ._local import _atomic_write  # unique temp name, retries os.replace on Windows sharing violations
 
 _FILE_RECORDS = 10_000  # records per spool file
 
@@ -160,12 +161,3 @@ class Spool:
                 os.fsync(self._file.fileno())
                 self._file.close()
                 self._file = None
-
-
-def _atomic_write(path: str, text: str):
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        f.write(text)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(tmp, path)
