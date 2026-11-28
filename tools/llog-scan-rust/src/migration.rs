@@ -168,8 +168,7 @@ impl<'a> Migrator<'a> {
         };
         for file in &files {
             // Links resolve per file.
-            let resolved = fs::canonicalize(file).unwrap_or_else(|_| file.clone());
-            let resolved = PathBuf::from(resolved.to_string_lossy().trim_start_matches(r"\\?\"));
+            let resolved = catalog::real_path(file);
             if let Some(refusal) = self.catalog.check_allowed(&resolved) {
                 return Err(Error::usage(refusal));
             }

@@ -789,7 +789,8 @@ mod tests {
         assert_eq!(plan.method, "task");
         let (path, xml, utf16) = &plan.write[0];
         assert!(utf16);
-        assert!(path.ends_with(r"service\latticelog-task.xml"));
+        assert_eq!(path.file_name().unwrap(), "latticelog-task.xml");
+        assert_eq!(path.parent().unwrap().file_name().unwrap(), "service");
         assert!(xml.contains(r"<Command>C:\Program Files\LatticeLog\latticelogw.exe</Command>"));
         assert!(
             xml.contains(

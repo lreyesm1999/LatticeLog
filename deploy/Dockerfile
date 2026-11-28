@@ -18,7 +18,9 @@ RUN cargo build --locked --release --manifest-path tools/llog-scan-rust/Cargo.to
  && mkdir /data-template
 
 FROM debian:bookworm-slim
+# Security updates of the base image first: the CI scan fails on fixable HIGH or CRITICAL vulnerabilities.
 RUN apt-get update \
+ && apt-get upgrade -y --no-install-recommends \
  && apt-get install -y --no-install-recommends ca-certificates libssl3 \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=build /out/latticelog-server /usr/local/bin/latticelog-server

@@ -670,13 +670,17 @@ impl Catalog {
             return Some("Migration is not available when the MCP server is bound to a single store (start 'latticelog mcp' without a store).".into());
         }
         let full = absolute(path).unwrap_or_else(|_| path.to_owned());
-        if is_under(&full, &self.data) {
+        // Compared as the file system resolves them: short names (RUNNER~1), links and /var → /private/var on
+        // macOS would otherwise make the same folder look different.
+        let real = real_path(&full);
+        let under = |folder: &Path| is_under(&full, folder) || is_under(&real, &real_path(folder));
+        if under(&self.data) {
             return Some(format!(
                 "'{}' is inside the LatticeLog data folder; only original log files can be migrated.",
                 full.display()
             ));
         }
-        if self.allowed.iter().any(|folder| is_under(&full, folder)) {
+        if self.allowed.iter().any(|folder| under(folder)) {
             return None;
         }
         let listed: Vec<String> = self
@@ -875,4 +879,19 @@ pub fn is_under(path: &Path, folder: &Path) -> bool {
         || path
             .strip_prefix(&folder)
             .is_some_and(|rest| rest.starts_with(['\\', '/']))
+}
+
+/// `path` as the file system resolves it (links, short names), without the `\?\` prefix Windows adds; the path
+/// itself when it does not exist.
+pub fn real_path(path: &Path) -> PathBuf {
+    match fs::canonicalize(path) {
+        Ok(real) => {
+            let text = real.to_string_lossy();
+            match text.strip_prefix(r"\?\UNC\") {
+                Some(rest) => PathBuf::from(format!(r"\{rest}")),
+                None => PathBuf::from(text.strip_prefix(r"\?\").unwrap_or(&text)),
+            }
+        }
+        Err(_) => path.to_owned(),
+    }
 }
