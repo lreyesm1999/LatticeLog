@@ -44,7 +44,7 @@ pub fn search(
         selection.until,
         selection.descending
     ]);
-    let key = format!("{:x}", Sha256::digest(binding.to_string()));
+    let key = hex_digest(&Sha256::digest(binding.to_string()), false);
     let previous = encoded
         .map(|encoded| {
             if encoded.len() > MAX_CURSOR {
@@ -348,4 +348,18 @@ fn timestamp(value: &Value) -> Option<i64> {
     chrono::DateTime::parse_from_rfc3339(value.as_str()?)
         .ok()?
         .timestamp_nanos_opt()
+}
+
+/// A digest as hex text (sha2 0.11 digests no longer implement `LowerHex`/`UpperHex`).
+fn hex_digest(bytes: &[u8], upper: bool) -> String {
+    bytes
+        .iter()
+        .map(|b| {
+            if upper {
+                format!("{b:02X}")
+            } else {
+                format!("{b:02x}")
+            }
+        })
+        .collect()
 }

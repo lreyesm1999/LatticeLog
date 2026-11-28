@@ -1,6 +1,6 @@
 use super::{ApiError, ApiResult, Signature, valid_namespace};
 use axum::http::{HeaderMap, StatusCode, header};
-use hmac::Mac;
+use hmac::{KeyInit, Mac};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{

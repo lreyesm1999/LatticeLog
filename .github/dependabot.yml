@@ -1,19 +1,30 @@
 version: 2
+# Minor and patch updates arrive as one PR per folder (they rarely need code changes and share a lock file, so
+# separate PRs would conflict with each other); each major update keeps its own PR, since it may need code changes.
 updates:
   - package-ecosystem: cargo
     directory: /tools/llog-scan-rust
     schedule:
       interval: weekly
+    groups:
+      minor-and-patch:
+        update-types: ["minor", "patch"]
     open-pull-requests-limit: 5
   - package-ecosystem: cargo
     directory: /sdks/rust
     schedule:
       interval: weekly
+    groups:
+      minor-and-patch:
+        update-types: ["minor", "patch"]
     open-pull-requests-limit: 5
   - package-ecosystem: npm
     directory: /sdks/typescript
     schedule:
       interval: weekly
+    groups:
+      minor-and-patch:
+        update-types: ["minor", "patch"]
     ignore:
       # The SDK supports Node.js 20 and later: its type definitions stay on the oldest supported major, so code
       # cannot use an API that Node 20 lacks. Raise it together with engines.node.
@@ -24,3 +35,6 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]

@@ -467,7 +467,7 @@ fn hash_range(file: &mut File, start: u64, len: u64) -> Result<String> {
 }
 
 fn hash(bytes: &[u8]) -> String {
-    format!("{:X}", Sha256::digest(bytes))
+    hex_digest(&Sha256::digest(bytes), true)
 }
 
 /// Position just after the last `\n` in `[from, size)`, or `from` when there is none.
@@ -550,4 +550,18 @@ fn read_up_to(file: &mut File, buffer: &mut [u8]) -> io::Result<usize> {
         }
     }
     Ok(read)
+}
+
+/// A digest as hex text (sha2 0.11 digests no longer implement `LowerHex`/`UpperHex`).
+fn hex_digest(bytes: &[u8], upper: bool) -> String {
+    bytes
+        .iter()
+        .map(|b| {
+            if upper {
+                format!("{b:02X}")
+            } else {
+                format!("{b:02x}")
+            }
+        })
+        .collect()
 }

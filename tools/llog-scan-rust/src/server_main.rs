@@ -104,7 +104,7 @@ fn hash_token(mut args: impl Iterator<Item = OsString>) -> io::Result<()> {
     if bearer.is_empty() || args.next().is_some() {
         return Err(input());
     }
-    println!("{:x}", Sha256::digest(bearer));
+    println!("{}", hex_digest(&Sha256::digest(bearer), false));
     Ok(())
 }
 
@@ -127,4 +127,18 @@ fn string_arg(args: &mut impl Iterator<Item = OsString>) -> io::Result<String> {
     args.next()
         .and_then(|arg| arg.into_string().ok())
         .ok_or_else(input)
+}
+
+/// A digest as hex text (sha2 0.11 digests no longer implement `LowerHex`/`UpperHex`).
+fn hex_digest(bytes: &[u8], upper: bool) -> String {
+    bytes
+        .iter()
+        .map(|b| {
+            if upper {
+                format!("{b:02X}")
+            } else {
+                format!("{b:02x}")
+            }
+        })
+        .collect()
 }

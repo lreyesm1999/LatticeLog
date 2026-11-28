@@ -283,7 +283,7 @@ fn hash_range(file: &mut File, start: u64, len: u64) -> Result<String> {
 }
 
 fn hash(bytes: &[u8]) -> String {
-    format!("{:X}", Sha256::digest(bytes))
+    hex_digest(&Sha256::digest(bytes), true)
 }
 
 fn last_newline(file: &mut File, offset: u64, size: u64) -> Result<u64> {
@@ -299,4 +299,18 @@ fn last_newline(file: &mut File, offset: u64, size: u64) -> Result<u64> {
         }
     }
     Ok(offset)
+}
+
+/// A digest as hex text (sha2 0.11 digests no longer implement `LowerHex`/`UpperHex`).
+fn hex_digest(bytes: &[u8], upper: bool) -> String {
+    bytes
+        .iter()
+        .map(|b| {
+            if upper {
+                format!("{b:02X}")
+            } else {
+                format!("{b:02x}")
+            }
+        })
+        .collect()
 }
