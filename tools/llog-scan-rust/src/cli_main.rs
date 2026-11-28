@@ -747,7 +747,7 @@ fn service_command(
                 layout,
                 service::Options {
                     port,
-                    version: env!("CARGO_PKG_VERSION").into(),
+                    version: install::VERSION.into(),
                     echo: args.has("verbose"),
                 },
             )?;
