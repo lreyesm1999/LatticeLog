@@ -1774,6 +1774,16 @@ pub fn stop(layout: &Layout, timeout: Duration) -> bool {
     while start.elapsed() < timeout && running(layout).is_some() {
         thread::sleep(Duration::from_millis(100));
     }
+    // It stops answering before it finishes shutting down; its last steps delete the endpoint file and release the
+    // lock. Wait for that too (briefly: a service that crashed leaves its file behind), so a status or a new service
+    // right after this sees it gone.
+    let exiting = Instant::now();
+    while exiting.elapsed() < Duration::from_secs(5)
+        && Endpoint::find(layout)
+            .is_some_and(|ep| ep.pid == endpoint.pid && ep.port == endpoint.port)
+    {
+        thread::sleep(Duration::from_millis(50));
+    }
     true
 }
 
