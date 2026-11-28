@@ -43,6 +43,20 @@ def read_records(folder):
     return out
 
 
+def _open_at_barrier(folder, barrier, queue):
+    """Child process of the startup race test: waits for all siblings, then opens the same folder at once."""
+    try:
+        barrier.wait(30)
+        log = latticelog.open(folder, service="orders-api", environment="prod")
+        log.info("started", pid=os.getpid())
+        producer_id = log.spool.manifest["producer_id"]
+        barrier.wait(30)  # keep every store open until all have opened: each must hold its own process folder
+        log.close()
+        queue.put(("ok", producer_id, os.getpid()))
+    except BaseException as e:  # report every failure to the parent, a dying child must not just hang it
+        queue.put(("error", f"{type(e).__name__}: {e}", os.getpid()))
+
+
 class LocalModeTests(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp(prefix="llog-py-")
@@ -128,6 +142,107 @@ class LocalModeTests(unittest.TestCase):
 
 
 @unittest.skipIf(structlog is None, "structlog not installed")
+class ManifestStartupRaceTests(unittest.TestCase):
+    """Sharded services start N processes on one empty folder at the same moment (2026-11-28: 2 of 8 Risk shards died
+    with JSONDecodeError reading a manifest another shard had created but not yet written)."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="llog-py-race-")
+
+    def tearDown(self):
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def manifest(self, folder):
+        with open(os.path.join(folder, "latticelog.source.json"), encoding="utf-8") as f:
+            return json.load(f)
+
+    def test_processes_starting_together_all_open_and_share_one_manifest(self):
+        # The production shape (separate processes). Process start-up jitter makes the old bug rare here; the thread
+        # test below is the one that reproduces it reliably (it failed on every run before the fix).
+        import multiprocessing
+        ctx = multiprocessing.get_context("spawn")
+        n, rounds = 8, 4
+        for r in range(rounds):
+            folder = os.path.join(self.dir, f"round-{r}", "orders-api")
+            barrier, queue = ctx.Barrier(n), ctx.Queue()
+            procs = [ctx.Process(target=_open_at_barrier, args=(folder, barrier, queue)) for _ in range(n)]
+            for p in procs:
+                p.start()
+            results = [queue.get(timeout=120) for _ in range(n)]
+            for p in procs:
+                p.join(60)
+            errors = [msg for status, msg, _ in results if status != "ok"]
+            self.assertEqual([], errors, f"round {r}")
+            on_disk = self.manifest(folder)["producer_id"]
+            self.assertEqual({on_disk}, {pid for _, pid, _ in results}, f"round {r}: every process saw the manifest on disk")
+            self.assertEqual(n, len({p for p, _ in read_records(folder)}), f"round {r}: one process folder each")
+            self.assertEqual(["latticelog.source.json"], [f for f in os.listdir(folder) if not f.startswith("p-")],
+                             f"round {r}: no temp files left behind")
+
+    def test_threads_with_separate_stores_starting_together_share_one_manifest(self):
+        import threading
+        for r in range(20):
+            folder = os.path.join(self.dir, f"t-{r}", "orders-api")
+            n = 8
+            barrier, stores, errors = threading.Barrier(n), [None] * n, []
+
+            def run(i):
+                try:
+                    barrier.wait(10)
+                    stores[i] = latticelog.LocalStore(folder, "orders-api", "prod")
+                except BaseException as e:
+                    errors.append(f"{type(e).__name__}: {e}")
+
+            threads = [threading.Thread(target=run, args=(i,)) for i in range(n)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(30)
+            self.assertEqual([], errors)
+            self.assertEqual({self.manifest(folder)["producer_id"]}, {s.manifest["producer_id"] for s in stores})
+            for s in stores:
+                s.close()
+
+    def test_waits_for_a_manifest_written_in_two_steps(self):
+        # An older SDK creates the file first and writes it a moment later: a reader must wait, not crash.
+        import threading
+        folder = os.path.join(self.dir, "orders-api")
+        os.makedirs(folder)
+        path = os.path.join(folder, "latticelog.source.json")
+        theirs = {"format": "latticelog.source", "version": 1, "service": "orders-api", "environment": "prod",
+                  "data_format": "latticelog.jsonl", "data_version": 1, "producer_id": "ab" * 16,
+                  "layout": "process-folders", "created": "2026-11-28T00:00:00Z"}
+        with open(path, "w", encoding="utf-8") as f:
+            f.write('{"format": "latticelog.so')  # empty would do too; half-written is the harder case
+
+        def finish():
+            import time
+            time.sleep(0.3)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(json.dumps(theirs))
+
+        t = threading.Thread(target=finish)
+        t.start()
+        try:
+            log = latticelog.open(folder, service="orders-api", environment="prod")
+        finally:
+            t.join()
+        self.assertEqual("ab" * 16, log.spool.manifest["producer_id"])
+        log.close()
+
+    def test_a_manifest_that_stays_empty_is_a_clear_error(self):
+        from latticelog import _local
+        folder = os.path.join(self.dir, "orders-api")
+        os.makedirs(folder)
+        open(os.path.join(folder, "latticelog.source.json"), "w").close()
+        old, _local.MANIFEST_WAIT_SECONDS = _local.MANIFEST_WAIT_SECONDS, 0.2
+        try:
+            with self.assertRaisesRegex(ValueError, "manifest is empty .*delete it"):
+                latticelog.open(folder, service="orders-api")
+        finally:
+            _local.MANIFEST_WAIT_SECONDS = old
+
+
 class StructlogTests(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp(prefix="llog-sl-")

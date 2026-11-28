@@ -50,7 +50,9 @@ instead of `python-local`; everything else is identical):
  "layout": "process-folders", "created": "2026-11-19T10:00:00Z"}
 ```
 
-- The manifest is created once with `O_EXCL` (two processes starting together agree on one). A folder belongs to one
+- The manifest is created once (two processes starting together agree on one). Python writes it whole to a temp file
+  in the folder and links it into place, so it is never seen half-written; every SDK waits while an existing manifest
+  is empty or not yet valid JSON (an exclusive create followed by a write leaves it empty for a moment). A folder belongs to one
   service: opening it with another `service` raises an error.
 - Each data file is a complete, self-contained `latticelog.jsonl` v1 document ([jsonl-exchange.md](jsonl-exchange.md)):
   a header line (`store_id` = the process folder's `producer_id`), `context` lines before first use, then `record` lines.
