@@ -27,7 +27,7 @@ required-features = ["server-pilot"]
 crc32fast = "1"
 flate2 = "1"
 axum = { version = "0.8", optional = true, default-features = false, features = ["http1", "json", "query", "tokio"] }
-base64 = { version = "0.22", optional = true }
+base64 = { version = "0.23", optional = true }
 chrono = { version = "0.4", optional = true, default-features = false, features = ["std"] }
 fs2 = { version = "0.4", optional = true }
 getrandom = { version = "0.3", optional = true }
