@@ -53,7 +53,7 @@ def _open_at_barrier(folder, barrier, queue):
         barrier.wait(30)  # keep every store open until all have opened: each must hold its own process folder
         log.close()
         queue.put(("ok", producer_id, os.getpid()))
-    except BaseException as e:  # report every failure to the parent, a dying child must not just hang it
+    except Exception as e:  # report every failure to the parent, a dying child must not just hang it
         queue.put(("error", f"{type(e).__name__}: {e}", os.getpid()))
 
 
@@ -190,7 +190,7 @@ class ManifestStartupRaceTests(unittest.TestCase):
                 try:
                     barrier.wait(10)
                     stores[i] = latticelog.LocalStore(folder, "orders-api", "prod")
-                except BaseException as e:
+                except Exception as e:
                     errors.append(f"{type(e).__name__}: {e}")
 
             threads = [threading.Thread(target=run, args=(i,)) for i in range(n)]

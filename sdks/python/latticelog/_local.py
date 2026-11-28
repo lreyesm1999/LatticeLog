@@ -359,7 +359,7 @@ def _read_manifest(path: str) -> dict | None:
                 if isinstance(m, dict):
                     return m
             except ValueError:
-                pass
+                pass  # empty or half-written: another process is still creating it; wait below
         if time.monotonic() >= deadline:
             what = "empty" if text is not None and not text.strip() else "not valid JSON"
             raise ValueError(f"{path}: manifest is {what} after {MANIFEST_WAIT_SECONDS:g} s; if no process is creating "
@@ -455,4 +455,4 @@ def _atomic_write(path: str, text: str):
         try:
             os.remove(tmp)
         except FileNotFoundError:
-            pass
+            pass  # os.replace moved it into place: nothing left to clean up
