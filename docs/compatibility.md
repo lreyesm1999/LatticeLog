@@ -4,21 +4,17 @@
 
 | surface | rule | how it is checked |
 |---|---|---|
-| `.llog` format | A reader reads the current minor version and **every earlier minor of the same major** (today 0.1, 0.2 and 0.3). A new minor only adds optional elements: an older reader ignores them or reads the segment sequentially, and never returns wrong data. | frozen test files `tests/GoldenFiles/v0.1`, `v0.2` and `v0.3`, read by the .NET reader and by the independent Python reader on every test-suite and CI run |
-| `latticelog.jsonl` v1 exchange | Stable output; optional fields may be added, the meaning of an existing one never changes | round-trip tests (`EvidenceAndInteropTests`, server export) |
-| Ingest protocol v1 | `body_encoding` 1 (JSONL) is always accepted; new encodings are negotiated (415 → the client falls back to an accepted one) | `IngestTests.Forwarder_falls_back_to_jsonl_when_the_server_rejects_the_binary_body`, deduplication rules with both encodings |
-| HTTP API v1 (`/v1/...`) | Added fields are compatible; removing or changing one requires `/v2`. `error` codes are stable. | `ServerApiTests` |
-| Cursors | Opaque. Server cursors expire (1 h) and are signed; CLI cursors are bound to the store and the query. No client should interpret them. | tampering, borrowing and expiry tests |
-| Public .NET API | 0.x: may change between minors, always noted in `CHANGELOG.md`. From 1.0, strict semver. | — |
+| `.llog` format | A reader reads the current minor version and **every earlier minor of the same major** (today 0.1, 0.2 and 0.3). A new minor only adds optional elements: an older reader ignores them or reads the segment sequentially, and never returns wrong data. | frozen test files `tests/GoldenFiles/v0.1`, `v0.2` and `v0.3`, read by the native engine (`tools/llog-scan-rust/tests/golden.rs`) and by the independent Python reader on every test-suite and CI run |
+| `latticelog.jsonl` v1 exchange | Stable output; optional fields may be added, the meaning of an existing one never changes | CLI import/export round trips (`tools/llog-scan-rust/tests/native_local.rs`) and the typed-value comparisons in `tests/sdk/interop.py` |
+| Ingest protocol v1 | `body_encoding` 1 (JSONL) is always accepted; new encodings are negotiated (415 → the client falls back to an accepted one) | `tests/sdk/interop.py`: every SDK ships to a real `latticelog-server` |
+| HTTP API v1 (`/v1/...`) | Added fields are compatible; removing or changing one requires `/v2`. `error` codes are stable. | `tests/sdk/interop.py` and the container smoke test (`deploy/smoke-test.sh`) |
+| Cursors | Opaque. Server cursors expire (1 h) and are signed; CLI cursors are bound to the store and the query. No client should interpret them. | CLI cursor reuse with another query is refused (`tools/llog-scan-rust/tests/native_local.rs`) |
 
 ## User-facing changes in this cycle (not released yet)
 
 - `latticelog-collector` becomes `latticelog-server`. Each namespace's store lives in `data/ns/<namespace>`. A store
   created by the P16 collector is migrated by moving it to `data/ns/default`; the collector was never released.
-- `QueueCapacity` maximum is 16,777,216 (previously 100 M) and is rounded up to a power of two.
 - The "friendly" JSON adds `observed_time` when present.
-- The `Forwarder` sends the binary body by default; servers that do not know it trigger the automatic fallback to
-  JSONL.
 - New v1 API surfaces (additive, compatible): `/v1/admin/*`, `/metrics`, `/ui`. Stores of a replicated namespace keep
   `upstream` in `INGEST-CHECKPOINT.json` (an optional field; earlier versions ignore it).
 

@@ -2,7 +2,7 @@
   <!-- Windows installer: background of the welcome and finish pages (WixUIDialogBmp, 493×312). The installer writes its
        text over the white area on the right, so the artwork stays in the left 164 px.
        Export: scripts/render-assets.ps1 → installer/windows/assets/dialog.bmp. The script draws the icon
-       (src/LatticeLog.Cli/latticelog.ico, 112 px) at x=26, y=40 on top of this. -->
+       (tools/llog-scan-rust/assets/latticelog.ico, 112 px) at x=26, y=40 on top of this. -->
   <defs>
     <pattern id="grid" width="16" height="16" patternUnits="userSpaceOnUse">
       <path d="M16 0H0V16" fill="none" stroke="#1A2142" stroke-width="1"/>

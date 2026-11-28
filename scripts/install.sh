@@ -12,7 +12,7 @@
 #
 # From a checkout or a downloaded executable:
 #   sh scripts/install.sh ./latticelog --clients claude-code,cursor
-#   sh scripts/install.sh --build                  # build it from this checkout first (needs the .NET 10 SDK + clang)
+#   sh scripts/install.sh --build                  # build it from this checkout first (needs Rust and OpenSSL headers)
 #   sh scripts/install.sh --download [setup args]  # the release from GitHub even when a local build exists
 #   sh scripts/install.sh --uninstall [--remove-data]
 set -eu
@@ -30,13 +30,8 @@ fi
 if [ "${1:-}" = "--build" ]; then
   shift
   [ -n "$here" ] || { echo "--build needs a checkout: run scripts/install.sh from the repository" >&2; exit 1; }
-  case "$(uname -s)-$(uname -m)" in
-    Linux-x86_64) rid=linux-x64 ;; Linux-aarch64) rid=linux-arm64 ;;
-    Darwin-arm64) rid=osx-arm64 ;; Darwin-x86_64) rid=osx-x64 ;;
-    *) echo "unsupported platform $(uname -s)-$(uname -m)" >&2; exit 1 ;;
-  esac
-  dotnet publish "$here/../src/LatticeLog.Cli/LatticeLog.Cli.csproj" -c Release -r "$rid" -p:PublishAot=true -o "$here/../artifacts/aot/$rid"
-  exe="$here/../artifacts/aot/$rid/latticelog"
+  cargo build --locked --release --features server-pilot --bin latticelog     --manifest-path "$here/../tools/llog-scan-rust/Cargo.toml" --target-dir "$here/../artifacts/native"
+  exe="$here/../artifacts/native/release/latticelog"
 elif [ "${1:-}" = "--download" ]; then
   shift; download=1
 elif [ -n "${1:-}" ] && [ "${1#--}" = "$1" ]; then

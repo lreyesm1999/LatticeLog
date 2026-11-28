@@ -11,7 +11,6 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends libssl-dev pkg-config \
  && rm -rf /var/lib/apt/lists/*
 COPY tools/llog-scan-rust tools/llog-scan-rust
-COPY src/LatticeLog.Server/ui src/LatticeLog.Server/ui
 RUN cargo build --locked --release --manifest-path tools/llog-scan-rust/Cargo.toml \
       --features server-pilot --bin latticelog-server \
  && install -D -m 0755 tools/llog-scan-rust/target/release/latticelog-server /out/latticelog-server \

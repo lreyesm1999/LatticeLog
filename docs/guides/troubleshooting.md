@@ -2,23 +2,19 @@
 
 ## Building
 
-**`A compatible .NET SDK was not found` / `framework 10.0.0 not found`.** The SDK version is pinned in
-[`global.json`](../../global.json). Install that SDK. If you installed it per user (not system-wide), set `DOTNET_ROOT`
-to its folder and put it first on `PATH` before running `latticelog.dll` or the benchmarks, otherwise the app host
-finds the system `dotnet`, which may not have .NET 10.
+**cargo says the package needs a newer `rustc`.** Update the toolchain (`rustup update stable`). CI builds with
+Rust 1.100.0 (`rustup toolchain install 1.100.0`).
 
-**Native AOT publish fails with a linker error.** Native AOT needs a native toolchain: on Windows, Visual Studio 2022
-Build Tools with *Desktop development with C++*; on Linux, `clang`; on macOS, the Xcode command line tools. You only
-need it to build the single executable; `dotnet build` and `dotnet run` do not.
+**The build fails with a linker or OpenSSL error.** Rust needs a native linker: on Windows, Visual Studio Build Tools
+with *Desktop development with C++* for the default MSVC toolchain (or the GNU toolchain); on Linux, a C compiler plus
+`pkg-config` and the OpenSSL development headers (`libssl-dev` or `openssl-devel`); on macOS, the Xcode command line
+tools. You only need them to build; the executables run without them.
 
 **Random compiler crashes or test failures under heavy parallel load.** Rule out the machine first: rerun with
-`dotnet build -m:1` and, for tests, fewer CPUs. The reference development machine is known to corrupt memory under
-all-core load (see [`docs/benchmarks.md`](../benchmarks.md#hardware)).
+`cargo build -j 1` and, for tests, fewer threads (`cargo test ... -- --test-threads=1`). The reference development
+machine is known to corrupt memory under all-core load (see [`docs/benchmarks.md`](../benchmarks.md#hardware)).
 
 ## Running the examples
-
-**The ASP.NET Core example's store is not where I asked.** `dotnet run` starts web projects in their project folder;
-pass an absolute path (`"$PWD/aspnet-store"`).
 
 **`demo_api.py`: `ModuleNotFoundError: No module named 'latticelog'`.** The script adds `../../sdks/python` to the
 path, so run it from `examples/developer-flow` inside the repository, or `pip install -e sdks/python`. It also needs
@@ -26,8 +22,8 @@ path, so run it from `examples/developer-flow` inside the repository, or `pip in
 
 ## CLI
 
-**`'<dir>' is not a LatticeLog store (missing STORE.json)`.** The path is not a store folder. Use the folder you passed
-to `LatticeLogger.CreateLocal`, or use a source name with the commands that take one (`latticelog sources`).
+**`'<dir>' is not a LatticeLog store (missing STORE.json)`.** The path is not a store folder. Use the folder an SDK or
+`latticelog demo` wrote to, or use a source name with the commands that take one (`latticelog sources`).
 
 **Exit codes.** `0` ok, `1` usage, `2` not found, `3` integrity issues (from `verify`), `4` partial results, `5` data
 error, `6` store locked, `10` internal.

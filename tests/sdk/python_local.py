@@ -1,4 +1,4 @@
-"""Driven by tests/LatticeLog.Tests/SourcesTests.cs. Usage:
+"""Driven by tests/sdk/interop.py. Usage:
     python -I python_local.py <sdk-path> <service-folder>
 Writes a structlog service's logs in local mode from two concurrent writers (two process folders). Exit 3 when
 structlog is not installed."""

@@ -5,12 +5,12 @@
 
 ## Capture: SDKs
 
-| | .NET | Python | Rust | Node.js / TypeScript | PHP |
-|---|---|---|---|---|---|
-| Typed events | Source-generated (`[LatticeEvent]`, diagnostics LL0001–LL0007) | Typed values (`int` → Int64/UInt64, `Decimal`, `UUID`, `datetime`…) | Typed values (`Value` trait: integers, floats, `Bytes`, `Timestamp`, `Uuid`, `Decimal`, maps, raw UTF-16) | Typed values (safe integers → Int64, other numbers → Double, `bigint` → Int64/UInt64/Decimal, `Date`, bytes, `Map`, wrappers for UUID/decimal/duration) | Typed values |
-| Integration | `ILogger` bridge, `Activity` / trace context | `logging.Handler`, structlog | `tracing` layer (spans → contexts), `log` bridge, own builder and macros | Contexts through `AsyncLocalStorage`, pino destination (typed) and transport, winston transport | Scopes and operations |
-| Storage | Writes `.llog` directly | Local folder or durable JSONL spool | Local folder (writer thread, batched, allocation-free hot path) | Local folder (the call only encodes; batched positional writes and fsync on libuv's thread pool) | Spool shared across PHP processes (`flock`) |
-| Shipping | `Forwarder` (binary body, falls back to JSONL) | Background thread, backoff + jitter | Background thread ships the folder's own lines byte for byte | Event-loop shipper sends the folder's own lines byte for byte | At request end, after `fastcgi_finish_request` |
+| | Python | Rust | Node.js / TypeScript | PHP |
+|---|---|---|---|---|
+| Typed events | Typed values (`int` → Int64/UInt64, `Decimal`, `UUID`, `datetime`…) | Typed values (`Value` trait: integers, floats, `Bytes`, `Timestamp`, `Uuid`, `Decimal`, maps, raw UTF-16) | Typed values (safe integers → Int64, other numbers → Double, `bigint` → Int64/UInt64/Decimal, `Date`, bytes, `Map`, wrappers for UUID/decimal/duration) | Typed values |
+| Integration | `logging.Handler`, structlog | `tracing` layer (spans → contexts), `log` bridge, own builder and macros | Contexts through `AsyncLocalStorage`, pino destination (typed) and transport, winston transport | Scopes and operations |
+| Storage | Local folder or durable JSONL spool | Local folder (writer thread, batched, allocation-free hot path) | Local folder (the call only encodes; batched positional writes and fsync on libuv's thread pool) | Spool shared across PHP processes (`flock`) |
+| Shipping | Background thread, backoff + jitter | Background thread ships the folder's own lines byte for byte | Event-loop shipper sends the folder's own lines byte for byte | At request end, after `fastcgi_finish_request` |
 
 See the [Python](../sdks/python), [Rust](../sdks/rust), [TypeScript](../sdks/typescript) and [PHP](../sdks/php) READMEs for setup.
 
@@ -41,6 +41,7 @@ latticelog roots   add ./services               # per-user folders searched for 
 latticelog migrate ./old/app.log --preview      # what a migration would keep, nothing written
 latticelog migrate "./old/app.log*" --name legacy-app [--follow]
 latticelog mcp install --client claude-desktop  # merge LatticeLog into an MCP client's config
+latticelog demo    ./demo-store                 # deterministic demo store with one injected incident
 ```
 
 - A small [query language](../specs/query-language.md) with fields, attributes (`attr.name`), time ranges and traces. `--explain` shows which indexes pruned the scan.
@@ -62,8 +63,8 @@ latticelog mcp install --client claude-desktop  # merge LatticeLog into an MCP c
 | Ingestion | Binary or JSONL bodies, group commit, quotas, bounded queues, TLS required off loopback |
 
 ```bash
-dotnet run --project src/LatticeLog.ServerHost -- hash-token "<secret>"   # put the hash in tokens.json
-dotnet run --project src/LatticeLog.ServerHost -- --data ./server-data --tokens tokens.json
+latticelog-server hash-token "<secret>"                    # put the hash in tokens.json
+latticelog-server --data ./server-data --tokens tokens.json
 # → http://127.0.0.1:7400/ui  ·  /v1/search  ·  /metrics
 ```
 
@@ -73,27 +74,21 @@ See the [single-node deployment guide](deploy/single-node.md), the [operations r
 ## Repository layout
 
 ```text
-src/
-  LatticeLog.Abstractions         event model and public API
-  LatticeLog.Core                 logger: bounded queue, durability modes, scopes, redaction
-  LatticeLog.Generator            Roslyn source generator for typed events
-  LatticeLog.Storage              .llog format, codecs, writer/reader, recovery, compaction, retention, backup
-  LatticeLog.Query                query language, index-aware planner, cursors, aggregations
-  LatticeLog.Evidence             context packs and evidence documents
-  LatticeLog.Ingest               remote ingestion protocol, client and Forwarder
-  LatticeLog.Server               latticelog-server library (API, admin, replication, console)
-  LatticeLog.ServerHost           latticelog-server executable
-  LatticeLog.Cli                  latticelog CLI (also a dotnet tool, trimming/AOT-ready)
-  LatticeLog.Sources              sources by name: roots, latticelog.toml, Python index, migration
-  LatticeLog.Mcp                  MCP server (read tools over sources, opt-in migration)
-  LatticeLog.Service              per-user background service, MCP shim, registration (task/systemd/launchd)
-  LatticeLog.OpenTelemetry        OTLP/JSON and importers
-  LatticeLog.Extensions.Logging   Microsoft.Extensions.Logging bridge
-sdks/python  sdks/rust  sdks/typescript  sdks/php   SDKs for other languages
+tools/llog-scan-rust/            the native implementation (Rust)
+  src/lib.rs                     segment scanner (projected, index-aware scans)
+  src/server/                    .llog writer/reader, query, evidence, ingest, formats, migration, replication
+  src/server_main.rs             latticelog-server executable
+  src/cli_main.rs                latticelog CLI (also `llog`): query, evidence, import/export, setup, update, demo
+  src/catalog.rs                 sources by name: roots, latticelog.toml, Python index
+  src/mcp_stdio.rs               MCP server (read tools over sources, opt-in migration)
+  src/service.rs                 per-user background service, MCP shim, registration (task/systemd/launchd)
+  ui/                            web console
+sdks/python  sdks/rust  sdks/typescript  sdks/php   SDKs
 specs/                           normative specs (format, ingest protocol, server API, query language)
-examples/dotnet-console          demo workload with an injected incident
 examples/developer-flow          structlog service + migrated legacy log, asked over MCP by name
 tools/pyllog                     independent Python reader of the format
+tests/sdk                        cross-language SDK checks (interop.py)
+tests/GoldenFiles                frozen .llog files per format version
 deploy/                          server Dockerfile and its HTTPS smoke test
-tests/  benchmarks/  research/  reports/  scripts/
+installer/  research/  reports/  scripts/
 ```

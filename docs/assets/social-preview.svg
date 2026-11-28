@@ -1,8 +1,8 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 640" width="1280" height="640" role="img" aria-labelledby="t d">
   <title id="t">LatticeLog</title>
-  <desc id="d">LatticeLog: typed, local-first logs for .NET in an open binary format, with indexed queries and evidence for coding agents over MCP.</desc>
+  <desc id="d">LatticeLog: typed, local-first logs in an open binary format, with indexed queries and evidence for coding agents over MCP.</desc>
   <!-- GitHub social preview (Settings → General → Social preview). The logo is not in this file:
-       scripts/render-assets.ps1 draws src/LatticeLog.Cli/latticelog.ico (256 px) at x=952, y=192 on top and saves
+       scripts/render-assets.ps1 draws tools/llog-scan-rust/assets/latticelog.ico (256 px) at x=952, y=192 on top and saves
        social-preview.png, the file to upload. -->
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
@@ -29,7 +29,7 @@
 
   <g font-family="Segoe UI, Helvetica, Arial, sans-serif">
     <text x="78" y="230" fill="#E9ECF2" font-size="92" font-weight="700" letter-spacing="-2">LatticeLog</text>
-    <text x="82" y="292" fill="#C3CAE6" font-size="30">Typed, local-first logs for .NET in an open binary format.</text>
+    <text x="82" y="292" fill="#C3CAE6" font-size="30">Typed, local-first logs in an open binary format.</text>
     <text x="82" y="336" fill="#C3CAE6" font-size="30">Indexed queries. Evidence your coding agent can verify.</text>
   </g>
 
@@ -40,7 +40,7 @@
     </g>
     <g transform="translate(82 474)">
       <rect x="0" y="-18" width="10" height="10" rx="2" fill="#A855F7"/>
-      <text x="24" y="-8">.NET 10 · Python and PHP SDKs · no AI inside · MIT</text>
+      <text x="24" y="-8">Native · Python, Rust, Node.js and PHP SDKs · no AI inside · MIT</text>
     </g>
   </g>
 

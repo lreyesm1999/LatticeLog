@@ -466,9 +466,13 @@ pub fn initialize(path: &Path) -> Result<Value, Error> {
 }
 
 pub fn import(path: &Path, source: &Path) -> Result<Value, Error> {
-    let mut input = BufReader::new(std::fs::File::open(source)?);
+    import_from(path, &mut BufReader::new(std::fs::File::open(source)?))
+}
+
+/// Imports canonical `latticelog.jsonl` lines read from `input` (created by the caller or read from a file).
+pub fn import_from(path: &Path, input: &mut impl std::io::BufRead) -> Result<Value, Error> {
     let mut store = store::Store::open(path, store::StoreOptions::SERVER)?;
-    let result = exchange::import_canonical(&mut input, &mut store);
+    let result = exchange::import_canonical(input, &mut store);
     match result {
         Ok(count) => {
             store.finish()?;

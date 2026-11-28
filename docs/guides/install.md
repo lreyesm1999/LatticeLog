@@ -3,7 +3,7 @@
 > Moved here from the README. Quick path: run the one-line installer below, then `latticelog roots add <folder>`.
 
 Like Redis or Ollama: install one file per user, connect your AI tools once, and from then on every service that
-writes LatticeLog format into its folder can be asked about **by name**. No .NET, no administrator rights, nothing
+writes LatticeLog format into its folder can be asked about **by name**. No runtime to install, no administrator rights, nothing
 system-wide, and nothing listens beyond `127.0.0.1`.
 
 **Windows installer (MSI).** Releases after 0.1.0-alpha.7 include `latticelog-win-x64.msi`, a setup wizard like any
@@ -57,8 +57,8 @@ From a checkout, the same scripts use a local build when there is one (`scripts/
 PowerShell 7; the shell script needs `curl` or `wget`. macOS and Linux ARM64 have no release build yet: use `--build`.
 
 **Prebuilt executables.** Every [GitHub release](https://github.com/lreyesm1999/LatticeLog/releases) (pre-releases
-for now) carries `latticelog-win-x64.exe`, `latticelog-linux-x64` and `SHA256SUMS`. They are single-file Native AOT
-builds: no .NET runtime is needed to run them. Check the hash before running one:
+for now) carries `latticelog-win-x64.exe`, `latticelog-linux-x64` and `SHA256SUMS`. They are single native
+executables built from the Rust sources: no runtime is needed to run them. Check the hash before running one:
 
 ```powershell
 (Get-FileHash .\latticelog-win-x64.exe -Algorithm SHA256).Hash.ToLower()   # compare with the line in SHA256SUMS
@@ -72,18 +72,19 @@ chmod +x latticelog-linux-x64 && ./latticelog-linux-x64 setup   # installs itsel
 
 macOS and ARM64 have no prebuilt executable yet: build from source as below.
 
-**Windows (PowerShell), from source.** Build the single-file executable once, then run `setup`. Building needs the
-.NET 10 SDK and Visual Studio 2022 Build Tools with *Desktop development with C++* (the native linker). Running needs
-neither.
+**Windows (PowerShell), from source.** Build the executable once, then run `setup`. Building needs the Rust toolchain
+(1.100 or later, with cargo). Running does not.
 
 ```powershell
-pwsh scripts/publish-aot.ps1                        # -> artifacts\aot\win-x64\latticelog.exe (Native AOT, one file)
-.\artifacts\aot\win-x64\latticelog.exe setup        # asks which MCP clients to configure
+cargo build --locked --release --features server-pilot --bin latticelog --manifest-path tools/llog-scan-rust/Cargo.toml
+.\tools\llog-scan-rust\target\release\latticelog.exe setup   # asks which MCP clients to configure
 # without questions: latticelog.exe setup --clients claude-desktop,claude-code --yes
 ```
 
-**Linux / macOS.** Run `sh scripts/install.sh --build`, which needs the .NET 10 SDK plus clang (or the Xcode command
-line tools), or `sh scripts/install.sh ./latticelog` with a prebuilt binary.
+`pwsh scripts/install.ps1 -Build` builds it the same way and runs `setup`.
+
+**Linux / macOS.** Run `sh scripts/install.sh --build`, which needs the Rust toolchain (with cargo) and the OpenSSL
+headers, or `sh scripts/install.sh ./latticelog` with a prebuilt binary.
 
 `setup` does three things and prints each one:
 

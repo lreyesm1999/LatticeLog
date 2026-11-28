@@ -1,5 +1,5 @@
-//! Versioned C ABI of the native store writer, used by the .NET SDK's opt-in native engine
-//! (`LatticeLog.Storage.NativeStoreSink`). A batch arrives as latticelog.jsonl text: a header line, the context and
+//! Versioned C ABI of the native store writer, for hosts that load the engine as a library (it was written for the
+//! former .NET SDK's native engine). A batch arrives as latticelog.jsonl text: a header line, the context and
 //! schema lines it references, and its records. The store assigns the sequence numbers, so record `seq` values are
 //! replaced. Every function catches panics; errors are reported as UTF-8 text in the caller's buffer.
 use super::{

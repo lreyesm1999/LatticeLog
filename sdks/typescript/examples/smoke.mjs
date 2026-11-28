@@ -1,4 +1,4 @@
-// Driven by tests/LatticeLog.Tests (SdkTests.cs, SourcesTests.cs). Needs the compiled package (`npm run build`).
+// Driven by tests/sdk/interop.py. Needs the compiled package (`npm run build`).
 //
 //   node smoke.mjs offline <folder>                      write 300 records, no server
 //   node smoke.mjs ship <folder> <endpoint> <token>      write 200 more (record 300 has every value type), ship all

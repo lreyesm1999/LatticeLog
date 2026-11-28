@@ -192,11 +192,9 @@ fn asset(content_type: &'static str, body: &'static str) -> Response {
 }
 
 /// The web console, shared with the native per-user service.
-pub(crate) const CONSOLE_HTML: &str =
-    include_str!("../../../../src/LatticeLog.Server/ui/index.html");
-pub(crate) const CONSOLE_SCRIPT: &str = include_str!("../../../../src/LatticeLog.Server/ui/app.js");
-pub(crate) const CONSOLE_STYLES: &str =
-    include_str!("../../../../src/LatticeLog.Server/ui/app.css");
+pub(crate) const CONSOLE_HTML: &str = include_str!("../../ui/index.html");
+pub(crate) const CONSOLE_SCRIPT: &str = include_str!("../../ui/app.js");
+pub(crate) const CONSOLE_STYLES: &str = include_str!("../../ui/app.css");
 pub(crate) const CONSOLE_POLICY: &str = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'";
 
 pub async fn html() -> Response {

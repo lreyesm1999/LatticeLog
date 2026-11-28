@@ -1,7 +1,7 @@
-# Builds the Windows installer (latticelog-win-x64.msi) around a Native AOT latticelog.exe.
-#   pwsh scripts/build-msi.ps1 -Exe artifacts\aot\win-x64\latticelog.exe -Version 0.1.0-alpha.7
+# Builds the Windows installer (latticelog-win-x64.msi) around the native latticelog.exe.
+#   pwsh scripts/build-msi.ps1 -Exe tools/llog-scan-rust/target/release/latticelog.exe -Version 0.2.0-alpha.1
 #   pwsh scripts/build-msi.ps1 -Exe .\latticelog-win-x64.exe -Version 0.1.0-alpha.7 -OutDir dist
-# Needs Windows and the .NET SDK; the WiX toolset comes from NuGet on the first build (installer/windows).
+# Needs Windows and the .NET SDK, only because the WiX toolset is an MSBuild SDK (it comes from NuGet on the first build).
 # The release workflow runs this for every tag; the MSI is listed in SHA256SUMS like the executables.
 param(
     [Parameter(Mandatory)][string]$Exe,

@@ -1,4 +1,4 @@
-"""Driven by tests/LatticeLog.Tests/SdkTests.cs. Usage:
+"""Driven by tests/sdk/interop.py. Usage:
     python -I python_smoke.py <sdk-path> offline <spool>                       # write 300 records, no server
     python -I python_smoke.py <sdk-path> ship <spool> <endpoint> <token>       # write 200 more, ship everything
 """
