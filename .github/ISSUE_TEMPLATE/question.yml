@@ -22,4 +22,4 @@ body:
     id: env
     attributes:
       label: Environment
-      placeholder: OS, .NET / Python / PHP version, MCP client if relevant
+      placeholder: OS, Python / Node.js / PHP / Rust version, MCP client if relevant

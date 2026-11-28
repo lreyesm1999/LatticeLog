@@ -1,5 +1,5 @@
 <?php
-// Driven by tests/LatticeLog.Tests/SdkTests.cs.
+// Driven by tests/sdk/interop.py.
 //   php php_smoke.php <sdk-src> offline <spool>                    write 300 records, no server
 //   php php_smoke.php <sdk-src> ship <spool> <endpoint> <token>    write 200 more, ship everything
 //   php php_smoke.php <sdk-src> burst <spool> <worker>             100 records from one of several concurrent processes

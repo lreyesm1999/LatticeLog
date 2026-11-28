@@ -9,6 +9,11 @@
 What blocks a stable 1.0 is listed per phase below: mainly P14 (signing, N-1 compatibility, a release candidate) and
 measurements on other hardware. Suggestions and votes: open an issue.
 
+**2026-11-28: LatticeLog is native.** The .NET implementation (SDK, `[LatticeEvent]` generator, `ILogger` bridge, CLI,
+MCP server, service and server) was removed. The Rust build in `tools/llog-scan-rust` is the only one, and the SDKs are
+Python, Rust, TypeScript/Node.js and PHP. Entries below that name .NET (P03, P14) are history; the .NET code remains in
+git history up to commit `c59fa10`.
+
 ## Phase status
 
 Updated 2026-11-18. This is the source of truth for the status of each phase; details are in

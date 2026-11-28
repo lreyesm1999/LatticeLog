@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased — native implementation only
+
+- **The .NET implementation is removed.** Its CLI, MCP server, per-user service and `latticelog-server`, the .NET SDK
+  (`LatticeLogger`, the `[LatticeEvent]` source generator, the `ILogger` bridge, the NuGet packages), and their tests,
+  benchmarks, lab and examples are gone; the native build provides the CLI, MCP server, service, web console and
+  server. The code remains in git history up to commit `c59fa10`. Stores written by it keep working: the `.llog`
+  format is unchanged.
+- **The native Rust build is the only build** (`tools/llog-scan-rust`). Releases ship it under the standard asset names
+  `latticelog-win-x64.exe`, `latticelog-linux-x64` and `latticelog-win-x64.msi`, with `SHA256SUMS`; the
+  `latticelog-native-*` assets are gone, and `latticelog update` looks for the standard names.
+  `scripts/install.sh --build` and `scripts/install.ps1 -Build` build with cargo.
+- **`latticelog demo <dir> [--orders N]`** writes a deterministic demo store: a simulated `orders-api` service with one
+  injected incident (2,000 orders → 8,042 records), and prints the incident's trace ID. It replaces the
+  `examples/dotnet-console` demo.
+- **SDK interop checks** moved to `tests/sdk/interop.py`: the Python, Rust, TypeScript and PHP SDKs ship to a real
+  `latticelog-server` and write local sources that the MCP server finds by name.
+- **CI rewritten** for the native build: `cargo fmt`, cargo tests on four OSes, the SDK test suites, golden files with
+  `tools/pyllog`, the documented examples, the interop checks, a release build with a smoke test, the container,
+  a backup drill, and `cargo audit` / `npm audit` with a CycloneDX SBOM. CodeQL analyzes Rust, Python,
+  JavaScript/TypeScript and the workflows.
+- **The Windows executable carries the LatticeLog icon** (Explorer, the Start menu shortcut and the MSI show it).
+
 ## Unreleased — public repository under the MIT license
 
 - **Tests: the .NET test suite deletes its temporary stores.** Every `TestData.TempDir()` folder stayed in

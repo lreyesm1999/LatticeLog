@@ -1,6 +1,7 @@
 # Golden files `.llog` v0.3 (actuales)
 
-Generados por `tests/LatticeLog.Tests/GoldenFileTests.cs` con `LATTICELOG_REGENERATE_GOLDEN=1` (solo se regenera la
+Generados por `tests/LatticeLog.Tests/GoldenFileTests.cs` de la antigua implementación .NET (eliminada; está en el
+historial de git hasta el commit `c59fa10`) con `LATTICELOG_REGENERATE_GOLDEN=1` (solo se regeneraba la
 versión actual; `v0.1/` y `v0.2/` están congeladas y deben seguir decodificándose).
 
 Mismos 27 registros y mismas variantes que `v0.2/` (ver su README), con el formato 0.3:
@@ -10,6 +11,8 @@ Mismos 27 registros y mismas variantes que `v0.2/` (ver su README), con el forma
   los otros tres solo uno (se codifica como lista), así que las dos codificaciones de conjunto quedan cubiertas;
 - `corrupt-bitflip.llog` y `corrupt-truncated.llog` se comportan como en `v0.2/`.
 
-Verificación: `dotnet test` y
+Verificación: `cargo test --features server-pilot --manifest-path tools/llog-scan-rust/Cargo.toml --test golden` (escáner nativo:
+las variantes de los tres códecs, sin y con DEFLATE, dan la secuencia, el timestamp y la severidad de
+`expected.llog.jsonl`, y los dos `corrupt-*.llog` se rechazan) y
 `python -I tools/pyllog/llog.py verify-golden tests/GoldenFiles/v0.1 tests/GoldenFiles/v0.2 tests/GoldenFiles/v0.3`
 (el lector Python recalcula los resúmenes a partir de los registros decodificados y los compara con los del footer).

@@ -25,4 +25,4 @@ $log->operation('checkout', function () use ($log) {
 - **Types**: `int` → Int64, `float` → Double (NaN and infinities included), `DateTimeInterface` → Timestamp,
   associative arrays → ordered map, lists → array. Strings that are not valid UTF-8 travel as bytes.
 
-Integration tests: `tests/LatticeLog.Tests/SdkTests.cs` (`tests/sdk/php_smoke.php`).
+Integration tests: [`tests/sdk/interop.py`](../../tests/sdk/interop.py), checks `php` and `php-burst` (`tests/sdk/php_smoke.php`).

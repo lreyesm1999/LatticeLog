@@ -100,7 +100,7 @@ header and the context lines they reference are added; nothing is decoded or re-
 
 ## Guarantees and counters
 
-Writing is asynchronous in every mode, like the .NET logger ([`specs/durability.md`](../../specs/durability.md)):
+Writing is asynchronous in every mode, like the other SDKs ([`specs/durability.md`](../../specs/durability.md)):
 `emit()` returning `true` means *accepted in memory*, never "persisted". `flush(fsync)` waits for everything accepted
 before the call and reports the level actually reached (`WrittenToOs`, `FsyncConfirmed`) and any write error.
 
@@ -158,7 +158,7 @@ A disabled level costs 0.18 ns per call. Single-call latency at a rate the write
   errors are recognized, others are typed `dyn std::error::Error`. `Record::error(&e)` with a concrete error keeps its
   real type.
 - No fork handling (a forked child without `exec` must open its own logger).
-- Records accepted but not yet written are lost if the process is killed (as with the .NET logger).
+- Records accepted but not yet written are lost if the process is killed (as with the other SDKs).
 - No schema-declared events yet: the event name goes in `.event(...)`.
 
 ## Tests
@@ -167,5 +167,5 @@ A disabled level costs 0.18 ns per call. Single-call latency at a rate the write
 cargo test --features server          # unit tests, tests/local.rs, tests/server.rs (fake ingest server)
 ```
 
-Cross-language tests against the real server and the MCP catalog: `tests/LatticeLog.Tests/SdkTests.cs` and
-`SourcesTests.cs` build `examples/smoke.rs` with cargo (skipped when cargo is not installed).
+Cross-language tests against the real server and the MCP catalog: [`tests/sdk/interop.py`](../../tests/sdk/interop.py)
+(checks `rust` and `rust-local`) builds `examples/smoke.rs` with cargo (skipped when cargo is not installed).

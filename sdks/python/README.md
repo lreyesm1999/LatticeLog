@@ -63,5 +63,5 @@ With the `logging` module: `logging.getLogger().addHandler(latticelog.LatticeLog
   There are no schema-declared events yet: the event name goes in `event=`.
 
 Tests: `python -m unittest discover -s sdks/python/tests` (local mode, structlog). Integration tests:
-`tests/LatticeLog.Tests/SdkTests.cs` (`tests/sdk/python_smoke.py`, against a real server) and
-`tests/LatticeLog.Tests/SourcesTests.cs` (`tests/sdk/python_local.py`, local mode found by name through MCP).
+[`tests/sdk/interop.py`](../../tests/sdk/interop.py), check `python` (`tests/sdk/python_smoke.py`, against a real
+server) and check `python-local` (`tests/sdk/python_local.py`, local mode found by name through MCP).

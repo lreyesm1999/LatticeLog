@@ -1,0 +1,1090 @@
+//! Native LatticeLog server under migration.
+mod auth;
+mod evidence;
+mod exchange;
+mod formats;
+pub mod local;
+mod local_index;
+pub mod migrate;
+mod ops;
+mod query;
+mod read;
+mod replica;
+mod reports;
+mod store;
+mod transport;
+mod wire;
+mod writer_abi;
+
+use axum::{
+    Json, Router,
+    body::Bytes,
+    extract::{DefaultBodyLimit, FromRequest, Query, Request, State},
+    http::{HeaderMap, StatusCode, header},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use chrono::{DateTime, SecondsFormat};
+use hmac::{Hmac, Mac};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::Sha256;
+use std::{
+    collections::{BTreeSet, HashMap},
+    fs::{self, File, OpenOptions},
+    io::{self, BufReader, Seek, SeekFrom, Write},
+    net::{Ipv4Addr, SocketAddr},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, RwLock},
+    time::{Instant, SystemTime, UNIX_EPOCH},
+};
+use tokio::{net::TcpListener, sync::Semaphore, task::spawn_blocking};
+
+use crate::{Frame, Scanner};
+use auth::{ADMIN, Auth, INGEST, READ};
+use store::{AppendError, Catalog, Snapshot, Store, StoreOptions};
+use wire::{Batch, Block};
+
+type Signature = Hmac<Sha256>;
+type ApiResult<T> = Result<T, ApiError>;
+
+struct ApiError(StatusCode, Value, Option<u64>);
+
+impl ApiError {
+    fn new(status: StatusCode, code: &str, detail: impl ToString) -> Self {
+        Self(
+            status,
+            json!({"error": code, "message": detail.to_string()}),
+            None,
+        )
+    }
+
+    fn invalid(detail: impl ToString) -> Self {
+        Self::new(StatusCode::BAD_REQUEST, "invalid_request", detail)
+    }
+
+    fn storage(error: impl ToString) -> Self {
+        eprintln!("latticelog storage: {}", error.to_string());
+        Self::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "storage_error",
+            "namespace storage is unavailable",
+        )
+    }
+
+    fn retry_after(mut self, seconds: u64) -> Self {
+        self.2 = Some(seconds);
+        self
+    }
+
+    fn gap(committed: u64) -> Self {
+        Self(
+            StatusCode::CONFLICT,
+            json!({
+                "error": "sequence_gap", "message": "unacknowledged sequence gap",
+                "committed_through": committed.to_string(),
+            }),
+            None,
+        )
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let mut response = (self.0, Json(self.1)).into_response();
+        if let Some(seconds) = self.2 {
+            response
+                .headers_mut()
+                .insert(header::RETRY_AFTER, seconds.to_string().parse().unwrap());
+        }
+        if self.0 == StatusCode::UNAUTHORIZED {
+            response.headers_mut().insert(
+                header::WWW_AUTHENTICATE,
+                header::HeaderValue::from_static("Bearer"),
+            );
+        }
+        response
+    }
+}
+
+struct Server {
+    data: PathBuf,
+    storage_options: StoreOptions,
+    auth: Auth,
+    stores: RwLock<HashMap<String, Arc<Namespace>>>,
+    cursor_key: [u8; 32],
+    readers: Arc<Semaphore>,
+    ingesters: Arc<Semaphore>,
+    token_readers: Mutex<HashMap<String, Arc<Semaphore>>>,
+    per_token_readers: usize,
+    max_readers: usize,
+    audit: ops::Audit,
+    brake: ops::Brake,
+    backup_dir: Option<PathBuf>,
+    replication: replica::Statuses,
+    metrics_anonymous: bool,
+}
+
+struct Namespace {
+    writer: Mutex<Store>,
+    admin: Mutex<()>,
+    catalog: Catalog,
+    store_id: String,
+    name: String,
+}
+
+impl Namespace {
+    fn open(name: &str, path: &Path, options: StoreOptions) -> io::Result<Self> {
+        let writer = Store::open(path, options)?;
+        Ok(Self {
+            name: name.into(),
+            catalog: writer.catalog.clone(),
+            store_id: writer.id.clone(),
+            writer: Mutex::new(writer),
+            admin: Mutex::default(),
+        })
+    }
+
+    fn snapshot(&self) -> Arc<Snapshot> {
+        self.catalog.read().expect("catalog lock").clone()
+    }
+}
+
+impl Server {
+    async fn read_slots(
+        &self,
+        token: &auth::Token,
+    ) -> ApiResult<(
+        tokio::sync::OwnedSemaphorePermit,
+        tokio::sync::OwnedSemaphorePermit,
+    )> {
+        let token_permit = {
+            let mut limits = self.token_readers.lock().expect("token query slots");
+            limits
+                .entry(token.id.clone())
+                .or_insert_with(|| Arc::new(Semaphore::new(self.per_token_readers)))
+                .clone()
+        }
+        .try_acquire_owned()
+        .map_err(|_| {
+            ApiError::new(
+                StatusCode::TOO_MANY_REQUESTS,
+                "too_many_queries",
+                "token query slots are occupied",
+            )
+        })?;
+        let permit = tokio::time::timeout(
+            std::time::Duration::from_millis(250),
+            self.readers.clone().acquire_owned(),
+        )
+        .await
+        .map_err(|_| {
+            ApiError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "overloaded",
+                "query slots are occupied",
+            )
+        })?
+        .expect("query slots");
+        Ok((permit, token_permit))
+    }
+
+    fn store_path(&self, namespace: &str) -> PathBuf {
+        self.data.join("ns").join(namespace.replace('/', "~"))
+    }
+
+    fn open(&self, ns: &str, create: bool) -> ApiResult<Arc<Namespace>> {
+        if let Some(store) = self.stores.read().expect("namespace registry").get(ns) {
+            return Ok(store.clone());
+        }
+        let path = self.store_path(ns);
+        if !create && !path.join("STORE.json").is_file() {
+            return Err(ApiError::new(
+                StatusCode::NOT_FOUND,
+                "namespace_not_found",
+                "namespace does not exist",
+            ));
+        }
+        let mut stores = self.stores.write().expect("namespace registry");
+        if let Some(store) = stores.get(ns) {
+            return Ok(store.clone());
+        }
+        let store =
+            Arc::new(Namespace::open(ns, &path, self.storage_options).map_err(ApiError::storage)?);
+        stores.insert(ns.into(), store.clone());
+        Ok(store)
+    }
+
+    fn list(&self, token: &auth::Token) -> io::Result<BTreeSet<String>> {
+        Ok(self
+            .list_all()?
+            .into_iter()
+            .filter(|name| token.allows_namespace(name))
+            .collect())
+    }
+
+    fn list_all(&self) -> io::Result<BTreeSet<String>> {
+        let mut names = BTreeSet::new();
+        for entry in fs::read_dir(self.data.join("ns"))? {
+            let entry = entry?;
+            let name = entry.file_name().to_string_lossy().replace('~', "/");
+            if valid_namespace(&name) && entry.path().join("STORE.json").is_file() {
+                names.insert(name);
+            }
+        }
+        Ok(names)
+    }
+
+    fn cursor_mac(&self, namespace: &str, token: &str) -> Signature {
+        let mut mac = Signature::new_from_slice(&self.cursor_key).unwrap();
+        mac.update(b"latticelog-native-cursor\0");
+        for part in [namespace, token] {
+            mac.update(&(part.len() as u64).to_le_bytes());
+            mac.update(part.as_bytes());
+        }
+        mac
+    }
+
+    fn sign(&self, namespace: &str, token: &str, value: &Cursor) -> String {
+        let mut data = serde_json::to_vec(value).expect("cursor serialization");
+        let mut mac = self.cursor_mac(namespace, token);
+        mac.update(&data);
+        data.extend(mac.finalize().into_bytes());
+        URL_SAFE_NO_PAD.encode(data)
+    }
+
+    fn verify(&self, namespace: &str, token: &str, raw: &str) -> ApiResult<Cursor> {
+        let invalid = || ApiError::invalid("invalid, expired or mismatched cursor");
+        if raw.len() > 65536 {
+            return Err(invalid());
+        }
+        let payload = URL_SAFE_NO_PAD.decode(raw).map_err(|_| invalid())?;
+        let (data, signature) = payload
+            .split_at_checked(payload.len().saturating_sub(32))
+            .unwrap();
+        let mut mac = self.cursor_mac(namespace, token);
+        mac.update(data);
+        mac.verify_slice(signature).map_err(|_| invalid())?;
+        let cursor: Cursor = serde_json::from_slice(data).map_err(|_| invalid())?;
+        if now_nanos() > cursor.expiration {
+            return Err(invalid());
+        }
+        Ok(cursor)
+    }
+}
+
+pub fn run(data: &Path, namespace: String, token: String, readers: usize) -> io::Result<()> {
+    if token.is_empty() || !(1..=64).contains(&readers) || !valid_namespace(&namespace) {
+        return Err(crate::invalid(
+            "invalid namespace, bearer token or reader count",
+        ));
+    }
+    let cursor_key = new_key()?;
+    let auth = Auth::fixed(namespace.clone(), &token, cursor_key);
+    let store = Namespace::open(
+        &namespace,
+        &data.join("ns").join(namespace.replace('/', "~")),
+        StoreOptions::BENCHMARK,
+    )?;
+    serve(
+        RunOptions {
+            data: data.into(),
+            tokens: PathBuf::new(),
+            listen: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+            readers,
+            stdin_shutdown: true,
+            ..RunOptions::default()
+        },
+        auth,
+        cursor_key,
+        HashMap::from([(namespace, Arc::new(store))]),
+        readers,
+        ops::Audit::disabled(),
+        None,
+        None,
+        StoreOptions::BENCHMARK,
+    )
+}
+
+pub struct RunOptions {
+    pub data: PathBuf,
+    pub tokens: PathBuf,
+    pub listen: SocketAddr,
+    pub readers: usize,
+    pub stdin_shutdown: bool,
+    pub backup_dir: Option<PathBuf>,
+    pub replica_target: Option<(String, String)>,
+    pub certificate: Option<(PathBuf, String)>,
+    pub allow_insecure_http: bool,
+    pub metrics_anonymous: bool,
+}
+
+impl Default for RunOptions {
+    fn default() -> Self {
+        Self {
+            data: PathBuf::new(),
+            tokens: PathBuf::new(),
+            listen: SocketAddr::from((Ipv4Addr::LOCALHOST, 7400)),
+            readers: 8,
+            stdin_shutdown: false,
+            backup_dir: None,
+            replica_target: None,
+            certificate: None,
+            allow_insecure_http: false,
+            metrics_anonymous: false,
+        }
+    }
+}
+
+pub fn run_with_file(mut options: RunOptions) -> io::Result<()> {
+    if !(1..=64).contains(&options.readers) {
+        return Err(crate::invalid("reader count must be between 1 and 64"));
+    }
+    if options.certificate.is_none()
+        && !options.listen.ip().is_loopback()
+        && !options.allow_insecure_http
+    {
+        return Err(crate::invalid(
+            "remote listeners require HTTPS or --allow-insecure-http",
+        ));
+    }
+    let tls = if let Some((path, password)) = options.certificate.take() {
+        let identity = native_tls::Identity::from_pkcs12(&fs::read(path)?, &password)
+            .map_err(io::Error::other)?;
+        let acceptor = native_tls::TlsAcceptor::builder(identity)
+            .min_protocol_version(Some(native_tls::Protocol::Tlsv12))
+            .build()
+            .map_err(io::Error::other)?;
+        Some(tokio_native_tls::TlsAcceptor::from(acceptor))
+    } else {
+        None
+    };
+    fs::create_dir_all(options.data.join("ns"))?;
+    let cursor_key = persistent_key(&options.data)?;
+    let auth = Auth::from_file(&options.tokens, cursor_key)?;
+    let audit = ops::Audit::open(&options.data)?;
+    let replica = options
+        .replica_target
+        .take()
+        .map(|(target, token)| replica::Config::parse(&target, token))
+        .transpose()?;
+    serve(
+        options,
+        auth,
+        cursor_key,
+        HashMap::new(),
+        4,
+        audit,
+        replica,
+        tls,
+        StoreOptions::SERVER,
+    )
+}
+
+fn new_key() -> io::Result<[u8; 32]> {
+    let mut key = [0; 32];
+    getrandom::fill(&mut key).map_err(|err| io::Error::other(err.to_string()))?;
+    Ok(key)
+}
+
+fn persistent_key(data: &Path) -> io::Result<[u8; 32]> {
+    let path = data.join("server.key");
+    if !path.exists() {
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        match options.open(&path) {
+            Ok(mut file) => {
+                file.write_all(&new_key()?)?;
+                file.sync_all()?;
+            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+    }
+    fs::read(path)?
+        .try_into()
+        .map_err(|_| crate::invalid("server.key must contain 32 bytes"))
+}
+
+fn serve(
+    options: RunOptions,
+    auth: Auth,
+    cursor_key: [u8; 32],
+    stores: HashMap<String, Arc<Namespace>>,
+    per_token_readers: usize,
+    audit: ops::Audit,
+    replica: Option<replica::Config>,
+    tls: Option<tokio_native_tls::TlsAcceptor>,
+    storage_options: StoreOptions,
+) -> io::Result<()> {
+    let readers = options.readers;
+    let state = Arc::new(Server {
+        data: options.data,
+        storage_options,
+        auth,
+        cursor_key,
+        stores: RwLock::new(stores),
+        readers: Arc::new(Semaphore::new(readers)),
+        ingesters: Arc::new(Semaphore::new(32)),
+        token_readers: Mutex::default(),
+        per_token_readers,
+        max_readers: readers,
+        audit,
+        brake: ops::Brake::default(),
+        backup_dir: options.backup_dir,
+        replication: replica::Statuses::default(),
+        metrics_anonymous: options.metrics_anonymous,
+    });
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .max_blocking_threads(readers + 16)
+        .enable_all()
+        .build()?;
+    runtime.block_on(async {
+        let listener = TcpListener::bind(options.listen).await?;
+        let replicator = if let Some(replica) = replica {
+            replica.validate_target(listener.local_addr()?)?;
+            Some(replica::Worker::start(state.clone(), replica)?)
+        } else {
+            None
+        };
+        let app = Router::new()
+            .route("/v1/ingest", post(ingest))
+            .route("/v1/search", get(search))
+            .route("/v1/stats", get(read::stats))
+            .route("/v1/export", get(read::export))
+            .route("/v1/schema", get(evidence::schema))
+            .route("/v1/events/{reference}", get(evidence::event))
+            .route("/v1/events/{reference}/related", get(reports::related))
+            .route("/v1/traces/{id}", get(reports::trace))
+            .route("/v1/overview", get(reports::overview))
+            .route("/v1/error-groups", get(reports::errors))
+            .route("/v1/context", get(reports::context))
+            .route("/v1/catalog", get(catalog))
+            .route("/v1/namespaces", get(namespaces))
+            .route("/v1/health", get(health))
+            .route("/v1/admin/verify", post(ops::verify))
+            .route("/v1/admin/backup", post(ops::backup))
+            .route("/v1/admin/retention", post(ops::retention))
+            .route("/v1/admin/compact", post(ops::compact))
+            .route("/v1/admin/erase", post(ops::erase))
+            .route("/metrics", get(ops::metrics))
+            .route("/ui", get(ops::html))
+            .route("/ui/app.js", get(ops::script))
+            .route("/ui/app.css", get(ops::stylesheet))
+            .layer(DefaultBodyLimit::max(wire::MAX_REQUEST))
+            .layer(axum::middleware::from_fn_with_state(
+                state.clone(),
+                ops::middleware,
+            ))
+            .with_state(state.clone());
+        let scheme = if tls.is_some() { "https" } else { "http" };
+        println!("{scheme}://{}/", listener.local_addr()?);
+        axum::serve(
+            transport::Transport::new(listener, tls),
+            app.into_make_service_with_connect_info::<transport::Peer>(),
+        )
+        .with_graceful_shutdown(transport::shutdown(options.stdin_shutdown))
+        .await?;
+        drop(replicator);
+        for namespace in state.stores.read().expect("namespace registry").values() {
+            namespace.writer.lock().expect("writer lock").finish()?;
+        }
+        Ok(())
+    })
+}
+
+fn valid_namespace(value: &str) -> bool {
+    let segments: Vec<_> = value.split('/').collect();
+    (1..=3).contains(&segments.len())
+        && !value.contains("..")
+        && segments.iter().all(|part| {
+            let accepted = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
+            (1..=63).contains(&part.len())
+                && accepted(part.as_bytes()[0])
+                && part
+                    .bytes()
+                    .all(|b| accepted(b) || matches!(b, b'.' | b'_' | b'-'))
+        })
+}
+
+async fn ingest(State(server): State<Arc<Server>>, request: Request) -> ApiResult<Json<Value>> {
+    let headers = request.headers();
+    let token = server.auth.require(headers, INGEST)?;
+    let ns = token
+        .namespace(
+            headers
+                .get("latticelog-namespace")
+                .map(|value| value.to_str().map_err(ApiError::invalid))
+                .transpose()?,
+        )?
+        .to_owned();
+    if headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_none_or(|value| {
+            !value
+                .split(';')
+                .next()
+                .unwrap()
+                .trim()
+                .eq_ignore_ascii_case("application/vnd.latticelog.batch")
+        })
+    {
+        return Err(ApiError::new(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "unsupported_encoding",
+            "expected a LatticeLog ingest envelope",
+        ));
+    }
+    let fsync = headers
+        .get("latticelog-ack")
+        .is_none_or(|value| value != "os");
+    let slot = server.ingesters.clone().try_acquire_owned().map_err(|_| {
+        ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "overloaded",
+            "ingest slots are occupied",
+        )
+        .retry_after(1)
+    })?;
+    let body = tokio::time::timeout(
+        std::time::Duration::from_secs(15),
+        Bytes::from_request(request, &server),
+    )
+    .await
+    .map_err(|_| {
+        ApiError::new(
+            StatusCode::REQUEST_TIMEOUT,
+            "request_timeout",
+            "ingest body timed out",
+        )
+    })?
+    .map_err(|error| {
+        let status = error.status();
+        let code = if status == StatusCode::PAYLOAD_TOO_LARGE {
+            "too_large"
+        } else {
+            "invalid_envelope"
+        };
+        ApiError::new(status, code, error.body_text())
+    })?;
+    if body.len() >= 48 && body[..5] == *b"LLIB\x01" {
+        if !matches!(body[5], 1 | 2) || !matches!(body[6], 0 | 1) {
+            return Err(ApiError::new(
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "unsupported_encoding",
+                "unsupported encoding or compression",
+            ));
+        }
+        if crate::le32(&body[40..44]) > wire::MAX_BATCH {
+            return Err(ApiError::new(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "too_large",
+                "batch contains too many records",
+            ));
+        }
+    }
+    let observed = now_nanos();
+    let ack = spawn_blocking(move || {
+        let _slot = slot;
+        let batch = Batch::read(&body).map_err(ApiError::invalid)?;
+        server
+            .auth
+            .authorize_batch(&token, &batch.producer, batch.count)?;
+        let decoded = batch.block().map_err(ApiError::invalid)?;
+        if batch.first > 1
+            && !batch.allow_gap
+            && !server.store_path(&ns).join("STORE.json").is_file()
+        {
+            return Err(ApiError::gap(0));
+        }
+        let namespace = server.open(&ns, true)?;
+        let result = namespace
+            .writer
+            .lock()
+            .expect("writer lock")
+            .append(&batch, decoded, fsync, observed)
+            .map_err(|error| match error {
+                AppendError::Invalid(error) => ApiError::invalid(error),
+                AppendError::Persist(error) => {
+                    eprintln!("ingest persistence: {error}");
+                    ApiError::new(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "persist_failed",
+                        "server cannot persist records",
+                    )
+                    .retry_after(30)
+                }
+                AppendError::DiskReserve => ApiError::new(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "persist_failed",
+                    "free disk space is below the store reserve",
+                )
+                .retry_after(30),
+                AppendError::Gap(cursor) => ApiError::gap(cursor),
+            });
+        result
+    })
+    .await
+    .map_err(ApiError::storage)??;
+    Ok(Json(ack))
+}
+
+#[derive(Deserialize)]
+struct CatalogQuery {
+    ns: Option<String>,
+}
+
+async fn catalog(
+    State(server): State<Arc<Server>>,
+    headers: HeaderMap,
+    Query(query): Query<CatalogQuery>,
+) -> ApiResult<Json<Value>> {
+    let token = server.auth.require(&headers, READ)?;
+    let ns = token.namespace(query.ns.as_deref())?.to_owned();
+    spawn_blocking(move || {
+        let ns = server.open(&ns, false)?;
+        let snapshot = ns.snapshot();
+        let segments: Vec<_> = snapshot.segments.iter().map(|s| s.describe()).collect();
+        Ok(Json(json!({
+            "format": "latticelog.catalog.v1", "namespace": ns.name, "store_id": ns.store_id,
+            "segments": segments, "manifest_problems": [],
+        })))
+    })
+    .await
+    .map_err(ApiError::storage)?
+}
+
+async fn namespaces(
+    State(server): State<Arc<Server>>,
+    headers: HeaderMap,
+) -> ApiResult<Json<Value>> {
+    let token = server.auth.require(&headers, READ)?;
+    let names = spawn_blocking(move || server.list(&token))
+        .await
+        .map_err(ApiError::storage)?
+        .map_err(ApiError::storage)?;
+    Ok(Json(json!({"namespaces": names})))
+}
+
+async fn health(
+    State(server): State<Arc<Server>>,
+    headers: HeaderMap,
+) -> (StatusCode, Json<Value>) {
+    let admin = server
+        .auth
+        .authenticate(&headers)
+        .is_some_and(|t| t.scopes & ADMIN == ADMIN);
+    let stores: Vec<_> = server
+        .stores
+        .read()
+        .expect("namespace registry")
+        .values()
+        .cloned()
+        .collect();
+    let count = stores.len();
+    let (failed, details) = spawn_blocking(move || {
+        let mut failed = false;
+        let mut details = serde_json::Map::new();
+        for ns in stores {
+            let store = ns.writer.lock().expect("writer lock");
+            failed |= store.failed();
+            if admin {
+                details.insert(ns.name.clone(), store.status());
+            }
+        }
+        (failed, details)
+    })
+    .await
+    .unwrap_or_else(|_| (true, serde_json::Map::new()));
+    let mut response =
+        json!({"status": if failed { "failed" } else { "ok" }, "open_namespaces": count});
+    if admin {
+        response["namespaces"] = Value::Object(details);
+        response["audit_events_dropped"] = json!(server.audit.dropped());
+        let replica = server.replication.json();
+        if !replica.is_empty() {
+            response["replication"] = Value::Object(replica);
+        }
+    }
+    (
+        if failed {
+            StatusCode::SERVICE_UNAVAILABLE
+        } else {
+            StatusCode::OK
+        },
+        Json(response),
+    )
+}
+
+#[derive(Deserialize)]
+struct SearchQuery {
+    ns: Option<String>,
+    since: Option<String>,
+    until: Option<String>,
+    order: Option<String>,
+    limit: Option<usize>,
+    #[serde(rename = "where", default)]
+    filter: String,
+    cursor: Option<String>,
+    redact: Option<bool>,
+    explain: Option<bool>,
+    timeout_ms: Option<u64>,
+}
+
+#[derive(Serialize, Deserialize, Eq, PartialEq)]
+struct Scope {
+    since: Option<i64>,
+    until: Option<i64>,
+    descending: bool,
+    filter: String,
+    redact: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Cursor {
+    scope: Scope,
+    watermark: u64,
+    after: u64,
+    expiration: i64,
+    reference_time: i64,
+}
+
+async fn search(
+    State(server): State<Arc<Server>>,
+    headers: HeaderMap,
+    Query(query): Query<SearchQuery>,
+) -> ApiResult<impl IntoResponse> {
+    let token = server.auth.require(&headers, READ)?;
+    let ns = token.namespace(query.ns.as_deref())?.to_owned();
+    let limit = query.limit.unwrap_or(100).clamp(1, 1000);
+    let descending = match query.order.as_deref() {
+        None | Some("asc") => false,
+        Some("desc") => true,
+        _ => return Err(ApiError::invalid("invalid search order")),
+    };
+    let previous = query
+        .cursor
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .map(|raw| server.verify(&ns, &token.id, raw))
+        .transpose()?;
+    let reference_time = previous
+        .as_ref()
+        .map_or_else(now_nanos, |c| c.reference_time);
+    let scope = Scope {
+        since: parse_time(query.since.as_deref(), reference_time)?,
+        until: parse_time(query.until.as_deref(), reference_time)?,
+        descending,
+        filter: query.filter,
+        redact: query.redact.unwrap_or(true),
+    };
+    if scope
+        .since
+        .zip(scope.until)
+        .is_some_and(|(since, until)| since > until)
+    {
+        return Err(ApiError::invalid("search time window is reversed"));
+    }
+    if previous
+        .as_ref()
+        .is_some_and(|cursor| cursor.scope != scope)
+    {
+        return Err(ApiError::invalid("cursor does not match this query"));
+    }
+    let permits = server.read_slots(&token).await?;
+    let timeout =
+        std::time::Duration::from_millis(query.timeout_ms.unwrap_or(10_000).clamp(1, 60_000));
+    let response = spawn_blocking(move || {
+        let _permits = permits;
+        let namespace = server.open(&ns, false)?;
+        let snapshot = namespace.snapshot();
+        let cursor = previous.unwrap_or_else(|| Cursor {
+            scope,
+            watermark: snapshot.last,
+            after: if descending { u64::MAX } else { 0 },
+            expiration: now_nanos().saturating_add(3_600_000_000_000),
+            reference_time,
+        });
+        let mut reply = search_document(
+            &snapshot,
+            &namespace.store_id,
+            cursor,
+            SearchDisplay {
+                limit,
+                timeout,
+                explain: query.explain.unwrap_or(false),
+                use_index: true,
+            },
+            |next| server.sign(&namespace.name, &token.id, next),
+        )?;
+        reply["namespace"] = json!(namespace.name);
+        Ok::<_, ApiError>(reply)
+    })
+    .await
+    .map_err(ApiError::storage)??;
+    Ok((
+        [(
+            header::HeaderName::from_static("latticelog-search-backend"),
+            "rust",
+        )],
+        Json(response),
+    ))
+}
+
+struct SearchDisplay {
+    limit: usize,
+    timeout: std::time::Duration,
+    explain: bool,
+    use_index: bool,
+}
+
+fn search_document(
+    snapshot: &Snapshot,
+    store_id: &str,
+    cursor: Cursor,
+    display: SearchDisplay,
+    encode_cursor: impl FnOnce(&Cursor) -> String,
+) -> ApiResult<Value> {
+    let start = Instant::now();
+    let scope = &cursor.scope;
+    let mut events = Vec::with_capacity(display.limit);
+    let mut last = 0;
+    let mut truncated = false;
+    let stats = walk_configured(
+        snapshot,
+        &cursor,
+        display.timeout,
+        display.use_index,
+        |block, row, segment| {
+            if events.len() == display.limit {
+                truncated = true;
+                return Ok(false);
+            }
+            events.push(block.friendly(
+                row,
+                store_id,
+                &segment.schemas,
+                &segment.contexts,
+                scope.redact,
+            )?);
+            last = row.sequence;
+            Ok(true)
+        },
+    )?;
+    let mut coverage = json!({ "returned": events.len(), "truncated": truncated, "partial_results": stats.partial.is_some(),
+        "includes_unsealed_segments": stats.includes_active, "storage_issues": 0 });
+    if let Some(reason) = stats.partial {
+        coverage["partial_reason"] = json!(reason);
+    }
+    let filter = scope.filter.clone();
+    if truncated {
+        coverage["next_cursor"] = json!(encode_cursor(&Cursor {
+            after: last,
+            ..cursor
+        }));
+    }
+    let mut reply = json!({
+        "format": "latticelog.query.v1", "store_id": store_id, "filter": filter,
+        "coverage": coverage, "events": events,
+        "stats": {
+            "records_decoded": stats.records, "segments_total": snapshot.segments.len(), "segments_scanned": stats.segments,
+            "blocks_scanned": stats.blocks, "blocks_pruned": stats.pruned,
+            "active_blocks_pruned": stats.active_pruned, "active_segments_indexed": stats.active_indexed,
+            "elapsed_ms": start.elapsed().as_secs_f64() * 1000.0,
+        }
+    });
+    if display.explain {
+        reply["plan"] = json!(
+            "Prune by time and sequence ranges. Use sealed block severity, event, and service summaries when the predicate permits. Evaluate the complete predicate on candidate records."
+        );
+    }
+    Ok(reply)
+}
+
+#[derive(Default)]
+struct ScanStats {
+    records: u64,
+    segments: u64,
+    blocks: u64,
+    pruned: u64,
+    active_pruned: u64,
+    active_indexed: u64,
+    includes_active: bool,
+    partial: Option<&'static str>,
+}
+
+fn walk(
+    snapshot: &Snapshot,
+    cursor: &Cursor,
+    timeout: std::time::Duration,
+    visit: impl for<'a> FnMut(&Block<'a>, &wire::Row<'a>, &store::Segment) -> io::Result<bool>,
+) -> ApiResult<ScanStats> {
+    walk_configured(snapshot, cursor, timeout, true, visit)
+}
+
+fn walk_configured(
+    snapshot: &Snapshot,
+    cursor: &Cursor,
+    timeout: std::time::Duration,
+    use_index: bool,
+    mut visit: impl for<'a> FnMut(&Block<'a>, &wire::Row<'a>, &store::Segment) -> io::Result<bool>,
+) -> ApiResult<ScanStats> {
+    let start = Instant::now();
+    let scope = &cursor.scope;
+    let predicate = query::Predicate::parse(&scope.filter)
+        .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, "invalid_query", e))?;
+    const MAX_SCANNED: u64 = 20_000_000;
+    let mut scanner = Scanner::default();
+    let mut stats = ScanStats::default();
+    'segments: for segment in ordered(&snapshot.segments, scope.descending) {
+        let candidate = |entry: &&store::Entry| {
+            entry.kind == 3
+                && entry.first <= cursor.watermark
+                && if scope.descending {
+                    entry.first < cursor.after
+                } else {
+                    entry.last > cursor.after
+                }
+        };
+        let mut input = None;
+        if !segment.sealed && segment.blocks.iter().any(|entry| candidate(&entry)) {
+            stats.includes_active = true;
+            stats.active_indexed += 1;
+        }
+        for entry in ordered(&segment.blocks, scope.descending).filter(candidate) {
+            if start.elapsed() >= timeout {
+                stats.partial = Some("query timed out");
+                break 'segments;
+            }
+            if use_index
+                && (scope.since.is_some_and(|since| entry.max < since)
+                    || scope.until.is_some_and(|until| entry.min > until)
+                    || !predicate.may_match(entry, segment.sealed))
+            {
+                stats.pruned += 1;
+                stats.active_pruned += u64::from(!segment.sealed);
+                continue;
+            }
+            if stats.records + u64::from(entry.count) > MAX_SCANNED {
+                stats.partial = Some("scan limit of 20000000 records reached");
+                break 'segments;
+            }
+            if input.is_none() {
+                input = Some(BufReader::new(
+                    File::open(&segment.path).map_err(ApiError::storage)?,
+                ));
+                stats.segments += 1;
+            }
+            let input = input.as_mut().unwrap();
+            input
+                .seek(SeekFrom::Start(entry.offset))
+                .map_err(ApiError::storage)?;
+            let frame = Frame::read(input).map_err(ApiError::storage)?;
+            if frame.kind != 3
+                || 24 + frame.stored as u64 != entry.length
+                || frame.records != entry.count
+            {
+                return Err(ApiError::storage(crate::invalid(
+                    "record frame disagrees with directory",
+                )));
+            }
+            let data = scanner.payload(input, &frame).map_err(ApiError::storage)?;
+            let block = Block::read(
+                data,
+                frame.codec,
+                frame.records,
+                &segment.schemas,
+                segment.contexts.len(),
+            )
+            .map_err(ApiError::storage)?;
+            stats.records += u64::from(frame.records);
+            stats.blocks += 1;
+            for row in ordered(&block.rows, scope.descending) {
+                if row.sequence > cursor.watermark
+                    || (if scope.descending {
+                        row.sequence >= cursor.after
+                    } else {
+                        row.sequence <= cursor.after
+                    })
+                    || scope.since.is_some_and(|since| row.timestamp < since)
+                    || scope.until.is_some_and(|until| row.timestamp > until)
+                    || !predicate
+                        .matches(&block, row, &segment.schemas, &segment.contexts)
+                        .map_err(ApiError::storage)?
+                {
+                    continue;
+                }
+                if !visit(&block, row, segment).map_err(ApiError::storage)? {
+                    break 'segments;
+                }
+            }
+        }
+    }
+    Ok(stats)
+}
+
+fn ordered<T>(items: &[T], reverse: bool) -> impl Iterator<Item = &T> {
+    (0..items.len()).map(move |i| &items[if reverse { items.len() - i - 1 } else { i }])
+}
+
+fn parse_time(text: Option<&str>, reference_time: i64) -> ApiResult<Option<i64>> {
+    let Some(text) = text.filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    if let Some(timestamp) = DateTime::parse_from_rfc3339(text)
+        .ok()
+        .and_then(|time| time.timestamp_nanos_opt())
+    {
+        return Ok(Some(timestamp));
+    }
+    if let Some((value, unit)) = text.split_at_checked(text.len() - 1) {
+        let multiplier = match unit {
+            "s" => 1e9,
+            "m" => 60e9,
+            "h" => 3600e9,
+            "d" => 86400e9,
+            _ => f64::NAN,
+        };
+        if let Ok(value) = value.parse::<f64>() {
+            let nanos = value * multiplier;
+            if nanos >= 0.0
+                && nanos < i64::MAX as f64
+                && let Some(timestamp) = reference_time.checked_sub(nanos as i64)
+            {
+                return Ok(Some(timestamp));
+            }
+        }
+    }
+    Err(ApiError::invalid(
+        "expected RFC 3339 or a relative duration",
+    ))
+}
+
+fn now_nanos() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("system time")
+        .as_nanos() as i64
+}
+
+fn time_text(nanos: i64) -> String {
+    DateTime::from_timestamp_nanos(nanos).to_rfc3339_opts(SecondsFormat::Nanos, true)
+}
+
+fn hex(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut text = String::with_capacity(bytes.len() * 2);
+    for &byte in bytes {
+        text.push(DIGITS[(byte >> 4) as usize] as char);
+        text.push(DIGITS[(byte & 15) as usize] as char);
+    }
+    text
+}

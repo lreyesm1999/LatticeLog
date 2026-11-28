@@ -1,4 +1,6 @@
-# Fast CI + Correctness CI + basic supply-chain checks (plan §5).
+# Fast CI + Correctness CI + basic supply-chain checks (plan §5). LatticeLog is native (Rust) since 0.2: the engine,
+# CLI, MCP server, per-user service and HTTP server live in tools/llog-scan-rust; the SDKs in sdks/.
+# Job names stay as branch protection lists them (format, build-test, aot-and-pack, container, security, backup-drill-*).
 name: ci
 on:
   push:
@@ -12,16 +14,19 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  RUST_TOOLCHAIN: 1.100.0
+  CRATE: tools/llog-scan-rust/Cargo.toml
+
 jobs:
   format:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-dotnet@v6
-        with:
-          global-json-file: global.json
-      - name: Code style (whitespace)
-        run: dotnet format whitespace LatticeLog.sln --verify-no-changes
+      - name: Rust toolchain
+        run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal -c rustfmt && rustup default "$RUST_TOOLCHAIN"
+      - name: Code style (rustfmt)
+        run: cargo fmt --check --manifest-path "$CRATE"
 
   build-test:
     strategy:
@@ -29,44 +34,46 @@ jobs:
       matrix:
         os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-dotnet@v6
-        with:
-          global-json-file: global.json
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
-      - name: structlog (Python SDK local-mode tests, and SourcesTests' Python end-to-end test)
+      - name: structlog (Python SDK local-mode tests and the python-local interop check)
         run: python -m pip install structlog
-      - name: Rust toolchain (SdkTests/SourcesTests build sdks/rust/examples/smoke.rs; they fail in CI without cargo)
-        shell: bash
-        run: |
-          if ! command -v cargo >/dev/null 2>&1 && [ ! -x "$HOME/.cargo/bin/cargo" ]; then
-            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
-          fi
-          if [ -d "$HOME/.cargo/bin" ]; then
-            # GITHUB_PATH takes native paths (C:\... on Windows).
-            (cygpath -w "$HOME/.cargo/bin" 2>/dev/null || echo "$HOME/.cargo/bin") >> "$GITHUB_PATH"
-          fi
-          export PATH="$HOME/.cargo/bin:$PATH"
-          cargo --version
-      - run: dotnet build LatticeLog.sln -c Release
-      - run: dotnet test LatticeLog.sln -c Release --no-build
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+      - name: Rust toolchain
+        run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal && rustup default "$RUST_TOOLCHAIN"
+      - name: Engine, CLI, MCP and service tests
+        run: cargo test --locked --release --features server-pilot --manifest-path "$CRATE"
+      - name: Build the CLI and the server
+        run: cargo build --locked --release --features server-pilot --bins --manifest-path "$CRATE"
       - name: Python SDK tests (local mode, structlog)
         run: python -m unittest discover -s sdks/python/tests
       - name: Independent reader on golden files (gate G4)
         run: python -I tools/pyllog/llog.py verify-golden tests/GoldenFiles/v0.1 tests/GoldenFiles/v0.2 tests/GoldenFiles/v0.3
-      - name: Documented examples (README and getting-started commands, ASP.NET Core self-check)
-        shell: bash
-        run: sh scripts/check-examples.sh "$RUNNER_TEMP/examples"
-      - name: Lab smoke (round trips must verify)
-        run: dotnet run -c Release --no-build --project research/LatticeLog.Lab -- baseline --events 5000 --reps 1 --out lab-smoke
+      - name: Documented examples (README and getting-started commands)
+        run: |
+          exe=tools/llog-scan-rust/target/release/latticelog
+          if [ "$RUNNER_OS" = Windows ]; then exe="$exe.exe"; fi
+          sh scripts/check-examples.sh "$RUNNER_TEMP/examples" "$exe"
+      - name: SDKs against the server and the MCP catalog (Python, Rust, TypeScript, PHP)
+        run: |
+          bin=tools/llog-scan-rust/target/release
+          ext=""; if [ "$RUNNER_OS" = Windows ]; then ext=.exe; fi
+          # Python, Rust and Node.js are installed above and must run. PHP runs where the runner image has it
+          # (ubuntu-latest does); elsewhere its checks are reported as skipped.
+          python -I tests/sdk/interop.py --require --allow-skip php,php-burst --server "$bin/latticelog-server$ext" --cli "$bin/latticelog$ext"
 
   rust-sdk:
     # The Rust SDK on its own: formatting, clippy for each feature set (TLS included, which needs a C compiler for
-    # ring), unit tests and the local/server integration tests. The cross-language tests against the real server run
-    # in build-test (SdkTests/SourcesTests build sdks/rust/examples/smoke.rs with the runner's cargo).
+    # ring), unit tests and the local/server integration tests. The cross-language checks against the real server run
+    # in build-test (tests/sdk/interop.py builds sdks/rust/examples/smoke.rs with the runner's cargo).
     strategy:
       fail-fast: false
       matrix:
@@ -88,8 +95,7 @@ jobs:
   typescript-sdk:
     # The TypeScript/Node.js SDK on its own: type check and build (tsc), then node:test (local mode, server mode against
     # a fake ingest server, pino and winston integrations), on the oldest supported Node.js and a current one. The
-    # cross-language tests against the real server run in build-test (SdkTests/SourcesTests build the package and run
-    # sdks/typescript/examples/smoke.mjs with the runner's node; skipped when node is missing).
+    # cross-language checks against the real server run in build-test (tests/sdk/interop.py).
     strategy:
       fail-fast: false
       matrix:
@@ -107,11 +113,10 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - run: npm test
 
-  aot:
-    # The single-file Native AOT executable that `latticelog setup` installs: built per OS (a native linker is needed:
-    # MSVC on the Windows runner, clang on Linux), then smoke-tested with dotnet removed from PATH and every DOTNET_*
-    # variable unset, and again inside a container image that has no .NET at all. The smoke test runs list_sources and
-    # get_error_groups through `latticelog mcp` (auto-started background service) and in-process (--no-service).
+  native:
+    # The single-file executable that `latticelog setup` installs, built per OS, then smoke-tested: list_sources and
+    # get_error_groups through `latticelog mcp` (auto-started background service) and in-process (--no-service), on
+    # the runner and again inside a bare container image.
     strategy:
       fail-fast: false
       matrix:
@@ -123,64 +128,56 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-dotnet@v6
-        with:
-          global-json-file: global.json
-      - name: Native AOT publish of the CLI (warnings are errors for src/ via Directory.Build.targets)
-        run: dotnet publish src/LatticeLog.Cli -c Release -r ${{ matrix.rid }} -p:PublishAot=true -o aot
-      - name: Store commands on the AOT binary
+      - name: Rust toolchain
+        shell: bash
+        run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal && rustup default "$RUST_TOOLCHAIN"
+      - name: Release build
+        shell: bash
+        run: |
+          cargo build --locked --release --features server-pilot --bin latticelog --manifest-path "$CRATE"
+          mkdir -p native
+          cp tools/llog-scan-rust/target/release/latticelog* native/ 2>/dev/null || true
+          rm -f native/*.d native/*.pdb
+          ls -la native
+      - name: Store commands on the release binary
         if: runner.os == 'Linux'
         run: |
-          dotnet run -c Release --project examples/dotnet-console -- demo-store 2000
-          ./aot/latticelog verify demo-store --format json
-          ./aot/latticelog query demo-store --where "level >= ERROR" --limit 3 --format jsonl
-          ./aot/latticelog stats demo-store --by event --format json
-      - name: Smoke test, no .NET reachable (Linux)
+          ./native/latticelog demo demo-store
+          ./native/latticelog verify demo-store --format json
+          ./native/latticelog query demo-store --where "level >= ERROR" --limit 3 --format jsonl
+          ./native/latticelog stats demo-store --by event --format json
+      - name: Smoke test (Linux)
         if: runner.os == 'Linux'
-        run: sh scripts/smoke-aot.sh aot/latticelog
-      - name: Smoke test, no .NET reachable (Windows)
+        run: sh scripts/smoke-native.sh native/latticelog
+      - name: Smoke test (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
-        run: ./scripts/smoke-aot.ps1 -Exe aot/latticelog.exe
-      - name: Smoke test in a container without .NET (debian; OpenSSL is the only library added)
+        run: ./scripts/smoke-native.ps1 -Exe native/latticelog.exe
+      - name: Smoke test in a bare container (debian; OpenSSL is the only library added)
         if: runner.os == 'Linux'
-        run: docker run --rm -v "$PWD:/w" -w /w debian:bookworm-slim sh -c "apt-get update -qq && apt-get install -y -qq libssl3 >/dev/null && sh scripts/smoke-aot.sh aot/latticelog"
-      - name: Smoke test in a container without .NET (Windows Server Core)
+        run: docker run --rm -v "$PWD:/w" -w /w debian:bookworm-slim sh -c "apt-get update -qq && apt-get install -y -qq libssl3 >/dev/null && sh scripts/smoke-native.sh native/latticelog"
+      - name: Smoke test in a bare container (Windows Server Core)
         if: runner.os == 'Windows'
         shell: pwsh
-        run: docker run --rm -v "${PWD}:C:\w" -w "C:\w" mcr.microsoft.com/windows/servercore:ltsc2022 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\smoke-aot.ps1 -Exe aot\latticelog.exe
+        run: docker run --rm -v "${PWD}:C:\w" -w "C:\w" mcr.microsoft.com/windows/servercore:ltsc2022 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\smoke-native.ps1 -Exe native\latticelog.exe
       - uses: actions/upload-artifact@v7
         with:
           name: latticelog-${{ matrix.rid }}
           path: |
-            aot/latticelog
-            aot/latticelog.exe
-
-  pack:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-dotnet@v6
-        with:
-          global-json-file: global.json
-      - name: Pack (verification only; packages are not published from CI)
-        run: dotnet pack LatticeLog.sln -c Release -o packages
-      - uses: actions/upload-artifact@v7
-        with:
-          name: packages
-          path: packages
+            native/latticelog
+            native/latticelog.exe
 
   aot-and-pack:
-    # The former single job of this name was split into aot (per platform) and pack. Branch protection requires a
-    # check called aot-and-pack, so this one stands for both: it passes only when every aot build and pack passed.
-    needs: [aot, pack]
+    # Branch protection requires a check with this name (it used to stand for the .NET Native AOT builds and NuGet
+    # packs). It now passes only when every native release build and its smoke tests passed.
+    needs: [native]
     if: always()
     runs-on: ubuntu-latest
     steps:
-      - name: aot and pack passed
+      - name: native builds passed
         run: |
-          echo "aot: ${{ needs.aot.result }}, pack: ${{ needs.pack.result }}"
-          test "${{ needs.aot.result }}" = success && test "${{ needs.pack.result }}" = success
+          echo "native: ${{ needs.native.result }}"
+          test "${{ needs.native.result }}" = success
 
   container:
     # Builds the server image, scans it, and runs it over real TLS: health, ingestion with the Python SDK, queries,
@@ -206,16 +203,16 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-dotnet@v6
-        with:
-          global-json-file: global.json
+      - name: Rust toolchain
+        run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal && rustup default "$RUST_TOOLCHAIN"
       - name: Write a store and take a verified hot backup of it
         run: |
-          dotnet build src/LatticeLog.Cli -c Release
-          dotnet build examples/dotnet-console -c Release
-          dotnet run -c Release --no-build --project examples/dotnet-console -- demo-store 2000
-          dotnet run -c Release --no-build --project src/LatticeLog.Cli -- backup demo-store drill/backup
-          dotnet run -c Release --no-build --project src/LatticeLog.Cli -- export drill/backup --format llog-jsonl --output drill/expected.jsonl
+          cargo build --locked --release --features server-pilot --bin latticelog --manifest-path "$CRATE"
+          cli() { tools/llog-scan-rust/target/release/latticelog "$@"; }
+          cli demo demo-store
+          mkdir -p drill
+          cli backup demo-store drill/backup
+          cli export drill/backup --format llog-jsonl --output drill/expected.jsonl
       - uses: actions/upload-artifact@v7
         with:
           name: backup-drill
@@ -233,43 +230,48 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-dotnet@v6
-        with:
-          global-json-file: global.json
+      - name: Rust toolchain
+        run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal && rustup default "$RUST_TOOLCHAIN"
       - uses: actions/download-artifact@v8
         with:
           name: backup-drill
           path: drill
       - name: Restore, verify, compare record by record, then keep writing
         run: |
-          dotnet build src/LatticeLog.Cli -c Release
-          dotnet build examples/dotnet-console -c Release
-          cli() { dotnet run -c Release --no-build --project src/LatticeLog.Cli -- "$@"; }
+          cargo build --locked --release --features server-pilot --bin latticelog --manifest-path "$CRATE"
+          cli() { tools/llog-scan-rust/target/release/latticelog "$@"; }
           cp -R drill/backup restored
           cli verify restored
           cli export restored --format llog-jsonl --output restored.jsonl
           cmp drill/expected.jsonl restored.jsonl
-          before=$(grep -c '^{"type":"record"' restored.jsonl)
-          dotnet run -c Release --no-build --project examples/dotnet-console -- restored 200
+          before=$(grep -c '"type":"record"' restored.jsonl)
+          for i in $(seq 1 200); do echo "2026-01-02T10:00:00Z INFO restored write $i"; done > more.log
+          cli import restored more.log --format text --service drill
           cli verify restored
           cli export restored --format llog-jsonl --output after.jsonl
-          after=$(grep -c '^{"type":"record"' after.jsonl)
+          after=$(grep -c '"type":"record"' after.jsonl)
           echo "restored $before records, $after after writing on ${{ matrix.os }}"
-          if [ "$after" -le "$before" ]; then echo "the restored store did not accept new writes"; exit 1; fi
+          if [ "$after" -ne $((before + 200)) ]; then echo "the restored store did not accept new writes"; exit 1; fi
 
   security:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-dotnet@v6
-        with:
-          global-json-file: global.json
-      - name: Vulnerable packages
-        run: dotnet list LatticeLog.sln package --vulnerable --include-transitive
+      - name: Rust toolchain
+        run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal && rustup default "$RUST_TOOLCHAIN"
+      - name: Audit and SBOM tools
+        run: cargo install --locked cargo-audit cargo-cyclonedx
+      - name: Vulnerable crates (native engine and Rust SDK)
+        run: |
+          cargo audit --file tools/llog-scan-rust/Cargo.lock
+          cargo audit --file sdks/rust/Cargo.lock
+      - name: Vulnerable npm packages (TypeScript SDK, runtime dependencies)
+        working-directory: sdks/typescript
+        run: npm audit --omit=dev --audit-level=high
       - name: SBOM (CycloneDX)
         run: |
-          dotnet tool install --global CycloneDX
-          dotnet-CycloneDX LatticeLog.sln -o sbom
+          cargo cyclonedx --manifest-path "$CRATE" --all-features --format json
+          mkdir -p sbom && cp tools/llog-scan-rust/*.cdx.json sbom/
       - uses: actions/upload-artifact@v7
         with:
           name: sbom
