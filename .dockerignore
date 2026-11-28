@@ -1,14 +1,13 @@
-# Only what `dotnet publish` of the server needs goes into the build context.
+# Keep local build outputs and data out of the build context.
 **/bin/
 **/obj/
+**/target/
 .git/
 .github/
 .vs/
 .vscode/
 artifacts/
-BenchmarkDotNet.Artifacts/
 research/data/
 research/results/
-**/TestResults/
 **/__pycache__/
 *.llog

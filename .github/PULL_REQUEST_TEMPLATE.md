@@ -8,8 +8,8 @@
 
 ## Checklist
 
-- [ ] `dotnet test LatticeLog.sln -c Release` passes locally
-- [ ] `dotnet format whitespace LatticeLog.sln --verify-no-changes` is clean
+- [ ] `cargo test --features server-pilot --manifest-path tools/llog-scan-rust/Cargo.toml` passes locally
+- [ ] `cargo fmt --check --manifest-path tools/llog-scan-rust/Cargo.toml` is clean
 - [ ] New tests are deterministic (no wall-clock budgets)
 - [ ] Specs updated if anything on the wire or on disk changed (`specs/`), with new golden files when the format changed
 - [ ] `CHANGELOG.md` updated for user-visible changes

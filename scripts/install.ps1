@@ -9,7 +9,7 @@
 #
 # From a checkout or a downloaded executable:
 #   pwsh scripts/install.ps1 -Exe .\latticelog.exe -Clients claude-desktop,claude-code
-#   pwsh scripts/install.ps1 -Build                         # build it from this checkout first (scripts/publish-aot.ps1)
+#   pwsh scripts/install.ps1 -Build                         # build it from this checkout first (needs Rust)
 #   pwsh scripts/install.ps1 -Download [-Version 0.1.0]     # the release from GitHub even when a local build exists
 #   pwsh scripts/install.ps1 -Uninstall [-RemoveData]
 # Works in Windows PowerShell 5.1 and PowerShell 7.
@@ -94,11 +94,14 @@ function Install-LatticeLog {
     }
     if ($Build) {
         if (-not $fromFile) { throw "-Build needs a checkout: run scripts/install.ps1 from the repository." }
-        & (Join-Path $PSScriptRoot "publish-aot.ps1") -Rid win-x64
-        $Exe = Join-Path $PSScriptRoot "..\artifacts\aot\win-x64\latticelog.exe"
+        $root = Split-Path -Parent $PSScriptRoot
+        cargo build --locked --release --features server-pilot --bin latticelog `
+            --manifest-path (Join-Path $root "tools\llog-scan-rust\Cargo.toml") --target-dir (Join-Path $root "artifacts\native")
+        if ($LASTEXITCODE -ne 0) { throw "cargo build failed ($LASTEXITCODE)" }
+        $Exe = Join-Path $root "artifacts\native\release\latticelog.exe"
     }
     if (-not $Exe -and -not $Download -and -not $Version -and $fromFile) {
-        foreach ($candidate in @((Join-Path $PSScriptRoot "latticelog.exe"), (Join-Path $PSScriptRoot "..\artifacts\aot\win-x64\latticelog.exe"), ".\latticelog.exe")) {
+        foreach ($candidate in @((Join-Path $PSScriptRoot "latticelog.exe"), (Join-Path $PSScriptRoot "..\artifacts\native\release\latticelog.exe"), ".\latticelog.exe")) {
             if (Test-Path $candidate) { $Exe = $candidate; Write-Host "Using $((Resolve-Path $candidate).Path) (-Download for the release instead)."; break }
         }
     }

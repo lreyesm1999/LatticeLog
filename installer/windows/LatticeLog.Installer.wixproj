@@ -1,4 +1,4 @@
-<!-- Windows installer (MSI). Not part of LatticeLog.sln: it needs Windows and a Native AOT latticelog.exe.
+<!-- Windows installer (MSI). It needs Windows and the native latticelog.exe (tools/llog-scan-rust).
      Build it with: pwsh scripts/build-msi.ps1 -Exe <latticelog.exe> -Version <0.1.0-alpha.7>
      WiX 5 is used on purpose: WiX 6 and later ask revenue-generating users for a maintenance fee. -->
 <Project Sdk="WixToolset.Sdk/5.0.2">

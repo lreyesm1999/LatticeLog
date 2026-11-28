@@ -1,0 +1,351 @@
+use crate::catalog::Source;
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use llog_scan::server::local::{Error, LocalStore, Selection};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+
+const MAX_CURSOR: usize = 512 * 1024;
+const MAX_SELECTED_SOURCES: usize = 64;
+const MAX_PAGE_BUFFER: usize = 8 * 1024 * 1024;
+
+#[derive(Serialize, Deserialize)]
+struct Position {
+    version: u8,
+    key: String,
+    reference: i64,
+    sources: BTreeMap<String, String>,
+}
+
+struct SourcePage<'a> {
+    source: &'a Source,
+    store: LocalStore,
+    start: String,
+    events: Vec<Value>,
+    consumed: usize,
+    next: Option<String>,
+}
+
+pub fn search(
+    selected: &[&Source],
+    selection: Selection,
+    encoded: Option<&str>,
+    limit: usize,
+) -> Result<Value, Error> {
+    if selected.len() > MAX_SELECTED_SOURCES {
+        return Err(Error::usage("select at most 64 sources for each search"));
+    }
+    let sources: Vec<_> = selected.iter().map(|source| &source.name).collect();
+    let binding = json!([
+        sources,
+        selection.filter,
+        selection.since,
+        selection.until,
+        selection.descending
+    ]);
+    let key = format!("{:x}", Sha256::digest(binding.to_string()));
+    let previous = encoded
+        .map(|encoded| {
+            if encoded.len() > MAX_CURSOR {
+                return Err(Error::usage("invalid search cursor"));
+            }
+            let bytes = URL_SAFE_NO_PAD
+                .decode(encoded)
+                .map_err(|_| Error::usage("invalid search cursor"))?;
+            let decoded: Position = serde_json::from_slice(&bytes)
+                .map_err(|_| Error::usage("invalid search cursor"))?;
+            if decoded.version != 1 || decoded.key != key {
+                return Err(Error::usage(
+                    "cursor belongs to a different query or source selection",
+                ));
+            }
+            Ok(decoded)
+        })
+        .transpose()?;
+    let reference = previous.as_ref().map_or_else(
+        || {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |elapsed| elapsed.as_nanos() as i64)
+        },
+        |cursor| cursor.reference,
+    );
+    let mut pages = Vec::new();
+    let mut reasons = Vec::new();
+    let mut buffer_bytes = 0;
+    for source in selected {
+        let start = previous
+            .as_ref()
+            .and_then(|cursor| cursor.sources.get(&source.name));
+        if previous.is_some() && start.is_none() {
+            continue;
+        }
+        if !source.has_store() {
+            reasons.push(format!("{}: nothing indexed yet", source.name));
+            continue;
+        }
+        let store = match LocalStore::open(&source.store) {
+            Ok(store) => store,
+            Err(error) => {
+                reasons.push(format!("{}: {error}", source.name));
+                continue;
+            }
+        };
+        let start = match start {
+            Some(start) => start.clone(),
+            None => store.start_cursor(selection.clone(), reference)?,
+        };
+        let mut document = store.query(selection.clone(), Some(&start), limit, false, true)?;
+        if document["coverage"]["partial_results"] == true {
+            reasons.push(format!(
+                "{}: {}",
+                source.name,
+                document["coverage"]["partial_reason"]
+                    .as_str()
+                    .unwrap_or("partial result")
+            ));
+        }
+        let next = document["coverage"]["next_cursor"]
+            .as_str()
+            .map(str::to_owned);
+        buffer_bytes += document.to_string().len();
+        if buffer_bytes > MAX_PAGE_BUFFER {
+            return Err(Error::usage(
+                "reduce the search limit or select fewer sources",
+            ));
+        }
+        pages.push(SourcePage {
+            source,
+            store,
+            start,
+            events: std::mem::take(document["events"].as_array_mut().expect("query events")),
+            consumed: 0,
+            next,
+        });
+    }
+    let mut events = Vec::new();
+    while events.len() < limit {
+        let best = pages
+            .iter()
+            .enumerate()
+            .filter(|(_, page)| page.consumed < page.events.len())
+            .min_by(|(_, a), (_, b)| {
+                let event_time = |page: &SourcePage<'_>| {
+                    page.events[page.consumed]["time"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_owned()
+                };
+                let ordering = event_time(a).cmp(&event_time(b));
+                let ordering = if selection.descending {
+                    ordering.reverse()
+                } else {
+                    ordering
+                };
+                ordering.then_with(|| a.source.name.cmp(&b.source.name))
+            })
+            .map(|(index, _)| index);
+        let Some(index) = best else { break };
+        let page = &mut pages[index];
+        let mut event = page.events[page.consumed].clone();
+        event["source"] = json!(page.source.name);
+        events.push(event);
+        page.consumed += 1;
+    }
+    let mut positions = BTreeMap::new();
+    for page in pages {
+        let next = if page.consumed < page.events.len() {
+            if page.consumed == 0 {
+                Some(page.start)
+            } else {
+                let seq = page.events[page.consumed - 1]["ref"]
+                    .as_str()
+                    .and_then(|reference| reference.rsplit('/').next())
+                    .and_then(|sequence| sequence.parse().ok())
+                    .ok_or_else(|| Error::usage("missing event sequence"))?;
+                Some(page.store.cursor_after(&page.start, seq)?)
+            }
+        } else {
+            page.next
+        };
+        if let Some(next) = next {
+            positions.insert(page.source.name.clone(), next);
+        }
+    }
+    let mut coverage = json!({"returned": events.len(), "returned_events": events.len(),
+        "truncated": !positions.is_empty(), "partial_results": !reasons.is_empty()});
+    if !positions.is_empty() {
+        let position = Position {
+            version: 1,
+            key,
+            reference,
+            sources: positions,
+        };
+        let cursor =
+            URL_SAFE_NO_PAD.encode(serde_json::to_vec(&position).expect("serializable cursor"));
+        if cursor.len() > MAX_CURSOR {
+            return Err(Error::usage("select fewer sources or use a shorter filter"));
+        }
+        coverage["next_cursor"] = json!(cursor);
+    }
+    if !reasons.is_empty() {
+        coverage["partial_reason"] = json!(reasons.join(", "));
+    }
+    Ok(
+        json!({"format":"latticelog.query.v1", "filter": selection.filter, "sources": sources, "coverage": coverage,
+        "events": events, "ordering": "merged by event time across sources, within each source by sequence",
+        "trust": {"redaction_applied": true, "untrusted_fields": ["events[].body", "events[].message",
+            "events[].attributes", "events[].exception", "events[].event", "events[].service", "events[].context"]}}),
+    )
+}
+
+pub fn merge(mut documents: Vec<(&str, Value)>, top: usize) -> Value {
+    for (source, document) in &mut documents {
+        document["source"] = json!(source);
+        if let Some(event) = document["event"].as_object_mut() {
+            event.insert("source".into(), json!(source));
+        }
+        for name in ["timeline", "events", "groups", "relations"] {
+            if let Some(items) = document[name].as_array_mut() {
+                for item in items.iter_mut().filter_map(Value::as_object_mut) {
+                    item.entry("source").or_insert_with(|| json!(source));
+                }
+            }
+        }
+    }
+    if documents.len() == 1 {
+        return documents.pop().unwrap().1;
+    }
+    if documents.is_empty() {
+        return json!({"format": "latticelog.evidence.v1", "sources": [], "coverage": {
+            "matched_events": 0, "returned_events": 0, "omitted_events": 0,
+            "truncated": false, "partial_results": false, "exhaustive": "yes" }});
+    }
+    let mut merged = documents[0].1.clone();
+    let object = merged.as_object_mut().expect("evidence document");
+    object.remove("source");
+    object.remove("store_id");
+    object.insert(
+        "sources".into(),
+        json!(
+            documents
+                .iter()
+                .map(|(name, doc)| { json!({"name": name, "store_id": doc["store_id"]}) })
+                .collect::<Vec<_>>()
+        ),
+    );
+    let count = |key: &str| {
+        documents
+            .iter()
+            .filter_map(|(_, doc)| doc["coverage"][key].as_u64())
+            .sum::<u64>()
+    };
+    let flag = |key: &str| {
+        documents
+            .iter()
+            .any(|(_, doc)| doc["coverage"][key] == true)
+    };
+    let unknown = documents
+        .iter()
+        .any(|(_, doc)| doc["coverage"]["matched_events"].is_string());
+    let partial = flag("partial_results");
+    let truncated = flag("truncated");
+    let mut coverage = json!({"matched_events": count("matched_events"), "returned_events": count("returned_events"),
+        "truncated": truncated, "partial_results": partial, "exhaustive": if partial || truncated { "no" } else { "yes" }});
+    if unknown {
+        coverage["matched_events"] = json!("more than the candidate limit");
+    } else {
+        coverage["omitted_events"] = json!(count("omitted_events"));
+    }
+    for field in [
+        "budget_bytes",
+        "timeline_bytes",
+        "approx_tokens_chars_div_4",
+    ] {
+        if documents
+            .iter()
+            .any(|(_, doc)| doc["coverage"][field].is_number())
+        {
+            coverage[field] = json!(count(field));
+        }
+    }
+    merged["coverage"] = coverage;
+    if documents.iter().any(|(_, doc)| doc["summary"].is_object()) {
+        let mut total = Map::new();
+        for counts in documents
+            .iter()
+            .filter_map(|(_, doc)| doc["summary"].as_object())
+        {
+            append_counts(&mut total, counts);
+        }
+        merged["summary"] = json!(total);
+    }
+    for field in ["timeline", "events", "groups", "relations"] {
+        if documents.iter().any(|(_, doc)| doc[field].is_array()) {
+            let mut rows: Vec<_> = documents
+                .iter()
+                .filter_map(|(_, doc)| doc[field].as_array())
+                .flatten()
+                .cloned()
+                .collect();
+            if field == "timeline" {
+                rows.sort_by(|a, b| {
+                    (value_text(&a["t"]), value_text(&a["source"]))
+                        .cmp(&(value_text(&b["t"]), value_text(&b["source"])))
+                });
+                if let Some(start) = rows.first().and_then(|value| timestamp(&value["t"])) {
+                    for row in &mut rows {
+                        if let Some(time) = timestamp(&row["t"]) {
+                            row["dt_us"] = json!(time.saturating_sub(start) / 1000);
+                        }
+                    }
+                }
+            } else if field == "groups" {
+                rows.sort_by(|a, b| {
+                    b["count"]
+                        .as_u64()
+                        .cmp(&a["count"].as_u64())
+                        .then_with(|| value_text(&a["source"]).cmp(value_text(&b["source"])))
+                });
+                rows.truncate(top);
+            }
+            merged[field] = json!(rows);
+        }
+    }
+    merged
+}
+
+fn append_counts(total: &mut Map<String, Value>, values: &Map<String, Value>) {
+    for (key, value) in values {
+        let cell = total.entry(key.clone()).or_insert(Value::Null);
+        match value {
+            Value::Object(group) => {
+                if !cell.is_object() {
+                    *cell = json!({});
+                }
+                append_counts(cell.as_object_mut().unwrap(), group);
+            }
+            Value::Bool(value) => *cell = json!(cell.as_bool().unwrap_or(true) && *value),
+            Value::Number(value) if value.is_u64() => {
+                *cell = json!(
+                    cell.as_u64()
+                        .unwrap_or(0)
+                        .saturating_add(value.as_u64().unwrap())
+                );
+            }
+            _ if cell.is_null() => *cell = value.clone(),
+            _ => {}
+        }
+    }
+}
+
+fn value_text(value: &Value) -> &str {
+    value.as_str().unwrap_or_default()
+}
+
+fn timestamp(value: &Value) -> Option<i64> {
+    chrono::DateTime::parse_from_rfc3339(value.as_str()?)
+        .ok()?
+        .timestamp_nanos_opt()
+}

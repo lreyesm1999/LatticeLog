@@ -7,7 +7,7 @@ A Python structlog service writes LatticeLog's format into `logs/demo-api`, an o
 cd examples/developer-flow
 python demo_api.py              # structlog service -> logs/demo-api (latticelog.open + one processor)
 python make_legacy_log.py       # a traditional structlog JSON log -> old-logs/legacy-demo.log
-python ask_mcp.py latticelog    # or: python ask_mcp.py dotnet ../../src/LatticeLog.Cli/bin/Release/net10.0/latticelog.dll
+python ask_mcp.py latticelog    # or: python ask_mcp.py ../../tools/llog-scan-rust/target/release/latticelog
 ```
 
 `latticelog.toml` here registers `logs` as a root and allows migration from `old-logs`, so nothing is added to your

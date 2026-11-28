@@ -1,6 +1,6 @@
 """Talks to `latticelog mcp` over stdio (JSON-RPC) the way an AI client does, and prints what it answers.
 
-    python ask_mcp.py latticelog            # or: python ask_mcp.py dotnet path/to/latticelog.dll
+    python ask_mcp.py latticelog            # or: python ask_mcp.py path/to/latticelog
 
 Run it from this folder: the server finds latticelog.toml here (roots = ["logs"], migration allowed in old-logs)."""
 import json

@@ -11,8 +11,6 @@ body:
     attributes:
       label: Component
       options:
-        - .NET SDK / logger
-        - Source generator
         - Storage (.llog format, recovery, compaction, retention)
         - Query / CLI
         - Evidence / MCP
@@ -20,6 +18,8 @@ body:
         - Server (ingest, read API, admin, console)
         - Python SDK
         - PHP SDK
+        - Rust SDK
+        - TypeScript / Node.js SDK
         - Examples
         - Docs
     validations:
@@ -55,4 +55,4 @@ body:
     id: env
     attributes:
       label: Environment
-      placeholder: OS, .NET / Python / PHP version
+      placeholder: OS, Python / Node.js / PHP / Rust version

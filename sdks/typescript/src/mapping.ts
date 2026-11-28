@@ -1,5 +1,5 @@
-// Mapping of logger objects (pino, winston) to records: the same rules the .NET importer applies to pino/structlog
-// JSON (src/LatticeLog.OpenTelemetry/Otlp.cs, StructuredJsonlImporter), so live and migrated logs answer the same
+// Mapping of logger objects (pino, winston) to records: the same rules the native importer applies to pino/structlog
+// JSON (tools/llog-scan-rust/src/server/formats.rs), so live and migrated logs answer the same
 // queries.
 
 import type { Logger, RecordOptions } from "./logger.js";

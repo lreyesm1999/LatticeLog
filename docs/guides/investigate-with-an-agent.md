@@ -22,7 +22,7 @@ cd examples/developer-flow
 pip install structlog
 python demo_api.py
 python make_legacy_log.py
-python ask_mcp.py dotnet ../../src/LatticeLog.Cli/bin/Release/net10.0/latticelog.dll   # or: python ask_mcp.py latticelog
+python ask_mcp.py latticelog   # or: python ask_mcp.py ../../tools/llog-scan-rust/target/release/latticelog
 ```
 
 Set `LATTICELOG_CONFIG_DIR` and `LATTICELOG_DATA_DIR` to scratch folders to keep the demo's index and migrated store

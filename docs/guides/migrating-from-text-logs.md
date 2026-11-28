@@ -10,33 +10,13 @@ new one.
 
 | You use | Add | Your existing code |
 |---|---|---|
-| `ILogger` / MEL (with Serilog or NLog as provider, or not) | `builder.Logging.AddLatticeLog(logger)` ([guide](aspnetcore.md)) | unchanged |
 | Python `logging` | `logging.getLogger().addHandler(latticelog.LatticeLogHandler(log))` | unchanged |
 | Python structlog | `latticelog.structlog_processor(log)` in the processor chain | unchanged |
+| Rust `tracing` / `log` | `latticelog::layer(&log)` in the subscriber, or `latticelog::init_log(&log)` ([SDK](../../sdks/rust/README.md)) | unchanged |
+| Node.js pino / winston | `destination(log)` from `latticelog/pino`, or `new LatticeLogTransport({ logger: log })` ([SDK](../../sdks/typescript/README.md)) | unchanged |
 | PHP | `new LatticeLog\Logger($spool, [...])` (server shipping) | new calls |
 
-The MEL bridge keeps message-template properties as typed attributes and the template itself as
-`message.template`, so nothing that was structured becomes text.
-
-## Step 2: move hot or important events to typed events
-
-For events you query often or that sit on hot paths, declare a `[LatticeEvent]`:
-
-```csharp
-// before
-logger.LogError(ex, "Order {OrderId} failed: {Reason}", orderId, reason);
-
-// after
-[LatticeEvent(Id = 2102, Name = "order.failed", Level = Severity.Error, Message = "Order {orderId} failed: {reason}")]
-public static partial void OrderFailed(ILatticeLogger logger, long orderId, string reason, Exception? error);
-```
-
-What you gain: a stable event id and name to query (`event = 'order.failed'`), attribute types on disk, generator
-diagnostics at compile time (LL0001–LL0007, for example a placeholder with no parameter), and no formatting or
-reflection on the hot path. Sensitive parameters can be marked `[Sensitive]` so they are redacted before they are
-persisted.
-
-## Step 3: convert existing files, only when you want to
+## Step 2: convert existing files, only when you want to
 
 ```bash
 latticelog allow add D:/old-service/logs                         # folders migration may read
@@ -56,7 +36,7 @@ latticelog migrate "D:/old-service/logs/app.log*" --name legacy-app [--follow]
 A real example from this repository's development machine: a 378 MB structlog file became a 7.9 MB source with
 1,762,702 records. Your ratio depends entirely on how repetitive your logs are.
 
-## Step 4: check, then switch
+## Step 3: check, then switch
 
 ```bash
 latticelog verify <store>                                   # CRC of every block

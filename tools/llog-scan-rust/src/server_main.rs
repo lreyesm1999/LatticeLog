@@ -1,0 +1,130 @@
+use llog_scan::server::{self, RunOptions};
+use std::{
+    env,
+    ffi::OsString,
+    io,
+    net::{IpAddr, Ipv4Addr, SocketAddr},
+    path::PathBuf,
+};
+
+const USAGE: &str = "usage: latticelog-server [serve] --data <path> --tokens <path> [--listen <url>] [--cert <pfx>] [--backup-dir <path>] [--metrics-anonymous] [--replicate-to <url>] [--allow-insecure-http] [--max-readers 8]\n       latticelog-server hash-token <secret>";
+
+fn main() -> io::Result<()> {
+    let mut args = env::args_os().skip(1).peekable();
+    if args.peek().is_some_and(|arg| arg == "hash-token") {
+        args.next();
+        return hash_token(args);
+    }
+    if args.peek().is_some_and(|arg| arg == "serve") {
+        args.next();
+    } else if env::var_os("LATTICELOG_PILOT_TOKEN").is_some()
+        && args
+            .peek()
+            .is_some_and(|arg| !arg.to_string_lossy().starts_with('-'))
+    {
+        return legacy_run(args);
+    }
+    let mut data = env::var_os("LATTICELOG_DATA").map(PathBuf::from);
+    let mut tokens = env::var_os("LATTICELOG_TOKENS").map(PathBuf::from);
+    let mut listener =
+        env::var("LATTICELOG_LISTEN").unwrap_or_else(|_| "http://127.0.0.1:7400".into());
+    let mut cert = env::var_os("LATTICELOG_CERT").map(PathBuf::from);
+    let mut backup = env::var_os("LATTICELOG_BACKUP_DIR").map(PathBuf::from);
+    let mut replica = env::var("LATTICELOG_REPLICATE_TO").ok();
+    let mut options = RunOptions {
+        allow_insecure_http: env::var("LATTICELOG_ALLOW_INSECURE_HTTP").as_deref() == Ok("1"),
+        ..RunOptions::default()
+    };
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("--data") => data = Some(PathBuf::from(args.next().ok_or_else(input)?)),
+            Some("--tokens") => tokens = Some(PathBuf::from(args.next().ok_or_else(input)?)),
+            Some("--listen") => listener = string_arg(&mut args)?,
+            Some("--cert") => cert = Some(PathBuf::from(args.next().ok_or_else(input)?)),
+            Some("--max-readers") => {
+                options.readers = string_arg(&mut args)?.parse().map_err(|_| input())?
+            }
+            Some("--stdin-shutdown") => options.stdin_shutdown = true,
+            Some("--backup-dir") => backup = Some(PathBuf::from(args.next().ok_or_else(input)?)),
+            Some("--replicate-to") => replica = Some(string_arg(&mut args)?),
+            Some("--metrics-anonymous") => options.metrics_anonymous = true,
+            Some("--allow-insecure-http") => options.allow_insecure_http = true,
+            Some("-h" | "--help") => {
+                println!("{USAGE}");
+                return Ok(());
+            }
+            _ => return Err(input()),
+        }
+    }
+    let (listen, tls) = address(&listener)?;
+    options.data = data.ok_or_else(input)?;
+    options.tokens = tokens.ok_or_else(input)?;
+    options.listen = listen;
+    options.backup_dir = backup;
+    if tls {
+        options.certificate = Some((
+            cert.ok_or_else(|| io::Error::other("HTTPS requires --cert or LATTICELOG_CERT"))?,
+            env::var("LATTICELOG_CERT_PASSWORD").unwrap_or_default(),
+        ));
+    }
+    if let Some(target) = replica {
+        let token = env::var("LATTICELOG_REPLICA_TOKEN")
+            .ok()
+            .filter(|token| !token.is_empty())
+            .ok_or_else(|| io::Error::other("LATTICELOG_REPLICA_TOKEN is required"))?;
+        options.replica_target = Some((target, token));
+    }
+    server::run_with_file(options)
+}
+
+fn address(value: &str) -> io::Result<(SocketAddr, bool)> {
+    let (host_port, tls) = if let Some(remainder) = value.strip_prefix("https://") {
+        (remainder, true)
+    } else {
+        (value.strip_prefix("http://").unwrap_or(value), false)
+    };
+    let host_port = host_port.strip_suffix('/').unwrap_or(host_port);
+    if let Ok(socket) = host_port.parse() {
+        return Ok((socket, tls));
+    }
+    if let Some(port) = host_port
+        .strip_prefix("localhost:")
+        .and_then(|x| x.parse().ok())
+    {
+        return Ok((SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port), tls));
+    }
+    Err(io::Error::other(
+        "listen must specify an IP address or localhost and a port",
+    ))
+}
+
+fn hash_token(mut args: impl Iterator<Item = OsString>) -> io::Result<()> {
+    use sha2::{Digest, Sha256};
+    let bearer = string_arg(&mut args)?;
+    if bearer.is_empty() || args.next().is_some() {
+        return Err(input());
+    }
+    println!("{:x}", Sha256::digest(bearer));
+    Ok(())
+}
+
+fn legacy_run(mut args: impl Iterator<Item = OsString>) -> io::Result<()> {
+    let data = PathBuf::from(args.next().ok_or_else(input)?);
+    let namespace = string_arg(&mut args)?;
+    let readers = string_arg(&mut args)?.parse().map_err(|_| input())?;
+    if args.next().is_some() {
+        return Err(input());
+    }
+    let token = env::var("LATTICELOG_PILOT_TOKEN").map_err(|_| input())?;
+    server::run(&data, namespace, token, readers)
+}
+
+fn input() -> io::Error {
+    io::Error::other(USAGE)
+}
+
+fn string_arg(args: &mut impl Iterator<Item = OsString>) -> io::Result<String> {
+    args.next()
+        .and_then(|arg| arg.into_string().ok())
+        .ok_or_else(input)
+}

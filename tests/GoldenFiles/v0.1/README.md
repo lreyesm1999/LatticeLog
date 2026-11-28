@@ -1,6 +1,7 @@
 # Golden files `.llog` v0.1 (congelados)
 
-Generados por `tests/LatticeLog.Tests/GoldenFileTests.cs` (`LATTICELOG_REGENERATE_GOLDEN=1`). **No modificar**:
+Generados por `tests/LatticeLog.Tests/GoldenFileTests.cs` (`LATTICELOG_REGENERATE_GOLDEN=1`) de la antigua
+implementación .NET, eliminada; está en el historial de git hasta el commit `c59fa10`. **No modificar**:
 una versión futura del formato añade una carpeta nueva; estos archivos deben seguir decodificándose (compatibilidad N-1/N-2).
 
 | archivo | contenido |
@@ -18,5 +19,7 @@ eventos con esquema (atributos con forma exacta y con tipos discrepantes), caden
 trace/span/operation/correlation ids, excepciones anidadas con `AggregateException`, timestamps desordenados y negativos,
 flags de redacción e importación raw.
 
-Verificación: `dotnet test` (lector .NET, más re-codificación byte a byte de las variantes sin compresión) y
+Verificación: `cargo test --features server-pilot --manifest-path tools/llog-scan-rust/Cargo.toml --test golden` (escáner nativo:
+las variantes de los tres códecs, sin y con DEFLATE, dan la secuencia, el timestamp y la severidad de
+`expected.llog.jsonl`, y los dos `corrupt-*.llog` se rechazan) y
 `python -I tools/pyllog/llog.py verify-golden tests/GoldenFiles/v0.1` (lector independiente).

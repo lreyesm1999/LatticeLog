@@ -42,6 +42,6 @@ Cryptography: no home-made encryption. Encryption at rest and TLS are delegated 
 | Backups | writes to arbitrary paths; inconsistent copy | the destination is set by the operator (`--backup-dir`), never the client; the copy is verified by reading it | backup encryption |
 | Replica | exposed replica token; unencrypted data in transit | token only through the environment; HTTPS off loopback, as for ingestion | fencing between primaries |
 | Error responses | leaking internal information | the client only gets a type and a message, never a stack trace; details go to `Diagnostics` | — |
-| Supply chain | server dependencies | only the ASP.NET Core framework; *chiseled* image with no shell and a non-root user; Trivy scan in CI fails on fixable HIGH/CRITICAL | signed images |
+| Supply chain | server dependencies | Rust dependencies pinned in `Cargo.lock` and checked with `cargo audit` in CI; slim Debian image with a non-root user; Trivy scan in CI fails on fixable HIGH/CRITICAL | signed images |
 
 External review: the proposed pentest scope is in `docs/security/pentest-scope.md`. **No pentest has been done.**
