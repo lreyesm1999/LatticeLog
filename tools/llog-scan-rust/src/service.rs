@@ -1829,10 +1829,19 @@ pub fn ensure_running(
 /// Starts `latticelog service run` outside the caller's standard streams: a shim's stdin and stdout belong to the
 /// MCP client and must not be inherited by a process that outlives it.
 pub fn spawn_detached(layout: &Layout) -> io::Result<()> {
-    use std::process::{Command, Stdio};
     let exe = std::env::current_exe()?;
-    let exe = crate::registration::windowless_copy(&exe).unwrap_or(exe);
-    let mut command = Command::new(&exe);
+    // The windowless copy may be missing for a moment while another client refreshes it: fall back to this exe.
+    match crate::registration::windowless_copy(&exe) {
+        Some(copy) if copy != exe => {
+            spawn_service(&copy, layout).or_else(|_| spawn_service(&exe, layout))
+        }
+        _ => spawn_service(&exe, layout),
+    }
+}
+
+fn spawn_service(exe: &Path, layout: &Layout) -> io::Result<()> {
+    use std::process::{Command, Stdio};
+    let mut command = Command::new(exe);
     command
         .args(["service", "run", "--config-dir"])
         .arg(&layout.config)

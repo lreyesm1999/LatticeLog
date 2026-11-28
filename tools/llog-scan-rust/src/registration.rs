@@ -692,8 +692,9 @@ pub fn windowless_copy(exe: &Path) -> Option<PathBuf> {
         if !set_gui_subsystem(&mut bytes) {
             return Ok(false);
         }
+        // One staging file per process: several clients may start the service at the same moment.
         let mut staging = copy.clone().into_os_string();
-        staging.push(".tmp");
+        staging.push(format!(".{}.tmp", std::process::id()));
         let staging = PathBuf::from(staging);
         fs::write(&staging, &bytes)?;
         replace_file(&staging, &copy)?;
