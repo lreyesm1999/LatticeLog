@@ -133,7 +133,7 @@ spool to `latticelog-server`.
 
 | If you need… | LatticeLog gives you | Evidence |
 |---|---|---|
-| To find the slice you need without decompressing everything | Time, severity, event and service indexes skip blocks; window queries **20–40×** faster than a full scan | [baseline §3](reports/baseline-v1.md#3-selective-queries-ms-median-of-3-segments--readtotal) |
+| To find the slice you need without decompressing everything | Each segment's footer indexes time, severity, event and service, so a query reads only the blocks that can match | [format spec](specs/llog-format-v0.md) |
 | Smaller logs than compressed text, for typed events | **−25 %** vs. the same content as CSV + zstd-3 on 14 public Loghub-2.0 datasets (but **+17 %** vs. zstd-19) | [Loghub-2.0 report](reports/loghub2-v1.md) |
 | Answers you can trust | Every response states its coverage (truncated? partial? sampled?) and links each item to its source record | [evidence protocol](specs/evidence-protocol.md) |
 | Your coding agent to read logs safely | Read-only MCP server, sources by service name, log text marked as untrusted | [MCP guide](docs/guides/mcp.md) |
@@ -165,16 +165,16 @@ replace it. A longer, sourced comparison is in [docs/comparison.md](docs/compari
 
 ## Benchmarks
 
-All numbers come from **one machine** (Intel i9-14900KF, Windows 11, local SSD) and the reports say so. That machine
-is unstable under all-core load, so concurrency runs were pinned to 4 CPUs. They are not a sizing guide. They were
-measured with the .NET implementation that preceded the native one (same `.llog` format); producer-side numbers
-belonged to the .NET logger, which was removed, and are no longer listed here.
+All numbers come from **one machine** (Intel i9-14900KF, Windows 11) and the reports say so. That machine is unstable
+under all-core load, so concurrency runs were pinned to 4 CPUs. They are not a sizing guide. The two size rows were
+measured with the .NET implementation that preceded the native one; the `.llog` format is the same, so they still
+describe today's files. The ingest row was measured with the native build (0.2.0-alpha.4).
 
 | What | Result | Method | Reproduce |
 |---|---|---|---|
 | Typed events vs CSV+zstd-3 (Loghub-2.0) | −25 % total (−5 % to −58 %) | first 200k lines of 14 datasets | [report](reports/loghub2-v1.md) |
 | `.llog` vs JSONL+zstd-3 (synthetic) | smaller on 7 of 8 workloads (−1.4 % to −23.4 %) | 100k records × 8 workloads | [report](reports/baseline-v1.md) |
-| Server ingest, binary body | ~1.15 M records/s | 4 producers, loopback | [report](reports/ingest-v1.md) |
+| Native ingest with a concurrent MCP reader | 444–473k events/s on Windows; 30–32k in a Debian 12 container | Rust SDK, 4 producers, burst, durable acknowledgements, loopback; two trials each | [report](reports/ingest-native-alpha4.md) |
 
 Methodology, datasets, versions, raw CSVs and known limitations: **[docs/benchmarks.md](docs/benchmarks.md)**.
 [`scripts/reproduce.sh`](scripts/reproduce.sh) reruns the tests, the golden-file checks and the SDK interop checks.
@@ -217,7 +217,7 @@ Not production-hardened: the per-phase truth, including what did **not** pass, i
 |---|---|---|---|
 | Native engine: `.llog` 0.3 format, recovery, compaction, retention, backup | Async replication with manual failover | No PyPI / Packagist / crates.io / npm packages | Published packages, stable release (later) |
 | CLI, MCP server, per-user service | Web console (browser tests cover its main flows; no user testing yet) | No encryption at rest, no external security review | Encryption at rest, external pentest (next) |
-| Python, Rust and Node.js (local + server) and PHP (server) SDKs | Migration of text/JSON logs | Benchmarks from one unstable machine, measured on the former .NET build | Measurements of the native build on stable hardware (next) |
+| Python, Rust and Node.js (local + server) and PHP (server) SDKs | Migration of text/JSON logs | Benchmarks from one unstable machine; the size results were measured on the former .NET build | Measurements of the native build on stable hardware (next) |
 | Single-node server: namespaces, tokens, audit, metrics | | No cluster or object storage; prebuilt executables for Windows x64 and Linux x64 only | Cluster, object-storage tiers (later) |
 
 Changes: [`CHANGELOG.md`](CHANGELOG.md).

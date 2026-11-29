@@ -189,7 +189,7 @@ merges an entry into the client's configuration, keeping every other key:
 | cursor | user `~/.cursor/mcp.json` (default) or project `.cursor/mcp.json` | `mcpServers` |
 | vscode | project `.vscode/mcp.json` (default) or the user `Code/User/mcp.json` | `servers` (with `"type":"stdio"`) |
 
-The command is this build of `latticelog` (or `dotnet latticelog.dll`); `DOTNET_ROOT` (framework-dependent builds only), `LATTICELOG_CONFIG_DIR` and
+The command is this build of `latticelog`; `LATTICELOG_CONFIG_DIR` and
 `LATTICELOG_DATA_DIR` are passed in `env` when set. Clients that do not start servers in the project folder get
 `--project <dir>` when a `latticelog.toml` exists. An existing entry with the same name, or a file with comments
 (which a rewrite cannot keep), is changed only after the user answers `y` (or with `--yes`); without a terminal the
