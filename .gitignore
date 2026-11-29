@@ -20,3 +20,6 @@ research/data/
 
 # Rust SDK build output
 sdks/rust/target/
+tests/console/node_modules/
+tests/console/playwright-report/
+tests/console/test-results/

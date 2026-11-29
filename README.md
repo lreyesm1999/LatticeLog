@@ -216,7 +216,7 @@ Not production-hardened: the per-phase truth, including what did **not** pass, i
 | Implemented | Experimental | Known limitations | On the [roadmap](ROADMAP.md) |
 |---|---|---|---|
 | Native engine: `.llog` 0.3 format, recovery, compaction, retention, backup | Async replication with manual failover | No PyPI / Packagist / crates.io / npm packages | Published packages, stable release (later) |
-| CLI, MCP server, per-user service | Web console (no browser E2E tests yet) | No encryption at rest, no external security review | Encryption at rest, external pentest (next) |
+| CLI, MCP server, per-user service | Web console (browser tests cover its main flows; no user testing yet) | No encryption at rest, no external security review | Encryption at rest, external pentest (next) |
 | Python, Rust and Node.js (local + server) and PHP (server) SDKs | Migration of text/JSON logs | Benchmarks from one unstable machine, measured on the former .NET build | Measurements of the native build on stable hardware (next) |
 | Single-node server: namespaces, tokens, audit, metrics | | No cluster or object storage; prebuilt executables for Windows x64 and Linux x64 only | Cluster, object-storage tiers (later) |
 

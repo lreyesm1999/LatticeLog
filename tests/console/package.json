@@ -1,0 +1,12 @@
+{
+  "name": "latticelog-console-tests",
+  "private": true,
+  "description": "Browser tests of the web console served by the per-user service (see README.md).",
+  "type": "module",
+  "scripts": {
+    "test": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.1"
+  }
+}
