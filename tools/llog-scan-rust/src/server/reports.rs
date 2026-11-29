@@ -250,7 +250,6 @@ pub(super) fn context_page(
     let first = if cursor.scope.descending { u64::MAX } else { 0 };
     let mut reason = scanned.partial;
     let mut count = candidates;
-    let mut exact = reason.is_none();
     let mut levels = [0usize; 25];
     if more || cursor.after != first {
         let census = Cursor {
@@ -265,10 +264,10 @@ pub(super) fn context_page(
             levels[row.severity as usize] += 1;
             Ok(true)
         })?;
-        exact = counted.partial.is_none();
         reason = reason.or(counted.partial);
         count = levels.iter().sum();
     }
+    let exact = reason.is_none();
     let filter = cursor.scope.filter.trim();
     let mut document = pack_document(
         store,

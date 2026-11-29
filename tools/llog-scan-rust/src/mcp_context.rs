@@ -160,9 +160,20 @@ pub fn context(
         coverage["partial_results"] = json!(true);
         coverage["matched_events"] = json!("unknown (partial scan)");
         coverage["partial_reason"] = json!(reasons.join(", "));
-        coverage.as_object_mut().unwrap().remove("omitted_events");
+    }
+    if document["coverage"]["partial_results"] == true {
+        document["coverage"]
+            .as_object_mut()
+            .unwrap()
+            .remove("omitted_events");
         if let Some(summary) = document["summary"].as_object_mut() {
             summary.remove("total_events");
+            summary.insert(
+                "distribution_scope".into(),
+                json!(
+                    "counts are incomplete because one or more sources could not be fully scanned"
+                ),
+            );
         }
     }
     document["kind"] = json!(if trace { "trace" } else { "context_pack" });
@@ -176,7 +187,11 @@ pub fn context(
             })
             .expect("serializable continuation"),
         );
-        document["coverage"]["continuation_token"] = json!(encoded);
+        if encoded.len() <= MAX_CONTINUATION {
+            document["coverage"]["continuation_token"] = json!(encoded);
+        } else {
+            document["coverage"]["continuation_omitted"] = json!(true);
+        }
     }
     fit(document, &options, previous.is_some())
 }

@@ -228,7 +228,7 @@ fn multi_source_context_merge_is_deterministic() {
     let args = json!({"source":["a", "b"], "max_events":6, "max_groups":2});
     let first = tool(&fixture, None, "get_context_pack", args.clone());
     assert_eq!(first["isError"], false, "{first}");
-    let second = tool(&fixture, None, "get_context_pack", args);
+    let second = tool(&fixture, None, "get_context_pack", args.clone());
     assert_eq!(first["structuredContent"], second["structuredContent"]);
     let page = &first["structuredContent"];
     assert_eq!(page["sources"].as_array().unwrap().len(), 2);
@@ -247,6 +247,14 @@ fn multi_source_context_merge_is_deterministic() {
             .iter()
             .all(|relation| relation["source"].is_string())
     );
+
+    fs::write(roots.join("b/MANIFEST.jsonl"), b"partial journal").unwrap();
+    let partial = tool(&fixture, None, "get_context_pack", args);
+    assert_eq!(partial["isError"], false, "{partial}");
+    let page = &partial["structuredContent"];
+    assert_eq!(page["coverage"]["partial_results"], true, "{page}");
+    assert_eq!(page["coverage"]["matched_events"], "unknown (partial scan)");
+    assert!(page["summary"].get("total_events").is_none());
 }
 
 #[test]

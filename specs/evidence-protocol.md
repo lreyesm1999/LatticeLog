@@ -49,8 +49,9 @@ contributes separately to the MCP session's response limit.
 - When that window reaches its limit, repeat the same request with
   `continuation_token` to inspect the next window. The token preserves each
   source's sequence watermark and the reference time for relative filters.
-  Each page is a bounded selection. If the token itself exceeds the remaining
-  budget, coverage sets `continuation_omitted`.
+  Each page is a bounded selection. Per-page counts on resumed requests cover
+  the sources that still have candidate windows. If the token exceeds the
+  remaining budget or its size limit, coverage sets `continuation_omitted`.
 - Explicit parent-operation edges are tagged `observed`, with their basis and
   references to the containing records. Multi-source merges retain source
   labels and deterministic ordering.
