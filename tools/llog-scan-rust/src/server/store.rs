@@ -445,6 +445,7 @@ struct Active {
     context_refs: HashMap<(usize, Vec<u8>), usize>,
     link_keys: HashSet<u64>,
     directory_synced: bool,
+    dirty: bool,
 }
 
 impl Active {
@@ -454,6 +455,7 @@ impl Active {
             sync_dir(self.segment.path.parent().unwrap())?;
             self.directory_synced = true;
         }
+        self.dirty = false;
         Ok(())
     }
 }
@@ -476,6 +478,7 @@ pub struct Store {
     flushes: u64,
 }
 
+#[derive(Debug)]
 pub enum AppendError {
     Invalid(io::Error),
     Gap(u64),
@@ -577,7 +580,7 @@ impl Store {
         &mut self,
         batch: &wire::Batch,
         decoded: BatchBlock<'_>,
-        fsync: bool,
+        durable: bool,
         observed: i64,
     ) -> std::result::Result<Value, AppendError> {
         if self.failed {
@@ -593,16 +596,11 @@ impl Store {
         let skip = (committed.saturating_sub(batch.first - 1)).min(u64::from(batch.count)) as usize;
         let count = batch.count as usize - skip;
         if count == 0 {
-            // A previous written-to-OS ACK can be upgraded by a duplicate asking for fsync.
-            if fsync && let Some(active) = &mut self.active {
-                active.sync().map_err(|err| {
-                    self.failed = true;
-                    AppendError::Persist(err)
-                })?;
-                self.flushes += 1;
-            }
             self.duplicates += 1;
-            return Ok(ack(batch, committed, 0, skip, fsync, 0, 0));
+            if !durable && self.ingest_sync_needed() {
+                self.publish_active();
+            }
+            return Ok(ack(batch, committed, 0, skip, 0, 0));
         }
         // Validate input before making storage changes.
         for row in &decoded.block.rows[skip..] {
@@ -640,14 +638,16 @@ impl Store {
             first: batch.first + skip as u64,
             observed,
         };
-        if let Err(error) = self.write(decoded, skip, (first, last), fsync, Some(ingest)) {
+        if let Err(error) = self.write(decoded, skip, first, false, Some(ingest)) {
             self.failed = true;
             return Err(AppendError::Persist(error));
         }
         self.last = last;
+        if !durable {
+            self.publish_active();
+        }
         self.batches_stored += 1;
         self.records_stored += count as u64;
-        self.flushes += u64::from(fsync);
         self.cursors.insert(batch.producer.clone(), batch.last);
         for (producer, start) in relayed {
             track_relay(&mut self.upstream, &producer, start);
@@ -655,14 +655,14 @@ impl Store {
             let cursor = self.cursors.entry(producer).or_default();
             *cursor = (*cursor).max(first.saturating_add(count - 1));
         }
-        Ok(ack(batch, batch.last, count, skip, fsync, first, gap))
+        Ok(ack(batch, batch.last, count, skip, first, gap))
     }
 
     fn write(
         &mut self,
         decoded: BatchBlock<'_>,
         skip: usize,
-        sequences: (u64, u64),
+        first_sequence: u64,
         fsync: bool,
         ingest: Option<IngestMetadata<'_>>,
     ) -> Result<()> {
@@ -699,6 +699,7 @@ impl Store {
                 context_refs: HashMap::new(),
                 link_keys: HashSet::new(),
                 directory_synced: false,
+                dirty: false,
             });
             self.next_id = id
                 .checked_add(1)
@@ -787,7 +788,7 @@ impl Store {
             new_contexts.len() as u32,
         );
         let mut offset = context_offset + ctx.len() as u64;
-        let mut first = sequences.0;
+        let mut first = first_sequence;
         let mut frames = Vec::with_capacity((block.rows.len() - skip).div_ceil(4096));
         for rows in block.rows[skip..].chunks(4096) {
             let records = block.encode(rows, first, &remap, &schema_remap, observed);
@@ -820,6 +821,7 @@ impl Store {
             let _ = active.file.set_len(seg.length);
             return Err(err);
         }
+        active.dirty = !fsync;
         if !schema_frame.is_empty() {
             seg.blocks.push(Entry::new(
                 seg.length,
@@ -834,8 +836,13 @@ impl Store {
         }
         seg.blocks
             .extend(frames.into_iter().map(|(entry, _)| entry));
-        publish(&self.catalog, &active.segment, sequences.1);
         Ok(())
+    }
+
+    fn publish_active(&self) {
+        if let Some(active) = &self.active {
+            publish(&self.catalog, &active.segment, self.last);
+        }
     }
 
     /// Appends a block; `fsync` false leaves it written to the OS only (see [`Store::sync`]).
@@ -852,11 +859,12 @@ impl Store {
                 "free disk space is below the store reserve",
             ));
         }
-        if let Err(error) = self.write(decoded, 0, (self.last + 1, last), fsync, None) {
+        if let Err(error) = self.write(decoded, 0, self.last + 1, fsync, None) {
             self.failed = true;
             return Err(error);
         }
         self.last = last;
+        self.publish_active();
         Ok(())
     }
 
@@ -872,6 +880,22 @@ impl Store {
         result
     }
 
+    pub fn ingest_sync_needed(&self) -> bool {
+        self.active.as_ref().is_some_and(|active| active.dirty)
+    }
+
+    pub fn confirm_ingest(&mut self) -> Result<()> {
+        if self.failed {
+            return Err(io::Error::other("writer stopped after an I/O failure"));
+        }
+        if self.ingest_sync_needed() {
+            self.sync()?;
+            self.flushes += 1;
+        }
+        self.publish_active();
+        Ok(())
+    }
+
     pub fn last_sequence(&self) -> u64 {
         self.last
     }
@@ -881,12 +905,18 @@ impl Store {
             return Err(io::Error::other("writer stopped after an I/O failure"));
         }
         if let Some(mut active) = self.active.take() {
-            append_footer(
-                &mut active.file,
-                Arc::make_mut(&mut active.segment),
-                &active.link_keys,
-            )?;
-            append_manifest(&self.dir, &active.segment, active.file.metadata()?.len())?;
+            let result = (|| {
+                append_footer(
+                    &mut active.file,
+                    Arc::make_mut(&mut active.segment),
+                    &active.link_keys,
+                )?;
+                append_manifest(&self.dir, &active.segment, active.file.metadata()?.len())
+            })();
+            if let Err(error) = result {
+                self.failed = true;
+                return Err(error);
+            }
             publish(&self.catalog, &active.segment, self.last);
         }
         Ok(())
@@ -993,12 +1023,8 @@ impl Store {
         if self.failed {
             return Err(io::Error::other("writer is unavailable"));
         }
-        if let Some(active) = &mut self.active
-            && let Err(error) = active.sync()
-        {
-            self.failed = true;
-            return Err(error);
-        }
+        self.sync()?;
+        self.publish_active();
         let cursors: BTreeMap<_, _> = self
             .cursors
             .iter()
@@ -1236,14 +1262,13 @@ fn ack(
     committed: u64,
     count: usize,
     skip: usize,
-    fsync: bool,
     first: u64,
     gap: u64,
 ) -> Value {
     json!({
         "status": if count == 0 { "duplicate" } else if skip == 0 { "stored" } else { "partial_duplicate" },
         "producer": batch.producer, "committed_through": committed.to_string(), "stored": count,
-        "skipped_duplicates": skip, "ack": if fsync { "FsyncConfirmed" } else { "WrittenToOs" },
+        "skipped_duplicates": skip, "ack": "WrittenToOs",
         "server_seq_first": first.to_string(),
         "server_seq_last": if count == 0 { 0 } else { first + count as u64 - 1 }.to_string(),
         "gap_before": gap.to_string(),

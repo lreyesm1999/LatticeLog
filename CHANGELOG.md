@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased — durable ingestion
+
+- Durable HTTP ingest requests waiting for a synchronization share one commit per namespace. Each request receives
+  `FsyncConfirmed` after its records are synchronized. `latticelog_ingest_flushes_total` counts the active-segment
+  synchronizations performed by the ingest groups.
+
 ## Unreleased — MCP Evidence v2
 
 - MCP context packs and trace evidence accept byte or estimated token budgets
