@@ -6,8 +6,6 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
-export const STATE = join(tmpdir(), "latticelog-console-tests.json");
-
 export default async function globalSetup() {
   const exe = process.platform === "win32" ? "latticelog.exe" : "latticelog";
   const bin = resolve(process.env.LATTICELOG_BIN || join("..", "..", "tools", "llog-scan-rust", "target", "release", exe));
@@ -29,7 +27,9 @@ export default async function globalSetup() {
   const url = run("ui", "--no-open").split(/\r?\n/)[0].trim();
   if (!url.includes("#token=")) throw new Error(`latticelog ui printed no console link: ${url}`);
 
-  writeFileSync(STATE, JSON.stringify({ bin, dir, url, trace, env: { LATTICELOG_CONFIG_DIR: env.LATTICELOG_CONFIG_DIR, LATTICELOG_DATA_DIR: env.LATTICELOG_DATA_DIR } }));
+  // The state file lives in the run's own unpredictable folder; workers inherit its path through the environment.
+  process.env.LATTICELOG_CONSOLE_STATE = join(dir, "state.json");
+  writeFileSync(process.env.LATTICELOG_CONSOLE_STATE, JSON.stringify({ bin, dir, url, trace, env: { LATTICELOG_CONFIG_DIR: env.LATTICELOG_CONFIG_DIR, LATTICELOG_DATA_DIR: env.LATTICELOG_DATA_DIR } }));
   return async () => {
     try { run("service", "stop"); } catch { /* already stopped: nothing to clean up */ }
   };

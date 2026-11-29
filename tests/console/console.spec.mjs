@@ -3,9 +3,8 @@
 // the same things stay reachable.
 import { test, expect } from "@playwright/test";
 import { readFileSync } from "node:fs";
-import { STATE } from "./global-setup.mjs";
 
-const state = JSON.parse(readFileSync(STATE, "utf8"));
+const state = JSON.parse(readFileSync(process.env.LATTICELOG_CONSOLE_STATE, "utf8"));
 const origin = new URL(state.url).origin;
 
 test("the link from 'latticelog ui' connects and keeps the token out of the address bar", async ({ page }) => {
