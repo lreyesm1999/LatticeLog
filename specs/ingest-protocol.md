@@ -55,7 +55,8 @@ names with lone surrogates (the binary form would not carry them exactly). Defau
 
 1. **Authenticate.** The token's SHA-256 must be in the token file, and the token must be allowed for `producer_id`.
 2. **Validate.** Check the envelope and limits, the CRC, then decompress with limits and decode.
-3. **Admit.** Check the token quota (token bucket, records/s), then queue the batch in a bounded writer queue.
+3. **Admit.** Check the token quota (token bucket, records/s). One of the 32 ingest slots stays reserved until the
+   request is answered. This bounds the number of appends and pending acknowledgements.
 4. **Single writer (group commit).** Compare the batch with `committed_through[producer]` (= C):
    - `last ≤ C` → `duplicate`: nothing stored;
    - `first ≤ C < last` → store only `C+1 … last` (`partial_duplicate`);
@@ -64,8 +65,12 @@ names with lone surrogates (the binary form would not carry them exactly). Defau
 
    Each record is stored with its own context wrapped in a context `ingest` with attributes `ingest.producer` (hex)
    and `ingest.first_local_seq` of the stored part; server sequence numbers are assigned by the server store.
-5. **Acknowledge.** After the writer has handled every queued request, it performs a single `Flush(level)`. Each
-   request is then answered with the level actually reached.
+5. **Acknowledge.** Requests with `LatticeLog-Ack: os` receive `WrittenToOs` after their append. Durable requests
+   in the same namespace share a group opened by the first unsynced append. The group covers appends that reach
+   the writer before the scheduled synchronization acquires it. The writer synchronizes its active segment and,
+   when needed, the segment directory. An earlier segment is synchronized by sealing. The group receives
+   `FsyncConfirmed` after the synchronization succeeds. A writer failure returns `persist_failed` to all remaining group members. The
+   collector can also synchronize an earlier OS-only append when the client retries it with a durable request.
 
 ### 2.1 Rebuilding `committed_through` after a restart
 

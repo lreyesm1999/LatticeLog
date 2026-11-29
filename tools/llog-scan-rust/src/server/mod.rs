@@ -39,7 +39,11 @@ use std::{
     sync::{Arc, Mutex, RwLock},
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
-use tokio::{net::TcpListener, sync::Semaphore, task::spawn_blocking};
+use tokio::{
+    net::TcpListener,
+    sync::{Semaphore, watch},
+    task::spawn_blocking,
+};
 
 use crate::{Frame, Scanner};
 use auth::{ADMIN, Auth, INGEST, READ};
@@ -48,6 +52,7 @@ use wire::{Batch, Block};
 
 type Signature = Hmac<Sha256>;
 type ApiResult<T> = Result<T, ApiError>;
+type DurableConfirmation = watch::Receiver<bool>;
 
 struct ApiError(StatusCode, Value, Option<u64>);
 
@@ -76,6 +81,15 @@ impl ApiError {
     fn retry_after(mut self, seconds: u64) -> Self {
         self.2 = Some(seconds);
         self
+    }
+
+    fn persist_failed() -> Self {
+        Self::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "persist_failed",
+            "server cannot persist records",
+        )
+        .retry_after(30)
     }
 
     fn gap(committed: u64) -> Self {
@@ -128,6 +142,7 @@ struct Server {
 
 struct Namespace {
     writer: Mutex<Store>,
+    pending_commit: Mutex<Option<DurableConfirmation>>,
     admin: Mutex<()>,
     catalog: Catalog,
     store_id: String,
@@ -142,12 +157,61 @@ impl Namespace {
             catalog: writer.catalog.clone(),
             store_id: writer.id.clone(),
             writer: Mutex::new(writer),
+            pending_commit: Mutex::default(),
             admin: Mutex::default(),
         })
     }
 
     fn snapshot(&self) -> Arc<Snapshot> {
         self.catalog.read().expect("catalog lock").clone()
+    }
+
+    fn append(
+        self: &Arc<Self>,
+        batch: &Batch,
+        decoded: wire::BatchBlock<'_>,
+        fsync: bool,
+        observed: i64,
+    ) -> Result<(Value, Option<DurableConfirmation>), AppendError> {
+        let mut writer = self.writer.lock().expect("writer lock");
+        let ack = writer.append(batch, decoded, fsync, observed)?;
+        let confirmation = (fsync && writer.ingest_sync_needed()).then(|| self.join_commit());
+        Ok((ack, confirmation))
+    }
+
+    // Called with the writer locked, so a request can only join a group that covers its append.
+    fn join_commit(self: &Arc<Self>) -> DurableConfirmation {
+        let mut pending = self.pending_commit.lock().expect("pending commit lock");
+        if let Some(confirmation) = pending.as_ref() {
+            return confirmation.clone();
+        }
+        let (complete, confirmation) = watch::channel(false);
+        *pending = Some(confirmation.clone());
+        let namespace = self.clone();
+        // Sync independently of request lifetimes. Appends that reach the writer before
+        // this task acquires it share the flush, with no timer on the single-writer path.
+        tokio::spawn(async move {
+            let result = spawn_blocking(move || {
+                let mut writer = namespace.writer.lock().expect("writer lock");
+                let result = writer.confirm_ingest();
+                namespace
+                    .pending_commit
+                    .lock()
+                    .expect("pending commit lock")
+                    .take();
+                if result.is_ok() {
+                    complete.send_replace(true);
+                }
+                result
+            })
+            .await;
+            match result {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => eprintln!("ingest group persistence: {error}"),
+                Err(error) => eprintln!("ingest group task: {error}"),
+            }
+        });
+        confirmation
     }
 }
 
@@ -592,8 +656,7 @@ async fn ingest(State(server): State<Arc<Server>>, request: Request) -> ApiResul
         }
     }
     let observed = now_nanos();
-    let ack = spawn_blocking(move || {
-        let _slot = slot;
+    let (mut ack, confirmation, _slot) = spawn_blocking(move || {
         let batch = Batch::read(&body).map_err(ApiError::invalid)?;
         server
             .auth
@@ -606,34 +669,36 @@ async fn ingest(State(server): State<Arc<Server>>, request: Request) -> ApiResul
             return Err(ApiError::gap(0));
         }
         let namespace = server.open(&ns, true)?;
-        let result = namespace
-            .writer
-            .lock()
-            .expect("writer lock")
-            .append(&batch, decoded, fsync, observed)
-            .map_err(|error| match error {
-                AppendError::Invalid(error) => ApiError::invalid(error),
-                AppendError::Persist(error) => {
-                    eprintln!("ingest persistence: {error}");
-                    ApiError::new(
+        let (ack, confirmation) =
+            namespace
+                .append(&batch, decoded, fsync, observed)
+                .map_err(|error| match error {
+                    AppendError::Invalid(error) => ApiError::invalid(error),
+                    AppendError::Persist(error) => {
+                        eprintln!("ingest persistence: {error}");
+                        ApiError::persist_failed()
+                    }
+                    AppendError::DiskReserve => ApiError::new(
                         StatusCode::SERVICE_UNAVAILABLE,
                         "persist_failed",
-                        "server cannot persist records",
+                        "free disk space is below the store reserve",
                     )
-                    .retry_after(30)
-                }
-                AppendError::DiskReserve => ApiError::new(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "persist_failed",
-                    "free disk space is below the store reserve",
-                )
-                .retry_after(30),
-                AppendError::Gap(cursor) => ApiError::gap(cursor),
-            });
-        result
+                    .retry_after(30),
+                    AppendError::Gap(cursor) => ApiError::gap(cursor),
+                })?;
+        Ok((ack, confirmation, slot))
     })
     .await
     .map_err(ApiError::storage)??;
+    if fsync {
+        if let Some(mut confirmation) = confirmation {
+            confirmation
+                .wait_for(|durable| *durable)
+                .await
+                .map_err(|_| ApiError::persist_failed())?;
+        }
+        ack["ack"] = json!("FsyncConfirmed");
+    }
     Ok(Json(ack))
 }
 
@@ -1087,4 +1152,115 @@ fn hex(bytes: &[u8]) -> String {
         text.push(DIGITS[(byte & 15) as usize] as char);
     }
     text
+}
+
+#[cfg(test)]
+mod ingest_commit_tests {
+    use super::*;
+    use std::time::Duration;
+
+    struct Fixture(PathBuf);
+
+    impl Fixture {
+        fn open() -> (Self, Arc<Namespace>) {
+            let mut suffix = [0u8; 8];
+            getrandom::fill(&mut suffix).unwrap();
+            let path = std::env::temp_dir().join(format!("latticelog-ingest-{}", hex(&suffix)));
+            let namespace =
+                Arc::new(Namespace::open("ingest", &path, StoreOptions::SERVER).unwrap());
+            (Self(path), namespace)
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn batch(id: u8) -> Batch {
+        let producer = hex(&[id; 16]);
+        let payload = concat!(
+            "{\"type\":\"header\",\"format\":\"latticelog.jsonl\",\"version\":1}\n",
+            "{\"type\":\"record\",\"seq\":\"1\",\"time\":\"2026-01-01T00:00:00Z\",\"severity_number\":9}\n",
+        );
+        let data = exchange::normalize(payload.as_bytes(), &producer, 1, 1).unwrap();
+        Batch {
+            producer,
+            first: 1,
+            last: 1,
+            count: 1,
+            allow_gap: false,
+            data,
+        }
+    }
+
+    async fn confirmed(mut confirmation: DurableConfirmation) -> bool {
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            confirmation.wait_for(|durable| *durable),
+        )
+        .await
+        .expect("durability group did not resolve")
+        .is_ok()
+    }
+
+    #[tokio::test]
+    async fn independent_appends_share_a_flush_and_an_os_ack_can_be_upgraded() {
+        let (_fixture, namespace) = Fixture::open();
+        let b1 = batch(1);
+        let b2 = batch(2);
+        let (_, first) = namespace.append(&b1, b1.block().unwrap(), true, 0).unwrap();
+        let (_, second) = namespace.append(&b2, b2.block().unwrap(), true, 0).unwrap();
+        let (first, second) = (first.unwrap(), second.unwrap());
+        assert!(!*first.borrow());
+        assert!(!*second.borrow());
+        assert_eq!(namespace.snapshot().last, 0);
+        // Leaving the first request cannot cancel a flush that covers other requests.
+        drop(first);
+        assert!(confirmed(second).await);
+        assert_eq!(namespace.snapshot().last, 2);
+        let status = namespace.writer.lock().unwrap().status();
+        assert_eq!(status["records_stored"], 2);
+        assert_eq!(status["flushes"], 1);
+
+        let b3 = batch(3);
+        let (os, pending) = namespace
+            .append(&b3, b3.block().unwrap(), false, 0)
+            .unwrap();
+        assert!(pending.is_none());
+        assert_eq!(os["ack"], "WrittenToOs");
+        assert_eq!(namespace.snapshot().last, 3);
+        let (retry, pending) = namespace.append(&b3, b3.block().unwrap(), true, 0).unwrap();
+        assert_eq!(retry["status"], "duplicate");
+        assert!(confirmed(pending.unwrap()).await);
+        let (_, pending) = namespace.append(&b3, b3.block().unwrap(), true, 0).unwrap();
+        assert!(pending.is_none());
+        let status = namespace.writer.lock().unwrap().status();
+        assert_eq!(status["records_stored"], 3);
+        assert_eq!(status["flushes"], 2);
+    }
+
+    #[tokio::test]
+    async fn sealing_can_cover_a_pending_group_and_failure_rejects_it() {
+        let (fixture, namespace) = Fixture::open();
+        let b1 = batch(4);
+        let (_, first) = namespace.append(&b1, b1.block().unwrap(), true, 0).unwrap();
+        namespace.writer.lock().unwrap().finish().unwrap();
+        assert!(confirmed(first.unwrap()).await);
+        assert_eq!(namespace.writer.lock().unwrap().status()["flushes"], 0);
+
+        let b2 = batch(5);
+        let b3 = batch(6);
+        let (_, second) = namespace.append(&b2, b2.block().unwrap(), true, 0).unwrap();
+        let (_, third) = namespace.append(&b3, b3.block().unwrap(), true, 0).unwrap();
+        // Frustrate the manifest update after sealing, leaving the writer unable to confirm a group.
+        let manifest = fixture.0.join("MANIFEST.jsonl");
+        fs::remove_file(&manifest).unwrap();
+        fs::create_dir(manifest).unwrap();
+        assert!(namespace.writer.lock().unwrap().finish().is_err());
+        let (second, third) = tokio::join!(confirmed(second.unwrap()), confirmed(third.unwrap()));
+        assert!(!second && !third);
+        assert!(namespace.writer.lock().unwrap().failed());
+    }
 }
