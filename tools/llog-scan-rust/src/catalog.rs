@@ -143,10 +143,7 @@ impl Layout {
     }
 
     /// Retention of a source: its own setting, else the `*` one. Returns `(max_age, max_mb)`.
-    pub fn retention_for(
-        &self,
-        name: &str,
-    ) -> Result<Option<(Option<String>, Option<u64>)>, Error> {
+    pub fn retention_for(&self, name: &str) -> Result<Option<Retention>, Error> {
         let config = read_config(&self.config)?;
         let Some(table) = config["retention"].as_object() else {
             return Ok(None);
@@ -177,7 +174,7 @@ impl Layout {
             .create(true)
             .truncate(false)
             .open(self.config.join("config.lock"))?;
-        locked.lock().map_err(io::Error::from)?;
+        locked.lock()?;
         let mut config = read_config(&self.config)?;
         let changed = edit(&mut config)?;
         if changed {
@@ -299,6 +296,9 @@ fn read_config(dir: &Path) -> Result<Value, Error> {
 }
 
 pub use llog_scan::server::local::atomic_json;
+
+/// A source's retention: `(max_age, max_mb)`.
+pub type Retention = (Option<String>, Option<u64>);
 
 #[derive(Clone)]
 pub struct Source {
@@ -461,7 +461,7 @@ impl Catalog {
             roots.push(("root", absolute(Path::new(path.as_str().unwrap()))?));
         }
         if let Some(file) = project_file {
-            let text = fs::read_to_string(&file)?;
+            let text = fs::read_to_string(file)?;
             let project: Project = toml::from_str(&text)
                 .map_err(|error| Error::usage(format!("{}: {error}", file.display())))?;
             let dir = file.parent().unwrap();

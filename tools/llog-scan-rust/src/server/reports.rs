@@ -715,6 +715,7 @@ fn selected_by_priority(rows: &[Item]) -> Vec<usize> {
     order
 }
 
+#[allow(clippy::too_many_arguments)] // independent inputs; a parameter struct would only repeat their names
 fn pack_document(
     store: &str,
     filter: &str,

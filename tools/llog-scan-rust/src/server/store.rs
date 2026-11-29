@@ -277,12 +277,11 @@ impl SegmentLease {
 
 impl Drop for SegmentLease {
     fn drop(&mut self) {
-        if *self.retired.get_mut() {
-            if let Err(error) = fs::remove_file(&self.path)
-                && error.kind() != io::ErrorKind::NotFound
-            {
-                eprintln!("retired segment cleanup deferred until restart: {error}");
-            }
+        if *self.retired.get_mut()
+            && let Err(error) = fs::remove_file(&self.path)
+            && error.kind() != io::ErrorKind::NotFound
+        {
+            eprintln!("retired segment cleanup deferred until restart: {error}");
         }
     }
 }
@@ -2098,9 +2097,9 @@ fn append_footer(file: &mut File, segment: &mut Segment, keys: &HashSet<u64>) ->
 }
 
 fn append_manifest(dir: &Path, segment: &Segment, length: u64) -> Result<()> {
-    let blocks = segment.blocks.iter().filter(|block| block.kind == 3);
+    let mut blocks = segment.blocks.iter().filter(|block| block.kind == 3);
     let first = blocks.clone().next().map_or(0, |block| block.first);
-    let last = blocks.rev().next().map_or(0, |block| block.last);
+    let last = blocks.next_back().map_or(0, |block| block.last);
     let records: u64 = segment
         .blocks
         .iter()

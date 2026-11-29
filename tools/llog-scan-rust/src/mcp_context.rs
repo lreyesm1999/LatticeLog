@@ -304,10 +304,10 @@ fn fit(mut document: Value, options: &Options<'_>, continued: bool) -> Result<Va
             room = options.budget.saturating_sub(bytes(&document));
         }
     }
-    if bytes(&document).saturating_add(100) > options.budget {
-        if let Some(query) = document["query"].as_object_mut() {
-            omitted_metadata |= query.remove("filter").is_some();
-        }
+    if bytes(&document).saturating_add(100) > options.budget
+        && let Some(query) = document["query"].as_object_mut()
+    {
+        omitted_metadata |= query.remove("filter").is_some();
     }
     if bytes(&document).saturating_add(100) > options.budget {
         if let Some(reason) = document["coverage"]["partial_reason"].as_str()

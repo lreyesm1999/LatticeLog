@@ -53,7 +53,7 @@ pub fn map_sources<T: Sync, R: Send>(items: &[T], read: impl Fn(&T) -> R + Sync)
         values
     };
     let mut results = thread::scope(|scope| {
-        let jobs: Vec<_> = (0..count).map(|_| scope.spawn(&work)).collect();
+        let jobs: Vec<_> = (0..count).map(|_| scope.spawn(work)).collect();
         let mut results = work();
         for job in jobs {
             results.extend(job.join().expect("source reader"));
