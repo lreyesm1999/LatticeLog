@@ -231,7 +231,7 @@ class ManifestStartupRaceTests(unittest.TestCase):
         log.close()
 
     def test_a_manifest_that_stays_empty_is_a_clear_error(self):
-        from latticelog import _local
+        _local = latticelog._local
         folder = os.path.join(self.dir, "orders-api")
         os.makedirs(folder)
         open(os.path.join(folder, "latticelog.source.json"), "w").close()
