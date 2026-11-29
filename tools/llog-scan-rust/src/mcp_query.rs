@@ -4,11 +4,65 @@ use llog_scan::server::local::{Error, LocalStore, Selection};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    sync::atomic::{AtomicUsize, Ordering::Relaxed},
+    thread,
+};
 
 const MAX_CURSOR: usize = 512 * 1024;
 const MAX_SELECTED_SOURCES: usize = 64;
 const MAX_PAGE_BUFFER: usize = 8 * 1024 * 1024;
+static SOURCE_WORKERS: AtomicUsize = AtomicUsize::new(0);
+
+pub fn map_sources<T: Sync, R: Send>(items: &[T], read: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let desired = items
+        .len()
+        .saturating_sub(1)
+        .min(thread::available_parallelism().map_or(0, |cpus| cpus.get() - 1))
+        .min(4);
+    let mut used = SOURCE_WORKERS.load(Relaxed);
+    let count = loop {
+        let count = desired.min(4 - used);
+        if count == 0 {
+            break 0;
+        }
+        match SOURCE_WORKERS.compare_exchange_weak(used, used + count, Relaxed, Relaxed) {
+            Ok(_) => break count,
+            Err(actual) => used = actual,
+        }
+    };
+    if count == 0 {
+        return items.iter().map(read).collect();
+    }
+    struct Slots(usize);
+    impl Drop for Slots {
+        fn drop(&mut self) {
+            SOURCE_WORKERS.fetch_sub(self.0, Relaxed);
+        }
+    }
+    let _slots = Slots(count);
+    let next = AtomicUsize::new(0);
+    let work = || {
+        let mut values = Vec::new();
+        loop {
+            let index = next.fetch_add(1, Relaxed);
+            let Some(item) = items.get(index) else { break };
+            values.push((index, read(item)));
+        }
+        values
+    };
+    let mut results = thread::scope(|scope| {
+        let jobs: Vec<_> = (0..count).map(|_| scope.spawn(&work)).collect();
+        let mut results = work();
+        for job in jobs {
+            results.extend(job.join().expect("source reader"));
+        }
+        results
+    });
+    results.sort_unstable_by_key(|(index, _)| *index);
+    results.into_iter().map(|(_, value)| value).collect()
+}
 
 #[derive(Serialize, Deserialize)]
 struct Position {
@@ -71,58 +125,62 @@ pub fn search(
         },
         |cursor| cursor.reference,
     );
-    let mut pages = Vec::new();
-    let mut reasons = Vec::new();
-    let mut buffer_bytes = 0;
-    for source in selected {
+    let buffer_bytes = AtomicUsize::new(0);
+    let loaded = map_sources(selected, |source| {
         let start = previous
             .as_ref()
             .and_then(|cursor| cursor.sources.get(&source.name));
         if previous.is_some() && start.is_none() {
-            continue;
+            return Ok((None, None));
         }
         if !source.has_store() {
-            reasons.push(format!("{}: nothing indexed yet", source.name));
-            continue;
+            return Ok((None, Some(format!("{}: nothing indexed yet", source.name))));
         }
         let store = match LocalStore::open(&source.store) {
             Ok(store) => store,
-            Err(error) => {
-                reasons.push(format!("{}: {error}", source.name));
-                continue;
-            }
+            Err(error) => return Ok((None, Some(format!("{}: {error}", source.name)))),
         };
         let start = match start {
             Some(start) => start.clone(),
             None => store.start_cursor(selection.clone(), reference)?,
         };
         let mut document = store.query(selection.clone(), Some(&start), limit, false, true)?;
-        if document["coverage"]["partial_results"] == true {
-            reasons.push(format!(
+        let reason = (document["coverage"]["partial_results"] == true).then(|| {
+            format!(
                 "{}: {}",
                 source.name,
                 document["coverage"]["partial_reason"]
                     .as_str()
                     .unwrap_or("partial result")
-            ));
-        }
+            )
+        });
         let next = document["coverage"]["next_cursor"]
             .as_str()
             .map(str::to_owned);
-        buffer_bytes += document.to_string().len();
-        if buffer_bytes > MAX_PAGE_BUFFER {
+        let bytes = document.to_string().len();
+        if buffer_bytes.fetch_add(bytes, Relaxed).saturating_add(bytes) > MAX_PAGE_BUFFER {
             return Err(Error::usage(
                 "reduce the search limit or select fewer sources",
             ));
         }
-        pages.push(SourcePage {
-            source,
-            store,
-            start,
-            events: std::mem::take(document["events"].as_array_mut().expect("query events")),
-            consumed: 0,
-            next,
-        });
+        Ok((
+            Some(SourcePage {
+                source,
+                store,
+                start,
+                events: std::mem::take(document["events"].as_array_mut().expect("query events")),
+                consumed: 0,
+                next,
+            }),
+            reason,
+        ))
+    });
+    let mut pages = Vec::new();
+    let mut reasons = Vec::new();
+    for result in loaded {
+        let (page, reason) = result?;
+        pages.extend(page);
+        reasons.extend(reason);
     }
     let mut events = Vec::new();
     while events.len() < limit {
@@ -131,13 +189,8 @@ pub fn search(
             .enumerate()
             .filter(|(_, page)| page.consumed < page.events.len())
             .min_by(|(_, a), (_, b)| {
-                let event_time = |page: &SourcePage<'_>| {
-                    page.events[page.consumed]["time"]
-                        .as_str()
-                        .unwrap_or_default()
-                        .to_owned()
-                };
-                let ordering = event_time(a).cmp(&event_time(b));
+                let ordering = value_text(&a.events[a.consumed]["time"])
+                    .cmp(value_text(&b.events[b.consumed]["time"]));
                 let ordering = if selection.descending {
                     ordering.reverse()
                 } else {
@@ -254,7 +307,11 @@ pub fn merge(mut documents: Vec<(&str, Value)>, top: usize) -> Value {
     let mut coverage = json!({"matched_events": count("matched_events"), "returned_events": count("returned_events"),
         "truncated": truncated, "partial_results": partial, "exhaustive": if partial || truncated { "no" } else { "yes" }});
     if unknown {
-        coverage["matched_events"] = json!("more than the candidate limit");
+        coverage["matched_events"] = json!(if partial {
+            "unknown (partial scan)"
+        } else {
+            "more than the candidate limit"
+        });
     } else {
         coverage["omitted_events"] = json!(count("omitted_events"));
     }
@@ -262,6 +319,7 @@ pub fn merge(mut documents: Vec<(&str, Value)>, top: usize) -> Value {
         "budget_bytes",
         "timeline_bytes",
         "approx_tokens_chars_div_4",
+        "candidate_events",
     ] {
         if documents
             .iter()
@@ -269,6 +327,23 @@ pub fn merge(mut documents: Vec<(&str, Value)>, top: usize) -> Value {
         {
             coverage[field] = json!(count(field));
         }
+    }
+    if documents
+        .iter()
+        .any(|(_, doc)| doc["coverage"]["candidate_window_truncated"].is_boolean())
+    {
+        coverage["candidate_window_truncated"] = json!(flag("candidate_window_truncated"));
+    }
+    let reasons: Vec<_> = documents
+        .iter()
+        .filter_map(|(source, doc)| {
+            doc["coverage"]["partial_reason"]
+                .as_str()
+                .map(|reason| format!("{source}: {reason}"))
+        })
+        .collect();
+    if !reasons.is_empty() {
+        coverage["partial_reason"] = json!(reasons.join(", "));
     }
     merged["coverage"] = coverage;
     if documents.iter().any(|(_, doc)| doc["summary"].is_object()) {
@@ -278,6 +353,15 @@ pub fn merge(mut documents: Vec<(&str, Value)>, top: usize) -> Value {
             .filter_map(|(_, doc)| doc["summary"].as_object())
         {
             append_counts(&mut total, counts);
+        }
+        if let (Some(first), Some(last)) = (
+            total.get("first_time").and_then(timestamp),
+            total.get("last_time").and_then(timestamp),
+        ) {
+            total.insert(
+                "duration_ms".into(),
+                json!((i128::from(last) - i128::from(first)) as f64 / 1_000_000.0),
+            );
         }
         merged["summary"] = json!(total);
     }
@@ -334,6 +418,22 @@ fn append_counts(total: &mut Map<String, Value>, values: &Map<String, Value>) {
                         .saturating_add(value.as_u64().unwrap())
                 );
             }
+            Value::String(text) if key == "first_time" => {
+                if cell
+                    .as_str()
+                    .is_none_or(|previous| text.as_str() < previous)
+                {
+                    *cell = value.clone();
+                }
+            }
+            Value::String(text) if key == "last_time" => {
+                if cell
+                    .as_str()
+                    .is_none_or(|previous| text.as_str() > previous)
+                {
+                    *cell = value.clone();
+                }
+            }
             _ if cell.is_null() => *cell = value.clone(),
             _ => {}
         }
@@ -351,7 +451,7 @@ fn timestamp(value: &Value) -> Option<i64> {
 }
 
 /// A digest as hex text (sha2 0.11 digests no longer implement `LowerHex`/`UpperHex`).
-fn hex_digest(bytes: &[u8], upper: bool) -> String {
+pub fn hex_digest(bytes: &[u8], upper: bool) -> String {
     bytes
         .iter()
         .map(|b| {

@@ -1,6 +1,7 @@
 # Evidence protocol `latticelog.evidence.v1` (P12)
 
-Versioned independently of the binary format and of the query API (P12-T20). Implemented in `src/LatticeLog.Evidence`.
+Versioned independently of the binary format and of the query API (P12-T20).
+The native report builder lives in `tools/llog-scan-rust/src/server/reports.rs`.
 
 Every document has: `format`, `kind` (`overview | error_groups | event | related_events | trace | context_pack | schema`),
 `store_id`, `query {version, filter}`, `trust {untrusted_fields[], note, redaction_applied}`, `coverage`, and
@@ -26,6 +27,35 @@ Records are added in this order until the timeline budget (75 % of `budget_bytes
 
 Output is ordered by (time, sequence). Selection is deterministic: same store + same request ⇒ byte-identical document.
 
+## Context Pack v2 in MCP
+
+MCP `get_context_pack` and `get_trace` set `context_version: "2"` and keep the
+`latticelog.evidence.v1` envelope. The effective byte ceiling applies to the
+entire serialized `structuredContent`. The compatibility copy in `content`
+contributes separately to the MCP session's response limit.
+
+- `budget_bytes` ranges from 2,000 to 262,144. `budget_tokens` ranges from
+  500 to 65,536 and estimates tokens as `ceil(UTF-8 bytes / 4)`. The smaller
+  of the byte ceiling and four times the token ceiling wins.
+- `detail_level` defaults to `investigation`. `summary` returns totals and
+  available groups. `investigation` adds the selected timeline and explicit
+  relations. `evidence` adds guidance for resolving stable `evidence_ref` values
+  with `get_event`. `max_events` and `max_groups` cap the selected rows
+  and groups. `include_evidence` controls the added evidence reference fields.
+- `structured_bytes` measures the delivered document. Coverage reports the
+  candidate count, the exact matched count when the scan completed, and any
+  truncation. Severity counts cover all matches when the census completes.
+  Service and event distributions describe the candidate window.
+- When that window reaches its limit, repeat the same request with
+  `continuation_token` to inspect the next window. The token preserves each
+  source's sequence watermark and the reference time for relative filters.
+  Each page is a bounded selection. Per-page counts on resumed requests cover
+  the sources that still have candidate windows. If the token exceeds the
+  remaining budget or its size limit, coverage sets `continuation_omitted`.
+- Explicit parent-operation edges are tagged `observed`, with their basis and
+  references to the containing records. Multi-source merges retain source
+  labels and deterministic ordering.
+
 ## Guarantees
 
 - All numbers are computed from data; there is no generated prose.
@@ -34,4 +64,4 @@ Output is ordered by (time, sequence). Selection is deterministic: same store + 
 - Log-originated text is listed in `trust.untrusted_fields`; Markdown fences it with a fence longer than any backtick
   run it contains, so it cannot escape the code block.
 - Redaction applies to every output (secret schema fields and sensitive keys), in addition to producer redaction.
-- Token counts are approximations (chars/4); exact counts depend on the external model's tokenizer.
+- MCP v2 estimates tokens from UTF-8 bytes. Model-specific counts depend on the consumer's tokenizer.

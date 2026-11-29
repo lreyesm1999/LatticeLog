@@ -215,11 +215,98 @@ pub(super) fn report_document(
                 stats.partial,
                 budget,
                 if trace { "trace" } else { "context_pack" },
+                10,
             )
         }
         Report::Related(_) => unreachable!(),
     };
     Ok(doc)
+}
+
+pub(super) fn context_page(
+    store: &str,
+    snapshot: &super::Snapshot,
+    cursor: &Cursor,
+    budget: usize,
+    trace: bool,
+    groups: usize,
+) -> ApiResult<(Value, Option<u64>)> {
+    const CANDIDATES: usize = 10_000;
+    let timeout = Duration::from_secs(30);
+    let start = std::time::Instant::now();
+    let mut rows = Vec::new();
+    let mut after = None;
+    let mut more = false;
+    let scanned = walk(snapshot, cursor, timeout, |block, row, segment| {
+        if rows.len() == CANDIDATES {
+            more = true;
+            return Ok(false);
+        }
+        rows.push(Item::new(block, row, segment, store)?);
+        after = Some(row.sequence);
+        Ok(true)
+    })?;
+    let candidates = rows.len();
+    let first = if cursor.scope.descending { u64::MAX } else { 0 };
+    let mut reason = scanned.partial;
+    let mut count = candidates;
+    let mut levels = [0usize; 25];
+    if more || cursor.after != first {
+        let census = Cursor {
+            scope: cursor.scope.clone(),
+            watermark: cursor.watermark,
+            after: first,
+            expiration: cursor.expiration,
+            reference_time: cursor.reference_time,
+        };
+        let remaining = timeout.saturating_sub(start.elapsed());
+        let counted = walk(snapshot, &census, remaining, |_, row, _| {
+            levels[row.severity as usize] += 1;
+            Ok(true)
+        })?;
+        reason = reason.or(counted.partial);
+        count = levels.iter().sum();
+    }
+    let exact = reason.is_none();
+    let filter = cursor.scope.filter.trim();
+    let mut document = pack_document(
+        store,
+        if filter.is_empty() { "TRUE" } else { filter },
+        rows,
+        more,
+        reason.is_some(),
+        reason,
+        budget,
+        if trace { "trace" } else { "context_pack" },
+        groups,
+    );
+    let coverage = &mut document["coverage"];
+    coverage["candidate_events"] = json!(candidates);
+    coverage["candidate_window_truncated"] = json!(more);
+    coverage["matched_events"] = if exact {
+        json!(count)
+    } else {
+        json!("unknown (partial scan)")
+    };
+    if exact {
+        if more || cursor.after != first {
+            document["summary"]["by_severity"] = Value::Object(
+                levels
+                    .into_iter()
+                    .enumerate()
+                    .filter(|&(_, n)| n > 0)
+                    .map(|(level, n)| (severity_text(level as u8), json!(n)))
+                    .collect(),
+            );
+        }
+        document["summary"]["total_events"] = json!(count);
+    }
+    document["summary"]["distribution_scope"] = json!(if exact {
+        "service and event counts describe this candidate window"
+    } else {
+        "counts describe the inspected candidate window; the scan was incomplete"
+    });
+    Ok((document, if more { after } else { None }))
 }
 
 fn cursor(scope: Scope, watermark: u64, reference_time: i64) -> Cursor {
@@ -602,6 +689,7 @@ fn pack_document(
     reason: Option<&str>,
     budget: usize,
     kind: &str,
+    group_limit: usize,
 ) -> Value {
     rows.sort_unstable_by_key(|r| (r.time, r.sequence));
     let start = rows.first().map_or(0, |r| r.time);
@@ -648,7 +736,7 @@ fn pack_document(
     let mut event = BTreeMap::new();
     let mut traces = Vec::new();
     let mut seen = HashSet::new();
-    let mut edges = BTreeSet::new();
+    let mut edges = BTreeMap::<(&str, &str), Vec<&str>>::new();
     for row in &rows {
         *severity
             .entry(row.fields["severity"].as_str().unwrap())
@@ -668,7 +756,12 @@ fn pack_document(
         if let (Some(child), Some(parent)) =
             (row.field("operation_id"), row.field("parent_operation_id"))
         {
-            edges.insert((parent, child));
+            let refs = edges.entry((parent, child)).or_default();
+            if refs.len() < 2
+                && let Some(reference) = row.field("ref")
+            {
+                refs.push(reference);
+            }
         }
     }
     doc["summary"] = json!({ "by_severity": severity, "by_service": service, "by_event": top_counts(event, 20),
@@ -679,14 +772,20 @@ fn pack_document(
         doc["summary"]["duration_ms"] =
             json!((i128::from(last.time) - i128::from(start)) as f64 / 1_000_000.0);
     }
-    doc["groups"] = json!(groups(rows.iter().filter(|r| r.level >= 17), 10).0);
+    doc["groups"] = if group_limit == 0 {
+        json!([])
+    } else {
+        json!(groups(rows.iter().filter(|r| r.level >= 17), group_limit).0)
+    };
     if !edges.is_empty() {
         doc["relations"] = json!(
             edges
                 .into_iter()
                 .take(100)
-                .map(|(parent, child)| json!({
-                    "type": "child_operation_of", "operation": child, "parent_operation": parent
+                .map(|((parent, child), refs)| json!({
+                    "type": "child_operation_of", "operation": child, "parent_operation": parent,
+                    "classification": "observed", "basis": "explicit operation_id and parent_operation_id",
+                    "evidence_refs": refs
                 }))
                 .collect::<Vec<_>>()
         );

@@ -14,6 +14,7 @@ mod catalog;
 mod demo;
 mod install;
 mod markdown;
+mod mcp_context;
 mod mcp_query;
 mod mcp_stdio;
 mod migration;

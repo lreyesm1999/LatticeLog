@@ -1,10 +1,13 @@
 use crate::{
     catalog::{Catalog, Source},
-    mcp_query,
+    mcp_context, mcp_query,
 };
 use llog_scan::server::local::{Error, Evidence, LocalStore, Selection};
 use serde_json::{Value, json};
-use std::io::{BufRead, Write};
+use std::{
+    io::{BufRead, Write},
+    sync::atomic::{AtomicUsize, Ordering::Relaxed},
+};
 
 const MAX_REQUEST: usize = 1024 * 1024;
 const MAX_CALLS: usize = 500;
@@ -16,6 +19,12 @@ const SINCE: (&str, &str) = ("since", "string");
 const UNTIL: (&str, &str) = ("until", "string");
 const LIMIT: (&str, &str) = ("limit", "integer");
 const BUDGET: (&str, &str) = ("budget_bytes", "integer");
+const TOKENS: (&str, &str) = ("budget_tokens", "integer");
+const MAX_EVENTS: (&str, &str) = ("max_events", "integer");
+const MAX_GROUPS: (&str, &str) = ("max_groups", "integer");
+const DETAIL: (&str, &str) = ("detail_level", "detail");
+const CONTINUATION: (&str, &str) = ("continuation_token", "string");
+const INCLUDE_EVIDENCE: (&str, &str) = ("include_evidence", "boolean");
 const REFERENCE: (&str, &str) = ("ref", "string");
 const TRACE: (&str, &str) = ("trace_id", "string");
 
@@ -56,7 +65,17 @@ const TOOLS: &[Tool] = &[
     Tool {
         name: "get_trace",
         description: "Read the timeline of a trace.",
-        fields: &[SOURCE, TRACE, BUDGET],
+        fields: &[
+            SOURCE,
+            TRACE,
+            BUDGET,
+            TOKENS,
+            MAX_EVENTS,
+            MAX_GROUPS,
+            DETAIL,
+            CONTINUATION,
+            INCLUDE_EVIDENCE,
+        ],
         required: &["trace_id"],
     },
     Tool {
@@ -74,7 +93,20 @@ const TOOLS: &[Tool] = &[
     Tool {
         name: "get_context_pack",
         description: "Read a bounded context pack with coverage information.",
-        fields: &[SOURCE, WHERE, SINCE, UNTIL, TRACE, BUDGET],
+        fields: &[
+            SOURCE,
+            WHERE,
+            SINCE,
+            UNTIL,
+            TRACE,
+            BUDGET,
+            TOKENS,
+            MAX_EVENTS,
+            MAX_GROUPS,
+            DETAIL,
+            CONTINUATION,
+            INCLUDE_EVIDENCE,
+        ],
         required: &[],
     },
     Tool {
@@ -250,6 +282,8 @@ impl Tool {
         let fields: serde_json::Map<String, Value> = self.fields.iter().map(|&(field, kind)| {
             let schema = if kind == "source" {
                 json!({"anyOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}]})
+            } else if kind == "detail" {
+                json!({"type": "string", "enum": ["summary", "investigation", "evidence"]})
             } else {
                 json!({"type": kind})
             };
@@ -284,6 +318,10 @@ impl Tool {
                         })
                 }
                 Some("string") => value.is_string(),
+                Some("detail") => matches!(
+                    value.as_str(),
+                    Some("summary" | "investigation" | "evidence")
+                ),
                 Some("boolean") => value.is_boolean(),
                 Some("integer") => value.is_u64(),
                 _ => false,
@@ -354,14 +392,12 @@ fn call_catalog(
         return Err(Error::usage("a bare event sequence requires one source"));
     }
     let top = number(&args["top"], 200).unwrap_or(if name == "get_overview" { 10 } else { 20 });
-    let budget = number(&args["budget_bytes"], 256 * 1024).unwrap_or(if name == "get_trace" {
-        64_000
-    } else {
-        32_000
-    }) / selected.len().max(1);
-    if name == "get_context_pack" && args["trace_id"].is_string() {
+    if matches!(name, "get_context_pack" | "get_trace") && args["trace_id"].is_string() {
         let id = text("trace_id");
-        if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        if id.len() != 32
+            || !id.bytes().all(|b| b.is_ascii_hexdigit())
+            || id.bytes().all(|b| b == b'0')
+        {
             return Err(Error::usage("trace ID must be 32 hexadecimal digits"));
         }
         let trace = format!("trace_id = '{}'", id.to_ascii_lowercase());
@@ -371,35 +407,34 @@ fn call_catalog(
             format!("({}) AND {trace}", scope.filter)
         };
     }
-    let mut reasons = Vec::new();
-    let mut documents = Vec::new();
-    let mut bytes = 0;
-    for Source {
-        name: source,
-        store: path,
-        ..
-    } in selected
-    {
+    if matches!(name, "get_context_pack" | "get_trace") {
+        return mcp_context::context(&selected, scope, args, name == "get_trace");
+    }
+    let bytes = AtomicUsize::new(0);
+    let loaded = mcp_query::map_sources(&selected, |entry| {
+        let Source {
+            name: source,
+            store: path,
+            ..
+        } = *entry;
         if !path.join("STORE.json").is_file() {
-            reasons.push(format!("{source}: nothing indexed yet"));
-            continue;
+            return Ok((
+                source.as_str(),
+                None,
+                Some(format!("{source}: nothing indexed yet")),
+            ));
         }
         let store = match LocalStore::open(path) {
             Ok(store) => store,
-            Err(error) => {
-                reasons.push(format!("{source}: {error}"));
-                continue;
-            }
+            Err(error) => return Ok((source.as_str(), None, Some(format!("{source}: {error}")))),
         };
         if store_id.is_some_and(|id| id != store.store_id()) {
-            continue;
+            return Ok((source.as_str(), None, None));
         }
         let evidence = match name {
             "get_event" => Evidence::Event(reference),
-            "get_trace" => Evidence::Trace(text("trace_id")),
             "get_related_events" => Evidence::Related(reference),
             "get_error_groups" => Evidence::Errors,
-            "get_context_pack" => Evidence::Context,
             "get_event_schema" => Evidence::Schema,
             "get_overview" => Evidence::Overview,
             _ => unreachable!(),
@@ -409,18 +444,27 @@ fn call_catalog(
             scope.clone(),
             Some(limit.unwrap_or(100)),
             Some(top),
-            Some(budget.max(2000)),
+            None,
         )?;
-        if anchor {
-            return Ok(mcp_query::merge(vec![(source, document)], top));
-        }
-        bytes += document.to_string().len();
-        if bytes > MAX_RESPONSE_BYTES {
+        let len = document.to_string().len();
+        if bytes.fetch_add(len, Relaxed).saturating_add(len) > MAX_RESPONSE_BYTES {
             return Err(Error::usage(
                 "select fewer sources or reduce the evidence budget",
             ));
         }
-        documents.push((source.as_str(), document));
+        Ok((source.as_str(), Some(document), None))
+    });
+    let mut reasons = Vec::new();
+    let mut documents = Vec::new();
+    for item in loaded {
+        let (source, document, reason) = item?;
+        reasons.extend(reason);
+        if let Some(document) = document {
+            if anchor {
+                return Ok(mcp_query::merge(vec![(source, document)], top));
+            }
+            documents.push((source, document));
+        }
     }
     if anchor {
         return Err(Error::usage(
@@ -429,6 +473,11 @@ fn call_catalog(
     }
     let mut document = mcp_query::merge(documents, top);
     if !reasons.is_empty() {
+        reasons.extend(
+            document["coverage"]["partial_reason"]
+                .as_str()
+                .map(str::to_owned),
+        );
         document["coverage"]["partial_results"] = json!(true);
         document["coverage"]["exhaustive"] = json!("no");
         document["coverage"]["partial_reason"] = json!(reasons.join(", "));

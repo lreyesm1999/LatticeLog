@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased — MCP Evidence v2
+
+- MCP context packs and trace evidence accept byte or estimated token budgets
+  for the entire structured document, three detail levels, event and group
+  limits, and continuation across candidate windows.
+- Multi-source MCP reads run in parallel within a shared worker limit.
+  Evidence merges preserve source labels, stable event references, and the
+  basis for explicit operation relationships.
+
 ## Unreleased — native implementation only
 
 - **The .NET implementation is removed.** Its CLI, MCP server, per-user service and `latticelog-server`, the .NET SDK
