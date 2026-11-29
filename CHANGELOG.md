@@ -1,12 +1,24 @@
 # Changelog
 
-## Unreleased — durable ingestion
+## 0.2.0-alpha.5 — 2026-11-29
+
+### Durable ingestion
 
 - Durable HTTP ingest requests waiting for a synchronization share one commit per namespace. Each request receives
   `FsyncConfirmed` after its records are synchronized. `latticelog_ingest_flushes_total` counts the active-segment
   synchronizations performed by the ingest groups.
 
-## Unreleased — MCP Evidence v2
+## 0.2.0-alpha.4 — 2026-11-28
+
+### MCP context reports
+
+- Context pages avoid constructing timeline rows that cannot fit. Continued
+  requests reuse exact counts within the session when the source's files
+  through the query watermark still match the original scan.
+
+## 0.2.0-alpha.3 — 2026-11-28
+
+### MCP Evidence v2
 
 - MCP context packs and trace evidence accept byte or estimated token budgets
   for the entire structured document, three detail levels, event and group
@@ -14,11 +26,28 @@
 - Multi-source MCP reads run in parallel within a shared worker limit.
   Evidence merges preserve source labels, stable event references, and the
   basis for explicit operation relationships.
-- Context pages avoid constructing timeline rows that cannot fit. Continued
-  requests reuse exact counts within the session when the source's files
-  through the query watermark still match the original scan.
 
-## Unreleased — native implementation only
+### Fixes
+
+- **Python SDK: processes that start together on an empty folder no longer crash.** The first process created
+  `latticelog.source.json` and wrote it afterwards, so another process could read it empty and fail with
+  `JSONDecodeError`. The manifest is now written whole and then linked into place, and readers wait up to 5 s for a
+  manifest that an older SDK is still writing, then raise an error that names the file.
+- **Service restart and stop wait for the old service.** A restart waits up to 10 s for the old service to release
+  its lock, and a stop waits up to 5 s for it to remove its endpoint file. Before this, a start that followed at once
+  could fail or find the old service's endpoint.
+- Dependencies updated: `sha2` 0.11, `hmac` 0.13, `getrandom` 0.4, `base64` 0.23 and `toml` 1.2 in the native build;
+  TypeScript 7, `pino` 10 and `winston` 3.19 in the TypeScript SDK.
+
+## 0.2.0-alpha.2 — 2026-11-28
+
+- **Linux: the executable runs on Debian 12 without a warning.** The 0.2.0-alpha.1 Linux executable was built
+  against glibc 2.39, so on Debian 12 (glibc 2.36) it printed `weak version 'GLIBC_2.39' not found` on every
+  start. It is now built inside Debian 12 and needs at most glibc 2.34.
+
+## 0.2.0-alpha.1 — 2026-11-28
+
+### Native implementation only
 
 - **The .NET implementation is removed.** Its CLI, MCP server, per-user service and `latticelog-server`, the .NET SDK
   (`LatticeLogger`, the `[LatticeEvent]` source generator, the `ILogger` bridge, the NuGet packages), and their tests,
@@ -40,17 +69,11 @@
   JavaScript/TypeScript and the workflows.
 - **The Windows executable carries the LatticeLog icon** (Explorer, the Start menu shortcut and the MSI show it).
 
-## Unreleased — public repository under the MIT license
+## 0.1.0-alpha.2 to 0.1.0-alpha.12 — 2026-11-21 to 2026-11-25
 
-- **Tests: the .NET test suite deletes its temporary stores.** Every `TestData.TempDir()` folder stayed in
-  `%TEMP%\latticelog-tests`, about 1 GB per run; one machine had 8,403 folders (49 GB), which filled the disk.
-  - Each test process now writes under one run folder, `latticelog-tests\run-<pid>-<start time>`, and deletes it when
-    the run ends: a small xUnit framework extension deletes it after the last test, before the run is reported
-    (VSTest kills the test host right after that, too soon for a process-exit hook). The delete retries, then skips
-    files that are still open: Windows keeps the segments of an undisposed store locked.
-  - At start, a run sweeps run folders whose process has exited, and any other folder (the old flat layout) older
-    than a day. Folders of a run still going in another terminal or worktree are left alone.
-  - The ingest benchmark also deletes the producer and collector stores it creates in `%TEMP%\latticelog-ingest-bench`.
+These versions were published in quick succession. Their changes are grouped by topic, the newest first.
+
+### Public repository under the MIT license
 
 - **Plain-text logs: lines before a file's first timestamp take the next timestamp instead of the import time.** A
   banner such as `# Run: … | Started: …` at the top of each file was dated at the moment of the import. That pushed the
@@ -341,7 +364,7 @@
   type.
 - `query --explain` states that severity, event, service and key filters skip whole segments only.
 
-## Unreleased — operations, security, replication and SDKs (P17–P24)
+### Operations, security, replication and SDKs (P17–P24)
 
 - **Retention** by age or size: whole sealed segments, oldest first; journaled before deletion and never touches the
   active segment. CLI `latticelog retention` and `POST /v1/admin/retention`.
@@ -364,7 +387,7 @@
   coverage issue instead of being skipped silently.
 - Fixed before release: a retry of the incremental forwarder could declare a false gap and lose data.
 
-## Unreleased — query server v1 (P17) and multi-producer load
+### Query server v1 (P17) and multi-producer load
 
 - `latticelog-server` (replaces `latticelog-collector`):
   - **namespaces** `tenant/project/environment`, with an isolated store per namespace;
@@ -383,7 +406,7 @@
 - **Platform finding**: the reference machine (i9-14900KF, microcode 0x11D) corrupts memory under load on many
   cores, also without LatticeLog (`tools/platform-stress`). Concurrency measurements are taken with a limited CPU set.
 
-## Unreleased — remote ingestion v1 (P16)
+### Remote ingestion v1 (P16)
 
 - Protocol v1 (`specs/ingest-protocol.md`, ADR-0009): HTTP `POST /v1/ingest`, a 48-byte binary envelope (producer,
   local sequence range, record count, encoding, compression, CRC-32) and a `latticelog.jsonl` body, optionally gzipped.
@@ -398,7 +421,7 @@
   security and limits, rotation and quotas. Measured: ~180–217k records/s and p50 ACK of 12–15 ms per 5,000-record
   batch on loopback (`reports/ingest-v1.md`).
 
-## Unreleased — background durability
+### Background durability
 
 - **Root cause of the writer-thread stalls found**: storage latency spikes (fsync up to 5.3 s, seals up to 3.8 s on an
   SSD at 98 % capacity) plus the NTFS rule that a write waits while the same file is being flushed. GC pauses are ruled
@@ -412,7 +435,7 @@
 - Result: 1 producer at 500k/s goes from 4/12 runs with a stall to 0/12. With 4 producers, stalls remain when the disk
   takes seconds to flush (`reports/latency-v1.md` §4).
 
-## Unreleased — SDK hardening (P14)
+### SDK hardening (P14)
 
 - **Real crash tests**: a child process (`tests/LatticeLog.CrashHarness`) is killed mid-write 3 times per mode
   (Fast/Balanced/Durable) with segment rotation; no acknowledged record is lost, the store is left as a prefix with no
@@ -439,7 +462,7 @@
   (`reports/loghub2-v1.md`).
 - Open segments: catalog risk analyzed (a crash cut never leaves orphaned records, tested); no format change (ADR-0006).
 
-## Unreleased — `.llog` format 0.2
+### `.llog` format 0.2
 
 - **P04-R1 mitigated**: the footer of every sealed segment stores a compressed copy of the schema and context catalogs;
   a corrupt catalog block no longer loses records (it is still reported). Readers check catalog blocks against the copy.
@@ -450,7 +473,7 @@
   and walks it sequentially.
 - Independent Python reader updated; `verify-golden` accepts several folders.
 
-## 0.1.0-alpha.1 — 2026-11-18 (unreleased)
+## 0.1.0-alpha.1 — 2026-11-18 (not published as a release)
 
 First version of the local engine.
 
