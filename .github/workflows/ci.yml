@@ -171,6 +171,36 @@ jobs:
             native/latticelog
             native/latticelog.exe
 
+  console:
+    # Browser tests of the web console (tests/console, Playwright + Chromium) against a throwaway service with the demo
+    # store: connect, Sources, Search with a filter, event detail, Overview and Storage.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Rust toolchain
+        run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal && rustup default "$RUST_TOOLCHAIN"
+      - name: Build the CLI
+        run: cargo build --locked --release --features server-pilot --bin latticelog --manifest-path "$CRATE"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - name: Playwright and Chromium
+        working-directory: tests/console
+        run: npm ci --no-audit --no-fund && npx playwright install --with-deps chromium
+      - name: Console tests
+        working-directory: tests/console
+        env:
+          CI: '1'
+        run: npx playwright test
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: console-test-report
+          path: |
+            tests/console/playwright-report
+            tests/console/test-results
+          retention-days: 7
+
   aot-and-pack:
     # Branch protection requires a check with this name (it used to stand for the .NET Native AOT builds and NuGet
     # packs). It now passes only when every native release build and its smoke tests passed.
