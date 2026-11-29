@@ -14,7 +14,6 @@ mod reports;
 mod store;
 mod transport;
 mod wire;
-mod writer_abi;
 
 use axum::{
     Json, Router,

@@ -1,7 +1,6 @@
 //! Experimental projected scans of sealed .llog v0 segments.
 
 mod index;
-mod native;
 mod records;
 #[cfg(feature = "server-pilot")]
 pub mod server;
