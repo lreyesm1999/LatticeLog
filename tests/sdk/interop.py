@@ -159,7 +159,7 @@ class Server:
                     if r.status == 200:
                         return
             except OSError:
-                pass
+                pass  # Not listening yet: retry until the deadline.
             if self.process.poll() is not None or time.monotonic() > deadline:
                 self.stop()
                 with open(self.log.name, encoding="utf-8") as f:
