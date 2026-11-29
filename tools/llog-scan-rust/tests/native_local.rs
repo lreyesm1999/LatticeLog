@@ -243,7 +243,17 @@ fn continued_context_recounts_after_retention_in_the_same_session() {
         for sequence in 1u64..=count {
             writeln!(lines, "{}", json!({"type":"record", "seq":sequence.to_string(), "time":time, "severity_number":severity})).unwrap();
         }
-        local::import_from(&path, &mut Cursor::new(lines)).unwrap();
+        // Other tests in this binary spawn processes. A child forked while the previous import still had the
+        // store's LOCK open keeps a copy of that descriptor, and so the lock, until it execs. Retry for that.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            match local::import_from(&path, &mut Cursor::new(&lines)) {
+                Err(error) if error.exit_code == 6 && std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                result => break result.unwrap(),
+            };
+        }
     };
     append(4, "2024-01-01T00:00:00Z", 17);
     append(10_020, "2025-01-01T00:00:00Z", 9);
