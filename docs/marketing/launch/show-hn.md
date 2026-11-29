@@ -7,29 +7,31 @@ maintainer's own account, and stay in the thread for the first few hours to answ
 
 Pick one (both ≤ 80 characters):
 
-- `Show HN: LatticeLog – typed, local-first logs in an open binary format for .NET`
+- `Show HN: LatticeLog – typed, local-first logs in an open binary format`
 - `Show HN: LatticeLog – local log store with indexed queries and MCP access for agents`
 
 URL field: `https://github.com/lreyesm1999/LatticeLog`
 
 ## Body
 
-> Hi HN. LatticeLog is a log and event engine I've been building for .NET 10, with Python and PHP SDKs. It is MIT
-> licensed and in alpha.
+> Hi HN. LatticeLog is a local-first log and event engine I've been building. It is one native executable written in
+> Rust (CLI, MCP server, per-user service with a web console, and an optional server), with SDKs for Python, Rust,
+> Node.js and PHP. It is MIT licensed and in alpha.
 >
 > **The problem.** Most application logs end up as text or JSON lines. Types are lost (`42`, `"42"` and `42.0` all
-> become text), the same keys are repeated millions of times, and answering "what failed in the last hour" means
-> decompressing and parsing everything. When you hand that to a teammate or to a coding agent, you hand over
-> copy-pasted fragments with no way to tell whether something was left out.
+> become text), and answering "what failed in the last hour" means decompressing and parsing everything. When you hand
+> that to a teammate or to a coding agent, you hand over copy-pasted fragments with no way to tell whether something
+> was left out.
 >
 > **The approach.**
 >
-> - Events are declared once with an attribute, and a Roslyn source generator writes the logging method. A `long`
->   stays a `long`. On the producer side this measures 56 ns and 5 B allocated per enabled event, and ~1 ns / 0 B when
->   the level is off (null sink, one thread, BenchmarkDotNet, one machine: `reports/benchmarks-hotpath.md`).
-> - Records go to `.llog`, an append-only segment format with a key/template catalog, values grouped by field, a CRC
->   per block, crash recovery, and a footer index (time, severity, event, service, bloom filter for trace ids). The
->   spec is in the repo and an independent Python reader verifies frozen golden files in CI.
+> - Services log through an SDK (Python `logging`/structlog, Rust `tracing`/`log`, pino/winston in Node.js) into a
+>   local folder, with no server. Attribute types are kept: integers, floats, decimals with their scale, UUIDs,
+>   timestamps, bytes, maps. So `attr.elapsedMs > 8000` compares numbers, not strings. Existing text and JSON log
+>   files can be converted on request; the originals are never touched.
+> - Stores use `.llog`, an append-only segment format with a key/template catalog, values grouped by field, a CRC per
+>   block, crash recovery, and a footer index (time, severity, event, service, bloom filter for trace ids). The spec is
+>   in the repo, and an independent Python reader verifies frozen golden files in CI.
 > - Queries use the footer to skip segments and, since format 0.3, individual blocks. Every answer carries a
 >   `coverage` section (matched, returned, truncated, partial, exhaustive yes/no) and `llog://` references back to the
 >   exact records.
@@ -37,37 +39,44 @@ URL field: `https://github.com/lreyesm1999/LatticeLog`
 >   `get_context_pack`, …) so a coding agent can ask about a service **by name** instead of by file path. Log text in
 >   the output is marked as untrusted data. LatticeLog itself runs no model.
 > - Optionally, a single-node server ingests over HTTP with `(producer, sequence)` deduplication, so retries are
->   idempotent, and the local store acts as a durable outbox when the network is down.
+>   idempotent. In server mode the SDK keeps a durable spool on local disk while the network is down.
 >
-> **Try it in about five minutes** (needs the .NET 10 SDK; packages are not on NuGet yet):
+> **Try it in about five minutes.** Install the executable (no runtime needed; it checks the download against
+> `SHA256SUMS`). On Windows there is also an MSI, `latticelog-win-x64.msi`, on the Releases page.
 >
 > ```
-> git clone https://github.com/lreyesm1999/LatticeLog && cd LatticeLog
-> dotnet run -c Release --project examples/dotnet-console -- demo-store 2000
-> dotnet run -c Release --project src/LatticeLog.Cli -- errors demo-store --top 3
+> curl -fsSL https://raw.githubusercontent.com/lreyesm1999/LatticeLog/main/scripts/install.sh | sh     # Linux x64
+> irm https://raw.githubusercontent.com/lreyesm1999/LatticeLog/main/scripts/install.ps1 | iex           # Windows
+>
+> latticelog demo demo-store
+> latticelog errors demo-store --top 3
 > ```
 >
-> That writes ~8,000 records from a simulated order service with an injected stock-timeout incident, then groups the
-> failures deterministically and tells you whether the answer was exhaustive. Prebuilt Native AOT executables for
-> Windows x64 and Linux x64 are on the Releases page with SHA256SUMS.
+> `demo` writes 8,042 records from a simulated order service with an injected stock-timeout incident and prints the
+> incident's trace id. `errors` groups the failures deterministically and tells you whether the answer was exhaustive.
+> CI runs these commands on every push. macOS and Linux ARM64 build from source with cargo
+> (`sh scripts/install.sh --build`). The SDKs are not on PyPI, npm, crates.io or Packagist yet; you use them from a
+> clone.
 >
 > **What it is not.** It is not a hosted observability platform, not a cluster (single node plus an async replica),
-> and not production-hardened: there is no encryption at rest and no external security review yet. All benchmark
-> numbers come from one Windows machine whose CPU is unstable under all-core load, so concurrency runs were pinned to
-> 4 cores. The reports in `reports/` include where it loses: zstd-19 beats `.llog` on size on every dataset, and
-> storing raw text lines byte-exact is 83 % larger than the same text with zstd-3.
+> and not production-hardened: there is no encryption at rest, no external security review, and the executables are
+> not signed yet. All measurements come from one Windows machine whose CPU is unstable under all-core load. The
+> reports in `reports/` include where it loses: zstd-19 beats `.llog` on size on every dataset, and storing raw text
+> lines byte-exact is 83 % larger than the same text with zstd-3.
 >
-> **Feedback I'm looking for:** whether the typed-event model fits how you log today, whether the coverage/evidence
-> output is useful to you or your tools, and anything in the format spec that looks wrong or underspecified.
+> **Feedback I'm looking for:** whether the typed model fits how you log today, whether the coverage/evidence output
+> is useful to you or your tools, and anything in the format spec that looks wrong or underspecified.
 
 ## Prepared answers to likely questions
 
 Keep answers short, link to the file that backs the claim, and concede points that are fair.
 
-**Why not Serilog / NLog?**
-They are mature logging libraries with large sink ecosystems, and LatticeLog does not replace them for most teams.
-LatticeLog owns the storage and query side too: a typed on-disk format, indexes and evidence output. You can keep
-`ILogger` and add LatticeLog as one more provider (`AddLatticeLog`), so it can run next to an existing setup.
+**Why not structlog / `tracing` / pino on their own?**
+They are good logging libraries, and LatticeLog does not replace them. The SDKs plug into them as one more
+destination: a structlog processor or a `logging` handler in Python, a `tracing` layer or a `log` bridge in Rust, a
+pino destination or transport and a winston transport in Node.js
+(`docs/guides/migrating-from-text-logs.md`). Your existing output can stay the source of truth until you trust the
+new one. What LatticeLog adds is the storage and query side: typed values on disk, indexes and evidence output.
 
 **Why not Seq / Loki / Elasticsearch / an OpenTelemetry backend?**
 Those are servers you run or buy, built for central search across many machines. LatticeLog starts local: an
@@ -77,25 +86,32 @@ it is not trying to be a cluster.
 
 **Why a custom binary format instead of Parquet / SQLite / JSONL + zstd?**
 The format is append-only with per-block CRCs: after a crash every valid block is recovered and the torn segment is
-sealed (how much not-yet-flushed data is at risk depends on the durability mode you pick). The footer index lets reads
-skip what cannot match. JSONL + zstd has no index and has to be decompressed and parsed to filter. In
-our measurements a full `.llog` scan was 4–9× faster than JSONL+zstd decode + parse + filter, and index pruning gave
-another 20–40× on time/severity windows (`reports/baseline-v1.md` §3). It is documented
-(`specs/llog-format-v0.md`) and has a second, independent reader to keep us honest. Parquet was not benchmarked.
+sealed. The footer index lets reads skip what cannot match; JSONL + zstd has no index and has to be decompressed and
+parsed to filter. The format is documented (`specs/llog-format-v0.md`) and has a second, independent reader to keep
+it honest. Parquet was not benchmarked. The query-speed comparisons in `reports/baseline-v1.md` were measured on the
+earlier .NET implementation, so I don't quote them for the current build; measuring the native engine on stable
+hardware is on the roadmap.
 
-**Why are typed events .NET-only?**
-The typed declaration relies on a Roslyn source generator. The Python and PHP SDKs write typed values (Int64, Decimal,
-UUID, timestamps, maps), but there is no schema-declared event in those languages yet; the event name is a field.
+**Do I have to declare event schemas?**
+No. The event name is a field (`event="order.failed"` in Python, `.event("payment_failed")` in Rust), and every other
+key stays a typed attribute. Error grouping and queries work on that.
 
 **Is it production ready?**
-No. It is `0.1.0-alpha`. The local-v1.0 gate (P14 in `ROADMAP.md`) is marked NOT PASSED: latency on another disk and
-on Linux, signed packages and a release candidate are still open. There are 232 automated tests, including
-real-process crash tests and end-to-end TLS, running on Windows, Linux x64/ARM64 and macOS ARM64.
+No. It is `0.2.0-alpha`. The local-v1.0 gate (P14 in `ROADMAP.md`) is marked NOT PASSED: its earlier evidence was
+measured on the removed .NET SDK, and the native build still needs crash tests with a real process kill for local
+stores, latency on another disk and on Linux, signed executables, N-1 compatibility checks and a release candidate.
+CI runs the cargo tests on Windows x64, Linux x64, Linux ARM64 and macOS ARM64, plus the SDK suites, the golden files,
+the documented examples and cross-language checks against a real server.
+
+**Why Rust? Wasn't it .NET?**
+It was. The first implementation was .NET 10. The Rust code began as a scanner for the same format, benchmarked
+against the .NET engine (`tools/llog-scan-rust/README.md`), and in 0.2.0-alpha.1 it became the only implementation;
+the .NET code is in the git history. Stores written by the old build still open: the `.llog` format did not change.
 
 **What does MCP actually add over grep?**
 Lookup by service name instead of path, deterministic error grouping, trace timelines and context packs within a byte
-budget, and an explicit statement of coverage so an agent can tell "nothing found" from "not looked at". The output
-marks which fields contain log text, so a downstream model can treat it as data rather than instructions.
+or token budget, and an explicit statement of coverage so an agent can tell "nothing found" from "not looked at". The
+output marks which fields contain log text, so a downstream model can treat it as data rather than instructions.
 
 **Is there AI inside?**
 No. LatticeLog structures, filters, groups and retrieves. It performs no inference and calls no model. Interpreting
@@ -103,8 +119,15 @@ the result is up to the reader.
 
 **How does compression compare?**
 On 14 Loghub-2.0 datasets the typed model was 25 % smaller in total than the same content as CSV + zstd-3, but 17 %
-larger than CSV + zstd-19 (`reports/loghub2-v1.md`). Those runs start from Loghub's own templates, which is a
-best case for templating.
+larger than CSV + zstd-19 (`reports/loghub2-v1.md`). Those runs start from Loghub's own templates, which is a best
+case for templating. They were measured with the former .NET build; the format is the same, so the sizes still
+describe today's files.
+
+**How fast is it?**
+Only one-machine numbers so far, and that machine is unstable under all-core load. Over loopback on Windows, four
+Rust SDK producers delivered about 460–477k events/s to `latticelog-server` with fsync-confirmed acknowledgements; in a
+Debian container on the same machine the same test reached only 23–32k events/s (`reports/ingest-native-alpha4.md`).
+I would rather someone ran it on other hardware than lean on those.
 
 **Who is behind it?**
 One maintainer so far. Say so plainly if asked.

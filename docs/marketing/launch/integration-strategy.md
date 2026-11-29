@@ -8,15 +8,19 @@ happy with is worth more than any number of opened PRs.
 
 ## Readiness gates before any outreach
 
-Do not approach another project until these hold. A PR into someone else's repository cannot depend on a
-`ProjectReference` to a clone of LatticeLog.
+Do not approach another project until these hold. A PR into someone else's repository cannot depend on a path
+dependency to a clone of LatticeLog.
 
-- [ ] **Packages published**: `LatticeLog.Core`, `LatticeLog.Generator` and `LatticeLog.Extensions.Logging` on NuGet
-      (and, for Python projects, the SDK on PyPI). Signed, with a stable version scheme.
-- [ ] **A non-alpha (or at least beta) release** with the local v1.0 gate (P14 in `ROADMAP.md`) passed, or an explicit
-      statement to the maintainer that it is alpha and why that's acceptable for an opt-in sink.
+- [ ] **Packages published** for the language of the target project: the Python SDK on PyPI, the TypeScript/Node.js
+      SDK on npm, the Rust SDK on crates.io, the PHP SDK on Packagist. None is published today. Signed or with
+      provenance, and with a stable version scheme.
+- [ ] **A non-alpha (or at least beta) release** with the local v1.0 gate (P14 in `ROADMAP.md`) passed on the native
+      build, or an explicit statement to the maintainer that it is alpha and why that's acceptable for an opt-in
+      destination.
+- [ ] **Signed executables**, so the project's users don't meet a SmartScreen warning when they install the CLI to read
+      the logs.
 - [ ] **Benchmarks repeated on stable hardware**, ideally Linux, so numbers quoted to a maintainer aren't from a machine
-      with known CPU instability.
+      with known CPU instability. The durable-ingest results on Linux in particular are open.
 - [ ] **An upgrade and compatibility policy** a maintainer can read (`docs/compatibility.md`,
       `docs/release/maintenance-policy.md`) that is actually being followed.
 - [ ] **Capacity to support it**: someone available to answer issues in the other project for months. An abandoned
@@ -30,41 +34,38 @@ A candidate project should meet most of these:
 
 | criterion | why it matters | how to check |
 |---|---|---|
-| .NET application or tool, on .NET 8+ (ideally 10) | The typed-event path and the `ILogger` provider are .NET | `global.json`, `TargetFramework` |
-| Already uses `Microsoft.Extensions.Logging` | LatticeLog can be added as one more provider with no code changes | `ILogger<T>` usage, `AddLogging` |
+| Python, Rust or Node.js application or tool (PHP only for server shipping) | Those are the SDKs with local mode | `pyproject.toml`, `Cargo.toml`, `package.json` |
+| Already uses structlog or `logging`, `tracing` or `log`, pino or winston | LatticeLog can be added as one more destination with no change to existing log calls | imports, logger setup |
 | Runs locally or at the edge: CLI tools, desktop apps, dev tools, self-hosted services, IoT | Local-first storage and crash recovery are the strongest fit | README, deployment docs |
 | Diagnostics are hard for its users | Issue templates asking for logs, "please attach your log file" in issues | issue tracker |
 | Has open issues about logs: size, rotation, structured output, finding errors | A concrete, stated problem to solve | issue search below |
-| MCP server or agent tooling, in .NET or Python | Logs by name over MCP, coverage, untrusted-content marking | topics `mcp`, `model-context-protocol` |
+| MCP server or agent tooling | Logs by name over MCP, coverage, untrusted-content marking | topics `mcp`, `model-context-protocol` |
 | Active maintainers, contribution guide, recent merges | A PR will be reviewed | commit and PR history |
 | Permissive or compatible license | MIT dependency must be acceptable | `LICENSE` |
 
-Exclude projects that already have a logging pipeline they're happy with (Serilog with Seq, OpenTelemetry to a
-backend) unless an issue says otherwise. Exclude projects whose contribution guide rejects new dependencies.
+Exclude projects that already have a logging pipeline they're happy with (an OpenTelemetry pipeline to a backend, a
+hosted log service) unless an issue says otherwise. Exclude projects whose contribution guide rejects new dependencies.
 
 ## Search queries (to run manually)
 
 GitHub code and issue search, run by a person, results reviewed by hand:
 
 ```text
-# .NET projects with open logging problems
-is:issue is:open language:C# "log file" (large OR size OR rotation)
-is:issue is:open language:C# "structured logging" label:enhancement
-is:issue is:open language:C# "attach the log" OR "attach your log"
-is:issue is:open language:C# "logs" "hard to find" OR "hard to read"
+# Projects with open logging problems
+is:issue is:open language:Python "log file" (large OR size OR rotation)
+is:issue is:open language:Rust "logs" (structured OR "hard to find" OR "hard to read")
+is:issue is:open language:TypeScript "attach the log" OR "attach your log"
 
-# .NET apps that run locally and use ILogger
-language:C# "ILogger<" "WinForms" OR "Avalonia" OR "MAUI" OR "WPF" in:file
-topic:dotnet-tool topic:cli language:C#
-topic:avalonia OR topic:maui stars:>100 pushed:>2026-06-01
+# Local apps and tools that already use a supported logger
+"structlog.configure" language:Python stars:>200 pushed:>2026-06-01
+"tracing_subscriber" language:Rust topic:cli stars:>100
+"pino(" language:TypeScript topic:cli OR topic:electron stars:>100
 
 # MCP servers and agent tooling
-topic:mcp language:C#
-topic:model-context-protocol language:Python "logging"
+topic:mcp language:Python "logging"
+topic:mcp language:Rust
+topic:model-context-protocol language:TypeScript
 is:issue is:open "mcp" "logs" (debug OR diagnose)
-
-# Python services already on structlog (local mode with one processor)
-"structlog.configure" language:Python stars:>200 pushed:>2026-06-01
 ```
 
 Record each candidate in a private spreadsheet, not in a public issue.
@@ -76,7 +77,7 @@ Score each candidate 0–2 per row; pursue only projects scoring 9 or more of 14
 | | 0 | 1 | 2 |
 |---|---|---|---|
 | Stated problem | none found | indirect (users struggle with logs) | open issue asking for what LatticeLog does |
-| Technical fit | no `ILogger` / no .NET or Python | `ILogger` but server-side with existing backend | local app or tool on `ILogger` or structlog |
+| Technical fit | no supported language or logger | supported logger, but server-side with an existing backend | local app or tool on structlog/`logging`, `tracing`/`log` or pino/winston |
 | Maintainer activity | no merges in 6 months | occasional | regular reviews and merges |
 | Openness to dependencies | guide forbids them | unclear | has optional integrations or plugins |
 | Size of change | invasive | moderate | opt-in, a few lines, off by default |
@@ -90,8 +91,9 @@ Score each candidate 0–2 per row; pursue only projects scoring 9 or more of 14
 2. **Measure before and after** with the same data: bytes on disk, time to answer the question in the issue, records
    lost after a forced kill. Use LatticeLog's reports as the method template; publish the raw numbers and the commands.
 3. **Report the losing cases too.** If zstd on their text logs is smaller, say so.
-4. **Keep it opt-in.** The integration is an extra provider or sink enabled by configuration. No default changes, no
-   removal of their existing logging, no new mandatory dependency in their core package if a plugin package is possible.
+4. **Keep it opt-in.** The integration is an extra handler, layer or transport enabled by configuration. No default
+   changes, no removal of their existing logging, no new mandatory dependency in their core package if an optional
+   extra or plugin is possible.
 5. **Show the user-facing result**: the command a user runs to get the answer they couldn't get before, with real
    output.
 
