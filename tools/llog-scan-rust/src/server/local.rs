@@ -164,6 +164,7 @@ pub struct ContextPage {
 pub struct LocalStore(store::ReadSnapshot);
 
 impl LocalStore {
+    #[allow(clippy::too_many_arguments)] // independent inputs; a parameter struct would only repeat their names
     pub fn context_page(
         &self,
         selection: Selection,

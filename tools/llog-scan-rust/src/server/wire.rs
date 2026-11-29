@@ -1479,8 +1479,10 @@ fn display_value<'a>(
             let count = bytes.count(2, usize::MAX)?;
             let units = bytes
                 .take(count * 2)?
-                .chunks_exact(2)
-                .map(|b| u16::from_le_bytes([b[0], b[1]]));
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|b| u16::from_le_bytes(*b));
             output.extend(
                 char::decode_utf16(units).map(|ch| ch.unwrap_or(char::REPLACEMENT_CHARACTER)),
             );

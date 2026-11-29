@@ -155,10 +155,7 @@ pub fn run(
         censuses: mcp_context::Censuses::default(),
     };
     let mut buffer = Vec::new();
-    loop {
-        let Some(oversized) = read_message(&mut input, &mut buffer)? else {
-            break;
-        };
+    while let Some(oversized) = read_message(&mut input, &mut buffer)? {
         let reply = if oversized {
             Some(rpc_error(&Value::Null, -32600, "request is too large"))
         } else if buffer.iter().all(u8::is_ascii_whitespace) {

@@ -55,7 +55,8 @@ impl Random {
 
 /// Schemas: (ref, id, name, severity, template, fields as (name, kind, sensitivity)).
 type Field = (&'static str, &'static str, Option<&'static str>);
-const SCHEMAS: &[(i64, i64, &str, u8, &str, &[Field])] = &[
+type Schema = (i64, i64, &'static str, u8, &'static str, &'static [Field]);
+const SCHEMAS: &[Schema] = &[
     (
         1,
         1001,

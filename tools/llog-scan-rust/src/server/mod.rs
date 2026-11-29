@@ -476,6 +476,7 @@ fn persistent_key(data: &Path) -> io::Result<[u8; 32]> {
         .map_err(|_| crate::invalid("server.key must contain 32 bytes"))
 }
 
+#[allow(clippy::too_many_arguments)] // independent inputs; a parameter struct would only repeat their names
 fn serve(
     options: RunOptions,
     auth: Auth,

@@ -489,7 +489,7 @@ fn hex_bytes<const N: usize>(text: &str) -> Result<[u8; N]> {
         return Err(invalid("incorrect hexadecimal length"));
     }
     let mut bytes = [0u8; N];
-    for (i, chars) in text.as_bytes().chunks_exact(2).enumerate() {
+    for (i, chars) in text.as_bytes().as_chunks::<2>().0.iter().enumerate() {
         let n = |c| {
             (c as char)
                 .to_digit(16)
