@@ -234,24 +234,29 @@ pub(super) fn context_page(
     const CANDIDATES: usize = 10_000;
     let timeout = Duration::from_secs(30);
     let start = std::time::Instant::now();
+    let first = if cursor.scope.descending { u64::MAX } else { 0 };
+    let first_page = cursor.after == first;
+    let mut levels = [0usize; 25];
     let mut rows = Vec::new();
     let mut after = None;
     let mut more = false;
     let scanned = walk(snapshot, cursor, timeout, |block, row, segment| {
+        if first_page {
+            levels[row.severity as usize] += 1;
+        }
         if rows.len() == CANDIDATES {
             more = true;
-            return Ok(false);
+            return Ok(first_page);
         }
         rows.push(Item::new(block, row, segment, store)?);
         after = Some(row.sequence);
         Ok(true)
     })?;
     let candidates = rows.len();
-    let first = if cursor.scope.descending { u64::MAX } else { 0 };
     let mut reason = scanned.partial;
-    let mut count = candidates;
-    let mut levels = [0usize; 25];
-    if more || cursor.after != first {
+    if !first_page {
+        // Collect the requested window before recounting earlier matches so a large
+        // prefix cannot consume the page's time budget before it yields evidence.
         let census = Cursor {
             scope: cursor.scope.clone(),
             watermark: cursor.watermark,
@@ -265,8 +270,8 @@ pub(super) fn context_page(
             Ok(true)
         })?;
         reason = reason.or(counted.partial);
-        count = levels.iter().sum();
     }
+    let count: usize = levels.iter().sum();
     let exact = reason.is_none();
     let filter = cursor.scope.filter.trim();
     let mut document = pack_document(
@@ -289,7 +294,7 @@ pub(super) fn context_page(
         json!("unknown (partial scan)")
     };
     if exact {
-        if more || cursor.after != first {
+        if more || !first_page {
             document["summary"]["by_severity"] = Value::Object(
                 levels
                     .into_iter()
@@ -367,42 +372,57 @@ struct Item {
 }
 
 impl Item {
+    const TIMELINE_TEXT_FIELDS: [(&str, &str); 7] = [
+        ("event", "event"),
+        ("service", "svc"),
+        ("trace_id", "trace"),
+        ("span_id", "span"),
+        ("operation_id", "op"),
+        ("flags", "flags"),
+        ("severity", "sev"),
+    ];
+
     fn new<'a>(
         block: &Block<'a>,
         row: &Row<'a>,
         segment: &super::store::Segment,
         store: &str,
     ) -> std::io::Result<Self> {
-        let fields = block.friendly(row, store, &segment.schemas, &segment.contexts, true)?;
+        let fields = block.report_fields(row, store, &segment.schemas, &segment.contexts)?;
         let body = block
             .body(row)
             .map(|body| body.message())
             .transpose()?
             .flatten();
-        let exception_message = block
-            .exception_message(row)?
-            .map(|message| message.display())
-            .transpose()?;
-        let shape = if let Some(template) = row.template(&segment.schemas) {
-            template.into()
+        let (shape, fingerprint) = if row.severity >= 13 {
+            let shape = if let Some(template) = row.template(&segment.schemas) {
+                template.into()
+            } else {
+                let exception_message = block
+                    .exception_message(row)?
+                    .map(|message| message.display())
+                    .transpose()?;
+                normalize(
+                    exception_message
+                        .as_deref()
+                        .or(body.as_deref())
+                        .unwrap_or_default(),
+                )
+            };
+            let mut signature = fields["event"].as_str().unwrap_or("(none)").to_owned();
+            signature.push('|');
+            let mut exception = &fields["exception"];
+            while let Some(name) = exception["type"].as_str() {
+                signature.push_str(name);
+                signature.push('>');
+                exception = &exception["inner"][0];
+            }
+            signature.push('|');
+            signature.push_str(&shape);
+            (shape, super::hex(&Sha256::digest(signature)[..8]))
         } else {
-            normalize(
-                exception_message
-                    .as_deref()
-                    .or(body.as_deref())
-                    .unwrap_or_default(),
-            )
+            (String::new(), String::new())
         };
-        let mut signature = fields["event"].as_str().unwrap_or("(none)").to_owned();
-        signature.push('|');
-        let mut exception = &fields["exception"];
-        while let Some(name) = exception["type"].as_str() {
-            signature.push_str(name);
-            signature.push('>');
-            exception = &exception["inner"][0];
-        }
-        signature.push('|');
-        signature.push_str(&shape);
         let message = fields["message"]
             .as_str()
             .map(str::to_owned)
@@ -414,7 +434,7 @@ impl Item {
             level: row.severity,
             fields,
             shape,
-            fingerprint: super::hex(&Sha256::digest(signature)[..8]),
+            fingerprint,
             message,
         })
     }
@@ -423,19 +443,29 @@ impl Item {
         self.fields[name].as_str()
     }
 
+    fn timeline_size_lower_bound(&self) -> usize {
+        // Nanosecond timestamps with an i64 range always have a four-digit year.
+        // Escaping can only increase the size of the raw UTF-8 string fields.
+        const STRING_FIELD_OVERHEAD: usize = br#","":"""#.len();
+        let mut size = br#"{"ref":"","t":"2000-01-01T00:00:00.000000000Z","dt_us":0}"#.len()
+            + self.field("ref").unwrap().len();
+        for (inlet, outlet) in Self::TIMELINE_TEXT_FIELDS {
+            if let Some(value) = self.field(inlet) {
+                size += STRING_FIELD_OVERHEAD + outlet.len() + value.len();
+            }
+        }
+        if let Some(message) = &self.message {
+            size += STRING_FIELD_OVERHEAD + "msg".len() + message.len();
+        }
+        size
+    }
+
     fn timeline(&self, start: i64, relation: Option<&str>) -> Value {
         let mut entry = json!({
             "ref": self.fields["ref"], "t": time_text(self.time),
-            "dt_us": (i128::from(self.time) - i128::from(start)) / 1000, "sev": self.fields["severity"],
+            "dt_us": (i128::from(self.time) - i128::from(start)) / 1000,
         });
-        for (inlet, outlet) in [
-            ("event", "event"),
-            ("service", "svc"),
-            ("trace_id", "trace"),
-            ("span_id", "span"),
-            ("operation_id", "op"),
-            ("flags", "flags"),
-        ] {
+        for (inlet, outlet) in Self::TIMELINE_TEXT_FIELDS {
             if let Some(value) = self.field(inlet) {
                 entry[outlet] = json!(value);
             }
@@ -693,6 +723,7 @@ fn pack_document(
 ) -> Value {
     rows.sort_unstable_by_key(|r| (r.time, r.sequence));
     let start = rows.first().map_or(0, |r| r.time);
+    let timeline_budget = budget * 3 / 4;
     let mut used = 0;
     let mut rendered = BTreeMap::new();
     let mut seen = HashSet::new();
@@ -700,9 +731,13 @@ fn pack_document(
         if !seen.insert(index) {
             continue;
         }
-        let value = rows[index].timeline(start, None);
+        let row = &rows[index];
+        if row.timeline_size_lower_bound() + 1 > timeline_budget - used {
+            continue;
+        }
+        let value = row.timeline(start, None);
         let bytes = serde_json::to_vec(&value).unwrap().len() + 1;
-        if used + bytes > budget * 3 / 4 {
+        if used + bytes > timeline_budget {
             continue;
         }
         rendered.insert(index, value);
@@ -916,4 +951,33 @@ fn related_events(
         doc["timeline"] = json!(rendered);
     }
     Ok(doc)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn timeline_size_lower_bound_accounts_for_utf8_and_escaping() {
+        let mut row = Item {
+            sequence: 1,
+            time: i64::MIN,
+            level: 9,
+            fields: json!({"ref":"llog://store/e/1", "severity":"INFO", "flags":"RawImport"}),
+            shape: String::new(),
+            fingerprint: String::new(),
+            message: Some("transacción 🧪".into()),
+        };
+        let bytes = |row: &Item, start| {
+            serde_json::to_vec(&row.timeline(start, None))
+                .unwrap()
+                .len()
+        };
+        assert_eq!(row.timeline_size_lower_bound(), bytes(&row, i64::MIN));
+
+        row.time = i64::MAX;
+        row.fields["service"] = json!("payments\n\"test\"");
+        row.message = Some("⏱\t".into());
+        assert!(row.timeline_size_lower_bound() < bytes(&row, i64::MIN));
+    }
 }

@@ -168,27 +168,28 @@ fn context_continuation_moves_past_the_capped_candidate_window() {
         .unwrap()
         .last_sequence();
     assert!(total > 10_000);
-    let options = json!({"max_events": 5, "budget_bytes": 16_000});
+    let options = json!({"max_events": 5, "budget_bytes": 16_000, "where": "seq >= 3"});
+    let matched = total - 2;
     let first = tool(&fixture, Some(&path), "get_context_pack", options.clone());
     assert_eq!(first["isError"], false, "{first}");
     let first = &first["structuredContent"];
     assert_eq!(first["coverage"]["candidate_events"], 10_000);
-    assert_eq!(first["coverage"]["matched_events"], total);
+    assert_eq!(first["coverage"]["matched_events"], matched);
     let severity = first["summary"]["by_severity"]
         .as_object()
         .unwrap()
         .values()
         .map(|count| count.as_u64().unwrap())
         .sum::<u64>();
-    assert_eq!(severity, total);
+    assert_eq!(severity, matched);
     let token = first["coverage"]["continuation_token"].as_str().unwrap();
     let mut next = options.clone();
     next["continuation_token"] = json!(token);
     let reply = tool(&fixture, Some(&path), "get_context_pack", next.clone());
     assert_eq!(reply["isError"], false, "{reply}");
     let page = &reply["structuredContent"];
-    assert_eq!(page["coverage"]["matched_events"], total);
-    assert_eq!(page["coverage"]["candidate_events"], total - 10_000);
+    assert_eq!(page["coverage"]["matched_events"], matched);
+    assert_eq!(page["coverage"]["candidate_events"], matched - 10_000);
     assert!(page["coverage"].get("continuation_token").is_none());
     let timeline = page["timeline"].as_array().unwrap();
     assert!(!timeline.is_empty());
@@ -201,11 +202,23 @@ fn context_continuation_moves_past_the_capped_candidate_window() {
             .unwrap()
             .parse::<u64>()
             .unwrap()
-            > 10_000
+            > 10_002
     }));
     next["where"] = json!("level >= ERROR");
     let rejected = tool(&fixture, Some(&path), "get_context_pack", next);
     assert_eq!(rejected["isError"], true);
+
+    let exact = tool(
+        &fixture,
+        Some(&path),
+        "get_context_pack",
+        json!({"where":"seq <= 10000", "max_events": 5}),
+    );
+    assert_eq!(exact["isError"], false, "{exact}");
+    let coverage = &exact["structuredContent"]["coverage"];
+    assert_eq!(coverage["matched_events"], 10_000);
+    assert_eq!(coverage["candidate_window_truncated"], false);
+    assert!(coverage.get("continuation_token").is_none());
 }
 
 #[test]

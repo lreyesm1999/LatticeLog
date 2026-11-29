@@ -951,19 +951,43 @@ impl<'a> Block<'a> {
         contexts: &[Context],
         redact: bool,
     ) -> Result<Value> {
+        self.project_event::<true>(row, store, schemas, contexts, redact)
+    }
+
+    pub(super) fn report_fields(
+        &self,
+        row: &Row<'a>,
+        store: &str,
+        schemas: &[Schema],
+        contexts: &[Context],
+    ) -> Result<Value> {
+        self.project_event::<false>(row, store, schemas, contexts, true)
+    }
+
+    fn project_event<const FULL: bool>(
+        &self,
+        row: &Row<'a>,
+        store: &str,
+        schemas: &[Schema],
+        contexts: &[Context],
+        redact: bool,
+    ) -> Result<Value> {
         let mut event = json!({
             "ref": format!("llog://{store}/e/{}", row.sequence),
-            "time": time_text(row.timestamp), "severity": severity_text(row.severity),
+            "severity": severity_text(row.severity),
         });
-        if row.observed != 0 {
-            event["observed_time"] = json!(time_text(row.observed));
+        if FULL {
+            event["time"] = json!(time_text(row.timestamp));
+            if row.observed != 0 {
+                event["observed_time"] = json!(time_text(row.observed));
+            }
+            let id = row.effective_id(schemas);
+            if id != 0 {
+                event["event_id"] = json!(id);
+            }
         }
         if let Some(name) = row.effective_event(schemas) {
             event["event"] = json!(name);
-        }
-        let id = row.effective_id(schemas);
-        if id != 0 {
-            event["event_id"] = json!(id);
         }
         if let Some(service) = super::store::service(contexts, row.context) {
             event["service"] = json!(service);
@@ -1000,7 +1024,7 @@ impl<'a> Block<'a> {
         if !attrs.as_object().is_some_and(Map::is_empty) {
             event["attributes"] = attrs;
         }
-        if row.context != 0 {
+        if FULL && row.context != 0 {
             let mut values = Map::new();
             let mut path = [0; 64];
             let mut depth = 0;
