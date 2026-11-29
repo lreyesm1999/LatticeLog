@@ -1,11 +1,12 @@
 # Maintenance policy (P28, draft)
 
-Draft as of 2026-11-18. It is published together with the first stable version.
+Draft as of 2026-11-18, updated 2026-11-29 for the native build. It is published together with the first stable version.
 
 ## Supported versions (P28-T01)
-- **Engine and .NET SDK**: the latest minor of the current major gets fixes; the previous one gets security fixes only,
-  for 6 months. Runtime: the current .NET LTS and the latest .NET version.
-- **Python SDK**: CPython versions with upstream support (today 3.10+). **PHP SDK**: 8.1+ while PHP maintains it.
+- **Engine, CLI, service and server** (the native build): the latest minor of the current major gets fixes; the
+  previous one gets security fixes only, for 6 months. The same applies to each SDK.
+- **Python SDK**: CPython versions with upstream support (today 3.10+). **Rust SDK**: Rust 1.89 and later.
+  **TypeScript/Node.js SDK**: Node.js 20 and later. **PHP SDK**: 8.1+ while PHP maintains it.
 - **Operating systems**: Linux x64, Linux ARM64, Windows x64 and macOS ARM64, all covered by CI.
 
 ## Data compatibility (P28-T06, T07)

@@ -10,12 +10,12 @@ Status on 2026-11-18. The order is fixed: no package is published before the blo
 - Open: branch protection with required reviews on `main` (P27-T10).
 
 ## Phase 1 — public RC (P27-T13)
-- Packages: NuGet (`LatticeLog`, `LatticeLog.Ingest`, …), PyPI (`latticelog`), Packagist (`latticelog/latticelog`) and
+- Packages: PyPI (`latticelog`), npm (`latticelog`), crates.io (`latticelog`), Packagist (`latticelog/latticelog`) and
   the server image. All `0.x.0-rc.N`.
 - Minimal published documentation (P27-T02): README, `.llog` format, ingest protocol, server API, query language,
   CLI, MCP, deployment, operations, compatibility.
-- Migration guides (P27-T03): from `ILogger`/Serilog (the `LatticeLog.Extensions.Logging` bridge exists), from OTLP
-  (the importer exists), Python `logging` (the handler exists), PHP (PSR-3 adapter pending).
+- Migration guides (P27-T03): from text and JSON logs (`latticelog migrate` exists), from OTLP (the importer exists),
+  Python `logging`/structlog, Rust `tracing`/`log`, pino/winston (the integrations exist), PHP (PSR-3 adapter pending).
 - Diagnostic demo (P27-T05): search vs Context Pack on Loghub-2.0, with its limits.
 - Published benchmarks (P27-T06) **only** with hardware, versions, datasets and scripts, repeated on a stable machine.
 
