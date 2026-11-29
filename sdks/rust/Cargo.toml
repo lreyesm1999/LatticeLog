@@ -48,6 +48,10 @@ required-features = ["server"]
 name = "bench"
 required-features = ["tracing"]
 
+[[example]]
+name = "ingest_bench"
+required-features = ["server"]
+
 [profile.release]
 codegen-units = 1
 lto = "thin"

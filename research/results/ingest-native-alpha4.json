@@ -1,0 +1,1930 @@
+{
+  "release": "v0.2.0-alpha.4",
+  "commit": "eb0f28e7569ebea361e39749cefc9bf14b74a245",
+  "logical_cpus": 4,
+  "visibility_probe_every_records": 64,
+  "observer_sleep_ms": 10,
+  "mcp_sleep_ms": 50,
+  "windows_11": [
+    {
+      "case": "solo-burst",
+      "records": 50000,
+      "stored": 50000,
+      "losses": {
+        "dropped_saturation": 0,
+        "dropped_write_error": 0,
+        "dropped_spool_full": 0,
+        "dropped_after_close": 0
+      },
+      "producers": 1,
+      "offered_rate_per_producer": 0,
+      "ack": "fsync",
+      "linger_ms": 100,
+      "delivered_per_second": 214639,
+      "visibility_samples": 782,
+      "latency_ms": {
+        "emit_to_visible": {
+          "p50": 133.819,
+          "p95": 233.512,
+          "p99": 233.997
+        },
+        "emit_to_received": {
+          "p50": 105.031,
+          "p95": 202.122,
+          "p99": 202.607
+        },
+        "received_to_visible": {
+          "p50": 27.925,
+          "p95": 54.677,
+          "p99": 54.677
+        },
+        "scheduled_to_visible": null,
+        "mcp": null
+      },
+      "mcp_queries": 0,
+      "collector_batches": 10,
+      "collector_fsyncs": 10,
+      "collector_duplicates": 0,
+      "ship_retries": 0,
+      "max_drain_ms": 218.024,
+      "worst_producer_schedule_p99_ms": 0.0,
+      "peak_rss_mib": {
+        "collector": 12.89,
+        "producer_max": 31.38,
+        "mcp": null
+      },
+      "trial": 1
+    },
+    {
+      "case": "solo-burst",
+      "records": 50000,
+      "stored": 50000,
+      "losses": {
+        "dropped_saturation": 0,
+        "dropped_write_error": 0,
+        "dropped_spool_full": 0,
+        "dropped_after_close": 0
+      },
+      "producers": 1,
+      "offered_rate_per_producer": 0,
+      "ack": "fsync",
+      "linger_ms": 100,
+      "delivered_per_second": 188117,
+      "visibility_samples": 782,
+      "latency_ms": {
+        "emit_to_visible": {
+          "p50": 180.324,
+          "p95": 257.007,
+          "p99": 257.405
+        },
+        "emit_to_received": {
+          "p50": 138.078,
+          "p95": 231.94,
+          "p99": 232.337
+        },
+        "received_to_visible": {
+          "p50": 25.901,
+          "p95": 48.319,
+          "p99": 48.319
+        },
+        "scheduled_to_visible": null,
+        "mcp": null
+      },
+      "mcp_queries": 0,
+      "collector_batches": 10,
+      "collector_fsyncs": 10,
+      "collector_duplicates": 0,
+      "ship_retries": 0,
+      "max_drain_ms": 250.066,
+      "worst_producer_schedule_p99_ms": 0.0,
+      "peak_rss_mib": {
+        "collector": 12.22,
+        "producer_max": 32.97,
+        "mcp": null
+      },
+      "trial": 2
+    },
+    {
+      "case": "four-burst",
+      "records": 200000,
+      "stored": 200000,
+      "losses": {
+        "dropped_saturation": 0,
+        "dropped_write_error": 0,
+        "dropped_spool_full": 0,
+        "dropped_after_close": 0
+      },
+      "producers": 4,
+      "offered_rate_per_producer": 0,
+      "ack": "fsync",
+      "linger_ms": 100,
+      "delivered_per_second": 476800,
+      "visibility_samples": 3128,
+      "latency_ms": {
+        "emit_to_visible": {
+          "p50": 284.561,
+          "p95": 404.444,
+          "p99": 409.816
+        },
+        "emit_to_received": {
+          "p50": 222.285,
+          "p95": 360.749,
+          "p99": 372.381
+        },
+        "received_to_visible": {
+          "p50": 58.171,
+          "p95": 87.603,
+          "p99": 94.143
+        },
+        "scheduled_to_visible": null,
+        "mcp": null
+      },
+      "mcp_queries": 0,
+      "collector_batches": 40,
+      "collector_fsyncs": 40,
+      "collector_duplicates": 0,
+      "ship_retries": 0,
+      "max_drain_ms": 399.012,
+      "worst_producer_schedule_p99_ms": 0.0,
+      "peak_rss_mib": {
+        "collector": 20.28,
+        "producer_max": 34.29,
+        "mcp": null
+      },
+      "trial": 1
+    },
+    {
+      "case": "four-burst",
+      "records": 200000,
+      "stored": 200000,
+      "losses": {
+        "dropped_saturation": 0,
+        "dropped_write_error": 0,
+        "dropped_spool_full": 0,
+        "dropped_after_close": 0
+      },
+      "producers": 4,
+      "offered_rate_per_producer": 0,
+      "ack": "fsync",
+      "linger_ms": 100,
+      "delivered_per_second": 459850,
+      "visibility_samples": 3128,
+      "latency_ms": {
+        "emit_to_visible": {
+          "p50": 307.651,
+          "p95": 427.839,
+          "p99": 430.244
+        },
+        "emit_to_received": {
+          "p50": 230.407,
+          "p95": 368.427,
+          "p99": 389.92
+        },
+        "received_to_visible": {
+          "p50": 77.726,
+          "p95": 107.316,
+          "p99": 111.273
+        },
+        "scheduled_to_visible": null,
+        "mcp": null
+      },
+      "mcp_queries": 0,
+      "collector_batches": 40,
+      "collector_fsyncs": 40,
+      "collector_duplicates": 0,
+      "ship_retries": 0,
+      "max_drain_ms": 408.554,
+      "worst_producer_schedule_p99_ms": 0.0,
+      "peak_rss_mib": {
+        "collector": 19.58,
+        "producer_max": 34.38,
+        "mcp": null
+      },
+      "trial": 2
+    },
+    {
+      "case": "four-burst-mcp",
+      "records": 200000,
+      "stored": 200000,
+      "losses": {
+        "dropped_saturation": 0,
+        "dropped_write_error": 0,
+        "dropped_spool_full": 0,
+        "dropped_after_close": 0
+      },
+      "producers": 4,
+      "offered_rate_per_producer": 0,
+      "ack": "fsync",
+      "linger_ms": 100,
+      "delivered_per_second": 443908,
+      "visibility_samples": 3128,
+      "latency_ms": {
+        "emit_to_visible": {
+          "p50": 318.716,
+          "p95": 437.474,
+          "p99": 464.021
+        },
+        "emit_to_received": {
+          "p50": 233.843,
+          "p95": 384.73,
+          "p99": 410.185
+        },
+        "received_to_visible": {
+          "p50": 57.484,
+          "p95": 97.018,
+          "p99": 116.359
+        },
+        "scheduled_to_visible": null,
+        "mcp": {
+          "p50": 6.268,
+          "p95": 174.17,
+          "p99": 174.17
+        }
+      },
+      "mcp_queries": 4,
+      "collector_batches": 40,
+      "collector_fsyncs": 40,
+      "collector_duplicates": 0,
+      "ship_retries": 0,
+      "max_drain_ms": 430.507,
+      "worst_producer_schedule_p99_ms": 0.0,
+      "peak_rss_mib": {
+        "collector": 19.25,
+        "producer_max": 34.32,
+        "mcp": 14.38
+      },
+      "trial": 1
+    },
+    {
+      "case": "four-burst-mcp",
+      "records": 200000,
+      "stored": 200000,
+      "losses": {
+        "dropped_saturation": 0,
+        "dropped_write_error": 0,
+        "dropped_spool_full": 0,
+        "dropped_after_close": 0
+      },
+      "producers": 4,
+      "offered_rate_per_producer": 0,
+      "ack": "fsync",
+      "linger_ms": 100,
+      "delivered_per_second": 472814,
+      "visibility_samples": 3128,
+      "latency_ms": {
+        "emit_to_visible": {
+          "p50": 284.313,
+          "p95": 409.655,
+          "p99": 422.082
+        },
+        "emit_to_received": {
+          "p50": 200.751,
+          "p95": 343.693,
+          "p99": 372.024
+        },
+        "received_to_visible": {
+          "p50": 78.959,
+          "p95": 120.298,
+          "p99": 130.654
+        },
+        "scheduled_to_visible": null,
+        "mcp": {
+          "p50": 15.546,
+          "p95": 140.817,
+          "p99": 140.817
+        }
+      },
+      "mcp_queries": 4,
+      "collector_batches": 40,
+      "collector_fsyncs": 40,
+      "collector_duplicates": 0,
+      "ship_retries": 0,
+      "max_drain_ms": 389.883,
+      "worst_producer_schedule_p99_ms": 0.0,
+      "peak_rss_mib": {
+        "collector": 20.83,
+        "producer_max": 34.26,
+        "mcp": 13.27
+      },
+      "trial": 2
+    },
+    {
+      "case": "paced-mcp",
+      "records": 200000,
+      "stored": 200000,
+      "losses": {
+        "dropped_saturation": 0,
+        "dropped_write_error": 0,
+        "dropped_spool_full": 0,
+        "dropped_after_close": 0
+      },
+      "producers": 4,
+      "offered_rate_per_producer": 10000,
+      "ack": "fsync",
+      "linger_ms": 100,
+      "delivered_per_second": 39739,
+      "visibility_samples": 3128,
+      "latency_ms": {
+        "emit_to_visible": {
+          "p50": 90.523,
+          "p95": 149.475,
+          "p99": 164.639
+        },
+        "emit_to_received": {
+          "p50": 67.843,
+          "p95": 124.025,
+          "p99": 137.687
+        },
+        "received_to_visible": {
+          "p50": 20.392,
+          "p95": 36.778,
+          "p99": 46.559
+        },
+        "scheduled_to_visible": {
+          "p50": 90.873,
+          "p95": 149.771,
+          "p99": 166.498
+        },
+        "mcp": {
+          "p50": 41.195,
+          "p95": 105.112,
+          "p99": 115.959
+        }
+      },
+      "mcp_queries": 48,
+      "collector_batches": 171,
+      "collector_fsyncs": 171,
+      "collector_duplicates": 0,
+      "ship_retries": 0,
+      "max_drain_ms": 33.984,
+      "worst_producer_schedule_p99_ms": 2.649,
+      "peak_rss_mib": {
+        "collector": 13.88,
+        "producer_max": 7.99,
+        "mcp": 18.72
+      },
+      "trial": 1
+    },
+    {
+      "case": "paced-mcp",
+      "records": 200000,
+      "stored": 200000,
+      "losses": {
+        "dropped_saturation": 0,
+        "dropped_write_error": 0,
+        "dropped_spool_full": 0,
+        "dropped_after_close": 0
+      },
+      "producers": 4,
+      "offered_rate_per_producer": 10000,
+      "ack": "fsync",
+      "linger_ms": 100,
+      "delivered_per_second": 39741,
+      "visibility_samples": 3128,
+      "latency_ms": {
+        "emit_to_visible": {
+          "p50": 90.216,
+          "p95": 149.227,
+          "p99": 166.405
+        },
+        "emit_to_received": {
+          "p50": 67.99,
+          "p95": 123.55,
+          "p99": 137.706
+        },
+        "received_to_visible": {
+          "p50": 19.555,
+          "p95": 35.927,
+          "p99": 46.809
+        },
+        "scheduled_to_visible": {
+          "p50": 90.393,
+          "p95": 149.65,
+          "p99": 167.193
+        },
+        "mcp": {
+          "p50": 44.017,
+          "p95": 103.114,
+          "p99": 108.912
+        }
+      },
+      "mcp_queries": 48,
+      "collector_batches": 172,
+      "collector_fsyncs": 172,
+      "collector_duplicates": 0,
+      "ship_retries": 0,
+      "max_drain_ms": 34.671,
+      "worst_producer_schedule_p99_ms": 1.313,
+      "peak_rss_mib": {
+        "collector": 13.18,
+        "producer_max": 7.99,
+        "mcp": 18.75
+      },
+      "trial": 2
+    },
+    {
+      "case": "paced-mcp-os",
+      "records": 200000,
+      "stored": 200000,
+      "losses": {
+        "dropped_saturation": 0,
+        "dropped_write_error": 0,
+        "dropped_spool_full": 0,
+        "dropped_after_close": 0
+      },
+      "producers": 4,
+      "offered_rate_per_producer": 10000,
+      "ack": "os",
+      "linger_ms": 100,
+      "delivered_per_second": 39823,
+      "visibility_samples": 3128,
+      "latency_ms": {
+        "emit_to_visible": {
+          "p50": 96.555,
+          "p95": 358.087,
+          "p99": 556.809
+        },
+        "emit_to_received": {
+          "p50": 73.68,
+          "p95": 299.949,
+          "p99": 500.405
+        },
+        "received_to_visible": {
+          "p50": 20.169,
+          "p95": 49.175,
+          "p99": 77.368
+        },
+        "scheduled_to_visible": {
+          "p50": 96.824,
+          "p95": 358.443,
+          "p99": 556.843
+        },
+        "mcp": {
+          "p50": 47.29,
+          "p95": 103.649,
+          "p99": 108.277
+        }
+      },
+      "mcp_queries": 49,
+      "collector_batches": 163,
+      "collector_fsyncs": 0,
+      "collector_duplicates": 0,
+      "ship_retries": 0,
+      "max_drain_ms": 24.008,
+      "worst_producer_schedule_p99_ms": 1.891,
+      "peak_rss_mib": {
+        "collector": 17.56,
+        "producer_max": 9.53,
+        "mcp": 18.88
+      },
+      "trial": 1
+    },
+    {
+      "case": "paced-mcp-os",
+      "records": 200000,
+      "stored": 200000,
+      "losses": {
+        "dropped_saturation": 0,
+        "dropped_write_error": 0,
+        "dropped_spool_full": 0,
+        "dropped_after_close": 0
+      },
+      "producers": 4,
+      "offered_rate_per_producer": 10000,
+      "ack": "os",
+      "linger_ms": 100,
+      "delivered_per_second": 39854,
+      "visibility_samples": 3128,
+      "latency_ms": {
+        "emit_to_visible": {
+          "p50": 91.157,
+          "p95": 150.496,
+          "p99": 163.249
+        },
+        "emit_to_received": {
+          "p50": 71.112,
+          "p95": 129.534,
+          "p99": 140.092
+        },
+        "received_to_visible": {
+          "p50": 19.008,
+          "p95": 35.503,
+          "p99": 45.005
+        },
+        "scheduled_to_visible": {
+          "p50": 91.483,
+          "p95": 150.911,
+          "p99": 163.711
+        },
+        "mcp": {
+          "p50": 42.885,
+          "p95": 102.033,
+          "p99": 104.826
+        }
+      },
+      "mcp_queries": 48,
+      "collector_batches": 171,
+      "collector_fsyncs": 0,
+      "collector_duplicates": 0,
+      "ship_retries": 0,
+      "max_drain_ms": 19.544,
+      "worst_producer_schedule_p99_ms": 3.922,
+      "peak_rss_mib": {
+        "collector": 14.48,
+        "producer_max": 8.29,
+        "mcp": 18.64
+      },
+      "trial": 2
+    },
+    {
+      "case": "paced-mcp-no-linger",
+      "records": 200000,
+      "stored": 200000,
+      "losses": {
+        "dropped_saturation": 0,
+        "dropped_write_error": 0,
+        "dropped_spool_full": 0,
+        "dropped_after_close": 0
+      },
+      "producers": 4,
+      "offered_rate_per_producer": 10000,
+      "ack": "fsync",
+      "linger_ms": 0,
+      "delivered_per_second": 39840,
+      "visibility_samples": 3128,
+      "latency_ms": {
+        "emit_to_visible": {
+          "p50": 32.572,
+          "p95": 50.901,
+          "p99": 63.901
+        },
+        "emit_to_received": {
+          "p50": 8.799,
+          "p95": 15.675,
+          "p99": 17.248
+        },
+        "received_to_visible": {
+          "p50": 22.592,
+          "p95": 37.235,
+          "p99": 51.754
+        },
+        "scheduled_to_visible": {
+          "p50": 32.871,
+          "p95": 51.503,
+          "p99": 64.313
+        },
+        "mcp": {
+          "p50": 61.931,
+          "p95": 167.961,
+          "p99": 170.244
+        }
+      },
+      "mcp_queries": 38,
+      "collector_batches": 1327,
+      "collector_fsyncs": 1327,
+      "collector_duplicates": 0,
+      "ship_retries": 0,
+      "max_drain_ms": 21.373,
+      "worst_producer_schedule_p99_ms": 1.154,
+      "peak_rss_mib": {
+        "collector": 21.94,
+        "producer_max": 6.69,
+        "mcp": 20.27
+      },
+      "trial": 1
+    },
+    {
+      "case": "paced-mcp-no-linger",
+      "records": 200000,
+      "stored": 200000,
+      "losses": {
+        "dropped_saturation": 0,
+        "dropped_write_error": 0,
+        "dropped_spool_full": 0,
+        "dropped_after_close": 0
+      },
+      "producers": 4,
+      "offered_rate_per_producer": 10000,
+      "ack": "fsync",
+      "linger_ms": 0,
+      "delivered_per_second": 39776,
+      "visibility_samples": 3128,
+      "latency_ms": {
+        "emit_to_visible": {
+          "p50": 33.311,
+          "p95": 343.009,
+          "p99": 541.031
+        },
+        "emit_to_received": {
+          "p50": 10.07,
+          "p95": 287.519,
+          "p99": 486.796
+        },
+        "received_to_visible": {
+          "p50": 22.912,
+          "p95": 46.57,
+          "p99": 56.171
+        },
+        "scheduled_to_visible": {
+          "p50": 33.674,
+          "p95": 343.225,
+          "p99": 541.625
+        },
+        "mcp": {
+          "p50": 56.112,
+          "p95": 165.129,
+          "p99": 538.287
+        }
+      },
+      "mcp_queries": 36,
+      "collector_batches": 1194,
+      "collector_fsyncs": 1194,
+      "collector_duplicates": 0,
+      "ship_retries": 0,
+      "max_drain_ms": 29.68,
+      "worst_producer_schedule_p99_ms": 1.293,
+      "peak_rss_mib": {
+        "collector": 23.23,
+        "producer_max": 10.73,
+        "mcp": 19.77
+      },
+      "trial": 2
+    },
+    {
+      "case": "paced-mcp",
+      "records": 600000,
+      "stored": 600000,
+      "losses": {
+        "dropped_saturation": 0,
+        "dropped_write_error": 0,
+        "dropped_spool_full": 0,
+        "dropped_after_close": 0
+      },
+      "producers": 4,
+      "offered_rate_per_producer": 50000,
+      "ack": "fsync",
+      "linger_ms": 100,
+      "delivered_per_second": 194439,
+      "visibility_samples": 9376,
+      "latency_ms": {
+        "emit_to_visible": {
+          "p50": 125.361,
+          "p95": 213.8,
+          "p99": 264.037
+        },
+        "emit_to_received": {
+          "p50": 75.837,
+          "p95": 164.251,
+          "p99": 208.59
+        },
+        "received_to_visible": {
+          "p50": 42.518,
+          "p95": 81.234,
+          "p99": 86.074
+        },
+        "scheduled_to_visible": {
+          "p50": 125.795,
+          "p95": 214.285,
+          "p99": 264.205
+        },
+        "mcp": {
+          "p50": 87.391,
+          "p95": 340.893,
+          "p99": 340.893
+        }
+      },
+      "mcp_queries": 17,
+      "collector_batches": 161,
+      "collector_fsyncs": 161,
+      "collector_duplicates": 0,
+      "ship_retries": 0,
+      "max_drain_ms": 85.411,
+      "worst_producer_schedule_p99_ms": 9.705,
+      "peak_rss_mib": {
+        "collector": 19.76,
+        "producer_max": 13.59,
+        "mcp": 28.29
+      },
+      "trial": 1
+    },
+    {
+      "case": "paced-mcp",
+      "records": 600000,
+      "stored": 600000,
+      "losses": {
+        "dropped_saturation": 0,
+        "dropped_write_error": 0,
+        "dropped_spool_full": 0,
+        "dropped_after_close": 0
+      },
+      "producers": 4,
+      "offered_rate_per_producer": 50000,
+      "ack": "fsync",
+      "linger_ms": 100,
+      "delivered_per_second": 192143,
+      "visibility_samples": 9376,
+      "latency_ms": {
+        "emit_to_visible": {
+          "p50": 142.919,
+          "p95": 466.234,
+          "p99": 530.017
+        },
+        "emit_to_received": {
+          "p50": 97.697,
+          "p95": 386.675,
+          "p99": 465.154
+        },
+        "received_to_visible": {
+          "p50": 42.872,
+          "p95": 111.176,
+          "p99": 333.431
+        },
+        "scheduled_to_visible": {
+          "p50": 143.711,
+          "p95": 466.803,
+          "p99": 530.089
+        },
+        "mcp": {
+          "p50": 82.858,
+          "p95": 412.421,
+          "p99": 412.421
+        }
+      },
+      "mcp_queries": 17,
+      "collector_batches": 158,
+      "collector_fsyncs": 158,
+      "collector_duplicates": 0,
+      "ship_retries": 0,
+      "max_drain_ms": 121.383,
+      "worst_producer_schedule_p99_ms": 9.83,
+      "peak_rss_mib": {
+        "collector": 19.74,
+        "producer_max": 20.38,
+        "mcp": 28.68
+      },
+      "trial": 2
+    }
+  ],
+  "debian_12_docker": [
+    {
+      "case": "solo-burst",
+      "records": 50000,
+      "stored": 50000,
+      "losses": {
+        "dropped_saturation": 0,
+        "dropped_write_error": 0,
+        "dropped_spool_full": 0,
+        "dropped_after_close": 0
+      },
+      "producers": 1,
+      "offered_rate_per_producer": 0,
+      "ack": "fsync",
+      "linger_ms": 100,
+      "delivered_per_second": 18045,
+      "visibility_samples": 782,
+      "latency_ms": {
+        "emit_to_visible": {
+          "p50": 1565.154,
+          "p95": 2638.827,
+          "p99": 2639.208
+        },
+        "emit_to_received": {
+          "p50": 1478.907,
+          "p95": 2559.328,
+          "p99": 2559.708
+        },
+        "received_to_visible": {
+          "p50": 102.629,
+          "p95": 138.357,
+          "p99": 138.357
+        },
+        "scheduled_to_visible": null,
+        "mcp": null
+      },
+      "mcp_queries": 0,
+      "collector_batches": 11,
+      "collector_fsyncs": 11,
+      "collector_duplicates": 0,
+      "ship_retries": 0,
+      "max_drain_ms": 2760.973,
+      "worst_producer_schedule_p99_ms": 0.0,
+      "peak_rss_mib": {
+        "collector": 18.59,
+        "producer_max": 27.48,
+        "mcp": null
+      },
+      "trial": 1
+    },
+    {
+      "case": "solo-burst",
+      "records": 50000,
+      "stored": 50000,
+      "losses": {
+        "dropped_saturation": 0,
+        "dropped_write_error": 0,
+        "dropped_spool_full": 0,
+        "dropped_after_close": 0
+      },
+      "producers": 1,
+      "offered_rate_per_producer": 0,
+      "ack": "fsync",
+      "linger_ms": 100,
+      "delivered_per_second": 20901,
+      "visibility_samples": 782,
+      "latency_ms": {
+        "emit_to_visible": {
+          "p50": 1183.939,
+          "p95": 2284.642,
+          "p99": 2285.039
+        },
+        "emit_to_received": {
+          "p50": 1111.829,
+          "p95": 2208.521,
+          "p99": 2208.918
+        },
+        "received_to_visible": {
+          "p50": 80.696,
+          "p95": 196.187,
+          "p99": 196.187
+        },
+        "scheduled_to_visible": null,
+        "mcp": null
+      },
+      "mcp_queries": 0,
+      "collector_batches": 10,
+      "collector_fsyncs": 10,
+      "collector_duplicates": 0,
+      "ship_retries": 0,
+      "max_drain_ms": 2382.434,
+      "worst_producer_schedule_p99_ms": 0.0,
+      "peak_rss_mib": {
+        "collector": 17.41,
+        "producer_max": 27.34,
+        "mcp": null
+      },
+      "trial": 2
+    },
+    {
+      "case": "four-burst",
+      "records": 200000,
+      "stored": 200000,
+      "losses": {
+        "dropped_saturation": 0,
+        "dropped_write_error": 0,
+        "dropped_spool_full": 0,
+        "dropped_after_close": 0
+      },
+      "producers": 4,
+      "offered_rate_per_producer": 0,
+      "ack": "fsync",
+      "linger_ms": 100,
+      "delivered_per_second": 22945,
+      "visibility_samples": 3128,
+      "latency_ms": {
+        "emit_to_visible": {
+          "p50": 3203.21,
+          "p95": 7768.746,
+          "p99": 8364.003
+        },
+        "emit_to_received": {
+          "p50": 2854.663,
+          "p95": 7193.765,
+          "p99": 7633.298
+        },
+        "received_to_visible": {
+          "p50": 562.877,
+          "p95": 855.43,
+          "p99": 867.298
+        },
+        "scheduled_to_visible": null,
+        "mcp": null
+      },
+      "mcp_queries": 0,
+      "collector_batches": 40,
+      "collector_fsyncs": 40,
+      "collector_duplicates": 0,
+      "ship_retries": 0,
+      "max_drain_ms": 8705.179,
+      "worst_producer_schedule_p99_ms": 0.0,
+      "peak_rss_mib": {
+        "collector": 32.1,
+        "producer_max": 27.37,
+        "mcp": null
+      },
+      "trial": 1
+    },
+    {
+      "case": "four-burst",
+      "records": 200000,
+      "stored": 200000,
+      "losses": {
+        "dropped_saturation": 0,
+        "dropped_write_error": 0,
+        "dropped_spool_full": 0,
+        "dropped_after_close": 0
+      },
+      "producers": 4,
+      "offered_rate_per_producer": 0,
+      "ack": "fsync",
+      "linger_ms": 100,
+      "delivered_per_second": 31507,
+      "visibility_samples": 3128,
+      "latency_ms": {
+        "emit_to_visible": {
+          "p50": 3480.572,
+          "p95": 5879.291,
+          "p99": 6173.365
+        },
+        "emit_to_received": {
+          "p50": 3178.916,
+          "p95": 5552.713,
+          "p99": 5832.638
+        },
+        "received_to_visible": {
+          "p50": 336.384,
+          "p95": 901.308,
+          "p99": 1005.409
+        },
+        "scheduled_to_visible": null,
+        "mcp": null
+      },
+      "mcp_queries": 0,
+      "collector_batches": 40,
+      "collector_fsyncs": 40,
+      "collector_duplicates": 0,
+      "ship_retries": 0,
+      "max_drain_ms": 6337.879,
+      "worst_producer_schedule_p99_ms": 0.0,
+      "peak_rss_mib": {
+        "collector": 30.88,
+        "producer_max": 27.37,
+        "mcp": null
+      },
+      "trial": 2
+    },
+    {
+      "case": "four-burst-mcp",
+      "records": 200000,
+      "stored": 200000,
+      "losses": {
+        "dropped_saturation": 0,
+        "dropped_write_error": 0,
+        "dropped_spool_full": 0,
+        "dropped_after_close": 0
+      },
+      "producers": 4,
+      "offered_rate_per_producer": 0,
+      "ack": "fsync",
+      "linger_ms": 100,
+      "delivered_per_second": 30032,
+      "visibility_samples": 3128,
+      "latency_ms": {
+        "emit_to_visible": {
+          "p50": 3692.792,
+          "p95": 6193.206,
+          "p99": 6488.785
+        },
+        "emit_to_received": {
+          "p50": 3434.64,
+          "p95": 5912.534,
+          "p99": 6145.658
+        },
+        "received_to_visible": {
+          "p50": 343.127,
+          "p95": 776.539,
+          "p99": 919.895
+        },
+        "scheduled_to_visible": null,
+        "mcp": {
+          "p50": 33.83,
+          "p95": 97.089,
+          "p99": 103.172
+        }
+      },
+      "mcp_queries": 76,
+      "collector_batches": 40,
+      "collector_fsyncs": 40,
+      "collector_duplicates": 0,
+      "ship_retries": 0,
+      "max_drain_ms": 6649.377,
+      "worst_producer_schedule_p99_ms": 0.0,
+      "peak_rss_mib": {
+        "collector": 31.28,
+        "producer_max": 27.55,
+        "mcp": 22.37
+      },
+      "trial": 1
+    },
+    {
+      "case": "four-burst-mcp",
+      "records": 200000,
+      "stored": 200000,
+      "losses": {
+        "dropped_saturation": 0,
+        "dropped_write_error": 0,
+        "dropped_spool_full": 0,
+        "dropped_after_close": 0
+      },
+      "producers": 4,
+      "offered_rate_per_producer": 0,
+      "ack": "fsync",
+      "linger_ms": 100,
+      "delivered_per_second": 32158,
+      "visibility_samples": 3128,
+      "latency_ms": {
+        "emit_to_visible": {
+          "p50": 3375.824,
+          "p95": 5785.371,
+          "p99": 5983.357
+        },
+        "emit_to_received": {
+          "p50": 3025.327,
+          "p95": 5470.674,
+          "p99": 5738.266
+        },
+        "received_to_visible": {
+          "p50": 334.775,
+          "p95": 831.496,
+          "p99": 940.021
+        },
+        "scheduled_to_visible": null,
+        "mcp": {
+          "p50": 30.357,
+          "p95": 94.488,
+          "p99": 102.06
+        }
+      },
+      "mcp_queries": 72,
+      "collector_batches": 40,
+      "collector_fsyncs": 40,
+      "collector_duplicates": 0,
+      "ship_retries": 0,
+      "max_drain_ms": 6209.359,
+      "worst_producer_schedule_p99_ms": 0.0,
+      "peak_rss_mib": {
+        "collector": 30.34,
+        "producer_max": 27.54,
+        "mcp": 22.79
+      },
+      "trial": 2
+    },
+    {
+      "case": "paced-mcp",
+      "records": 200000,
+      "stored": 200000,
+      "losses": {
+        "dropped_saturation": 0,
+        "dropped_write_error": 0,
+        "dropped_spool_full": 0,
+        "dropped_after_close": 0
+      },
+      "producers": 4,
+      "offered_rate_per_producer": 10000,
+      "ack": "fsync",
+      "linger_ms": 100,
+      "delivered_per_second": 26888,
+      "visibility_samples": 3128,
+      "latency_ms": {
+        "emit_to_visible": {
+          "p50": 1732.448,
+          "p95": 2314.253,
+          "p99": 2441.834
+        },
+        "emit_to_received": {
+          "p50": 1348.429,
+          "p95": 1987.491,
+          "p99": 2115.486
+        },
+        "received_to_visible": {
+          "p50": 350.532,
+          "p95": 655.841,
+          "p99": 711.795
+        },
+        "scheduled_to_visible": {
+          "p50": 1732.521,
+          "p95": 2314.332,
+          "p99": 2441.907
+        },
+        "mcp": {
+          "p50": 26.977,
+          "p95": 95.604,
+          "p99": 100.037
+        }
+      },
+      "mcp_queries": 88,
+      "collector_batches": 45,
+      "collector_fsyncs": 45,
+      "collector_duplicates": 0,
+      "ship_retries": 0,
+      "max_drain_ms": 2439.728,
+      "worst_producer_schedule_p99_ms": 0.157,
+      "peak_rss_mib": {
+        "collector": 32.33,
+        "producer_max": 11.1,
+        "mcp": 22.88
+      },
+      "trial": 1
+    },
+    {
+      "case": "paced-mcp",
+      "records": 200000,
+      "stored": 200000,
+      "losses": {
+        "dropped_saturation": 0,
+        "dropped_write_error": 0,
+        "dropped_spool_full": 0,
+        "dropped_after_close": 0
+      },
+      "producers": 4,
+      "offered_rate_per_producer": 10000,
+      "ack": "fsync",
+      "linger_ms": 100,
+      "delivered_per_second": 27595,
+      "visibility_samples": 3128,
+      "latency_ms": {
+        "emit_to_visible": {
+          "p50": 1546.655,
+          "p95": 2362.147,
+          "p99": 2476.289
+        },
+        "emit_to_received": {
+          "p50": 1153.974,
+          "p95": 2045.42,
+          "p99": 2177.278
+        },
+        "received_to_visible": {
+          "p50": 366.295,
+          "p95": 608.511,
+          "p99": 651.469
+        },
+        "scheduled_to_visible": {
+          "p50": 1546.736,
+          "p95": 2362.214,
+          "p99": 2476.366
+        },
+        "mcp": {
+          "p50": 29.243,
+          "p95": 91.888,
+          "p99": 100.244
+        }
+      },
+      "mcp_queries": 85,
+      "collector_batches": 44,
+      "collector_fsyncs": 44,
+      "collector_duplicates": 0,
+      "ship_retries": 0,
+      "max_drain_ms": 2249.2,
+      "worst_producer_schedule_p99_ms": 0.149,
+      "peak_rss_mib": {
+        "collector": 32.05,
+        "producer_max": 11.11,
+        "mcp": 22.8
+      },
+      "trial": 2
+    },
+    {
+      "case": "paced-mcp-os",
+      "records": 200000,
+      "stored": 200000,
+      "losses": {
+        "dropped_saturation": 0,
+        "dropped_write_error": 0,
+        "dropped_spool_full": 0,
+        "dropped_after_close": 0
+      },
+      "producers": 4,
+      "offered_rate_per_producer": 10000,
+      "ack": "os",
+      "linger_ms": 100,
+      "delivered_per_second": 36220,
+      "visibility_samples": 3128,
+      "latency_ms": {
+        "emit_to_visible": {
+          "p50": 232.575,
+          "p95": 495.572,
+          "p99": 559.569
+        },
+        "emit_to_received": {
+          "p50": 216.239,
+          "p95": 475.986,
+          "p99": 539.84
+        },
+        "received_to_visible": {
+          "p50": 16.774,
+          "p95": 23.33,
+          "p99": 52.712
+        },
+        "scheduled_to_visible": {
+          "p50": 232.644,
+          "p95": 495.633,
+          "p99": 559.633
+        },
+        "mcp": {
+          "p50": 34.347,
+          "p95": 97.228,
+          "p99": 102.467
+        }
+      },
+      "mcp_queries": 62,
+      "collector_batches": 57,
+      "collector_fsyncs": 0,
+      "collector_duplicates": 0,
+      "ship_retries": 0,
+      "max_drain_ms": 523.444,
+      "worst_producer_schedule_p99_ms": 0.486,
+      "peak_rss_mib": {
+        "collector": 25.25,
+        "producer_max": 7.97,
+        "mcp": 22.3
+      },
+      "trial": 1
+    },
+    {
+      "case": "paced-mcp-os",
+      "records": 200000,
+      "stored": 200000,
+      "losses": {
+        "dropped_saturation": 0,
+        "dropped_write_error": 0,
+        "dropped_spool_full": 0,
+        "dropped_after_close": 0
+      },
+      "producers": 4,
+      "offered_rate_per_producer": 10000,
+      "ack": "os",
+      "linger_ms": 100,
+      "delivered_per_second": 36212,
+      "visibility_samples": 3128,
+      "latency_ms": {
+        "emit_to_visible": {
+          "p50": 252.063,
+          "p95": 557.337,
+          "p99": 655.104
+        },
+        "emit_to_received": {
+          "p50": 236.087,
+          "p95": 539.915,
+          "p99": 635.946
+        },
+        "received_to_visible": {
+          "p50": 15.741,
+          "p95": 23.051,
+          "p99": 28.132
+        },
+        "scheduled_to_visible": {
+          "p50": 252.161,
+          "p95": 557.403,
+          "p99": 655.181
+        },
+        "mcp": {
+          "p50": 29.637,
+          "p95": 98.214,
+          "p99": 99.239
+        }
+      },
+      "mcp_queries": 62,
+      "collector_batches": 56,
+      "collector_fsyncs": 0,
+      "collector_duplicates": 0,
+      "ship_retries": 0,
+      "max_drain_ms": 524.582,
+      "worst_producer_schedule_p99_ms": 0.5,
+      "peak_rss_mib": {
+        "collector": 25.94,
+        "producer_max": 8.34,
+        "mcp": 22.72
+      },
+      "trial": 2
+    },
+    {
+      "case": "paced-mcp-no-linger",
+      "records": 200000,
+      "stored": 200000,
+      "losses": {
+        "dropped_saturation": 0,
+        "dropped_write_error": 0,
+        "dropped_spool_full": 0,
+        "dropped_after_close": 0
+      },
+      "producers": 4,
+      "offered_rate_per_producer": 10000,
+      "ack": "fsync",
+      "linger_ms": 0,
+      "delivered_per_second": 27229,
+      "visibility_samples": 3128,
+      "latency_ms": {
+        "emit_to_visible": {
+          "p50": 1669.581,
+          "p95": 2314.818,
+          "p99": 2430.007
+        },
+        "emit_to_received": {
+          "p50": 1259.651,
+          "p95": 1985.834,
+          "p99": 2113.853
+        },
+        "received_to_visible": {
+          "p50": 342.156,
+          "p95": 578.281,
+          "p99": 600.683
+        },
+        "scheduled_to_visible": {
+          "p50": 1669.651,
+          "p95": 2314.885,
+          "p99": 2430.085
+        },
+        "mcp": {
+          "p50": 29.652,
+          "p95": 96.528,
+          "p99": 101.223
+        }
+      },
+      "mcp_queries": 86,
+      "collector_batches": 44,
+      "collector_fsyncs": 44,
+      "collector_duplicates": 0,
+      "ship_retries": 0,
+      "max_drain_ms": 2346.758,
+      "worst_producer_schedule_p99_ms": 0.198,
+      "peak_rss_mib": {
+        "collector": 33.28,
+        "producer_max": 11.95,
+        "mcp": 22.07
+      },
+      "trial": 1
+    },
+    {
+      "case": "paced-mcp-no-linger",
+      "records": 200000,
+      "stored": 200000,
+      "losses": {
+        "dropped_saturation": 0,
+        "dropped_write_error": 0,
+        "dropped_spool_full": 0,
+        "dropped_after_close": 0
+      },
+      "producers": 4,
+      "offered_rate_per_producer": 10000,
+      "ack": "fsync",
+      "linger_ms": 0,
+      "delivered_per_second": 26529,
+      "visibility_samples": 3128,
+      "latency_ms": {
+        "emit_to_visible": {
+          "p50": 1623.791,
+          "p95": 2555.373,
+          "p99": 2743.388
+        },
+        "emit_to_received": {
+          "p50": 1211.944,
+          "p95": 2198.797,
+          "p99": 2388.453
+        },
+        "received_to_visible": {
+          "p50": 364.685,
+          "p95": 606.103,
+          "p99": 607.796
+        },
+        "scheduled_to_visible": {
+          "p50": 1623.864,
+          "p95": 2555.44,
+          "p99": 2743.46
+        },
+        "mcp": {
+          "p50": 29.139,
+          "p95": 94.583,
+          "p99": 101.085
+        }
+      },
+      "mcp_queries": 87,
+      "collector_batches": 44,
+      "collector_fsyncs": 44,
+      "collector_duplicates": 0,
+      "ship_retries": 0,
+      "max_drain_ms": 2540.608,
+      "worst_producer_schedule_p99_ms": 0.168,
+      "peak_rss_mib": {
+        "collector": 31.79,
+        "producer_max": 11.13,
+        "mcp": 22.77
+      },
+      "trial": 2
+    },
+    {
+      "case": "paced-mcp",
+      "records": 600000,
+      "stored": 600000,
+      "losses": {
+        "dropped_saturation": 0,
+        "dropped_write_error": 0,
+        "dropped_spool_full": 0,
+        "dropped_after_close": 0
+      },
+      "producers": 4,
+      "offered_rate_per_producer": 50000,
+      "ack": "fsync",
+      "linger_ms": 100,
+      "delivered_per_second": 29155,
+      "visibility_samples": 9376,
+      "latency_ms": {
+        "emit_to_visible": {
+          "p50": 10090.934,
+          "p95": 16462.497,
+          "p99": 17016.906
+        },
+        "emit_to_received": {
+          "p50": 9795.456,
+          "p95": 16139.977,
+          "p99": 16627.084
+        },
+        "received_to_visible": {
+          "p50": 323.584,
+          "p95": 542.756,
+          "p99": 1504.632
+        },
+        "scheduled_to_visible": {
+          "p50": 10090.998,
+          "p95": 16462.573,
+          "p99": 17016.975
+        },
+        "mcp": {
+          "p50": 32.773,
+          "p95": 247.046,
+          "p99": 280.952
+        }
+      },
+      "mcp_queries": 167,
+      "collector_batches": 128,
+      "collector_fsyncs": 128,
+      "collector_duplicates": 0,
+      "ship_retries": 0,
+      "max_drain_ms": 17580.246,
+      "worst_producer_schedule_p99_ms": 0.155,
+      "peak_rss_mib": {
+        "collector": 32.64,
+        "producer_max": 50.39,
+        "mcp": 33.07
+      },
+      "trial": 1
+    },
+    {
+      "case": "paced-mcp",
+      "records": 600000,
+      "stored": 600000,
+      "losses": {
+        "dropped_saturation": 0,
+        "dropped_write_error": 0,
+        "dropped_spool_full": 0,
+        "dropped_after_close": 0
+      },
+      "producers": 4,
+      "offered_rate_per_producer": 50000,
+      "ack": "fsync",
+      "linger_ms": 100,
+      "delivered_per_second": 29578,
+      "visibility_samples": 9376,
+      "latency_ms": {
+        "emit_to_visible": {
+          "p50": 9884.9,
+          "p95": 16212.838,
+          "p99": 16713.232
+        },
+        "emit_to_received": {
+          "p50": 9585.475,
+          "p95": 15908.532,
+          "p99": 16382.235
+        },
+        "received_to_visible": {
+          "p50": 325.768,
+          "p95": 476.502,
+          "p99": 1299.009
+        },
+        "scheduled_to_visible": {
+          "p50": 9884.959,
+          "p95": 16212.902,
+          "p99": 16713.297
+        },
+        "mcp": {
+          "p50": 37.418,
+          "p95": 262.792,
+          "p99": 285.703
+        }
+      },
+      "mcp_queries": 161,
+      "collector_batches": 128,
+      "collector_fsyncs": 128,
+      "collector_duplicates": 0,
+      "ship_retries": 0,
+      "max_drain_ms": 17285.976,
+      "worst_producer_schedule_p99_ms": 0.146,
+      "peak_rss_mib": {
+        "collector": 35.74,
+        "producer_max": 47.69,
+        "mcp": 33.46
+      },
+      "trial": 2
+    }
+  ],
+  "ubuntu_22_04_wsl_ext4": [
+    {
+      "case": "paced-mcp",
+      "records": 200000,
+      "stored": 200000,
+      "losses": {
+        "dropped_saturation": 0,
+        "dropped_write_error": 0,
+        "dropped_spool_full": 0,
+        "dropped_after_close": 0
+      },
+      "producers": 4,
+      "offered_rate_per_producer": 10000,
+      "ack": "fsync",
+      "linger_ms": 100,
+      "delivered_per_second": 39747,
+      "visibility_samples": 3128,
+      "latency_ms": {
+        "emit_to_visible": {
+          "p50": 81.954,
+          "p95": 362.368,
+          "p99": 496.728
+        },
+        "emit_to_received": {
+          "p50": 67.838,
+          "p95": 290.273,
+          "p99": 455.067
+        },
+        "received_to_visible": {
+          "p50": 13.055,
+          "p95": 54.795,
+          "p99": 114.439
+        },
+        "scheduled_to_visible": {
+          "p50": 82.029,
+          "p95": 362.428,
+          "p99": 496.828
+        },
+        "mcp": {
+          "p50": 34.995,
+          "p95": 94.617,
+          "p99": 99.222
+        }
+      },
+      "mcp_queries": 57,
+      "collector_batches": 168,
+      "collector_fsyncs": 168,
+      "collector_duplicates": 0,
+      "ship_retries": 0,
+      "max_drain_ms": 33.377,
+      "worst_producer_schedule_p99_ms": 0.217,
+      "peak_rss_mib": {
+        "collector": 22.42,
+        "producer_max": 8.15,
+        "mcp": 21.23
+      },
+      "trial": 1
+    },
+    {
+      "case": "paced-mcp",
+      "records": 200000,
+      "stored": 200000,
+      "losses": {
+        "dropped_saturation": 0,
+        "dropped_write_error": 0,
+        "dropped_spool_full": 0,
+        "dropped_after_close": 0
+      },
+      "producers": 4,
+      "offered_rate_per_producer": 10000,
+      "ack": "fsync",
+      "linger_ms": 100,
+      "delivered_per_second": 39725,
+      "visibility_samples": 3128,
+      "latency_ms": {
+        "emit_to_visible": {
+          "p50": 71.805,
+          "p95": 121.981,
+          "p99": 129.238
+        },
+        "emit_to_received": {
+          "p50": 60.256,
+          "p95": 110.09,
+          "p99": 116.109
+        },
+        "received_to_visible": {
+          "p50": 11.824,
+          "p95": 16.629,
+          "p99": 20.166
+        },
+        "scheduled_to_visible": {
+          "p50": 71.871,
+          "p95": 122.049,
+          "p99": 129.322
+        },
+        "mcp": {
+          "p50": 34.919,
+          "p95": 92.876,
+          "p99": 97.957
+        }
+      },
+      "mcp_queries": 56,
+      "collector_batches": 187,
+      "collector_fsyncs": 187,
+      "collector_duplicates": 0,
+      "ship_retries": 0,
+      "max_drain_ms": 36.251,
+      "worst_producer_schedule_p99_ms": 0.165,
+      "peak_rss_mib": {
+        "collector": 15.07,
+        "producer_max": 4.79,
+        "mcp": 21.45
+      },
+      "trial": 2
+    },
+    {
+      "case": "paced-mcp-os",
+      "records": 200000,
+      "stored": 200000,
+      "losses": {
+        "dropped_saturation": 0,
+        "dropped_write_error": 0,
+        "dropped_spool_full": 0,
+        "dropped_after_close": 0
+      },
+      "producers": 4,
+      "offered_rate_per_producer": 10000,
+      "ack": "os",
+      "linger_ms": 100,
+      "delivered_per_second": 39814,
+      "visibility_samples": 3128,
+      "latency_ms": {
+        "emit_to_visible": {
+          "p50": 68.341,
+          "p95": 117.245,
+          "p99": 124.437
+        },
+        "emit_to_received": {
+          "p50": 59.696,
+          "p95": 108.726,
+          "p99": 114.704
+        },
+        "received_to_visible": {
+          "p50": 8.334,
+          "p95": 14.181,
+          "p99": 15.838
+        },
+        "scheduled_to_visible": {
+          "p50": 68.434,
+          "p95": 117.324,
+          "p99": 124.523
+        },
+        "mcp": {
+          "p50": 35.873,
+          "p95": 92.108,
+          "p99": 99.426
+        }
+      },
+      "mcp_queries": 56,
+      "collector_batches": 189,
+      "collector_fsyncs": 0,
+      "collector_duplicates": 0,
+      "ship_retries": 0,
+      "max_drain_ms": 24.938,
+      "worst_producer_schedule_p99_ms": 0.192,
+      "peak_rss_mib": {
+        "collector": 15.85,
+        "producer_max": 4.74,
+        "mcp": 21.11
+      },
+      "trial": 1
+    },
+    {
+      "case": "paced-mcp-os",
+      "records": 200000,
+      "stored": 200000,
+      "losses": {
+        "dropped_saturation": 0,
+        "dropped_write_error": 0,
+        "dropped_spool_full": 0,
+        "dropped_after_close": 0
+      },
+      "producers": 4,
+      "offered_rate_per_producer": 10000,
+      "ack": "os",
+      "linger_ms": 100,
+      "delivered_per_second": 39817,
+      "visibility_samples": 3128,
+      "latency_ms": {
+        "emit_to_visible": {
+          "p50": 68.592,
+          "p95": 118.061,
+          "p99": 125.124
+        },
+        "emit_to_received": {
+          "p50": 59.764,
+          "p95": 109.063,
+          "p99": 114.666
+        },
+        "received_to_visible": {
+          "p50": 8.86,
+          "p95": 13.732,
+          "p99": 14.528
+        },
+        "scheduled_to_visible": {
+          "p50": 68.661,
+          "p95": 118.132,
+          "p99": 125.196
+        },
+        "mcp": {
+          "p50": 35.996,
+          "p95": 92.297,
+          "p99": 99.351
+        }
+      },
+      "mcp_queries": 56,
+      "collector_batches": 190,
+      "collector_fsyncs": 0,
+      "collector_duplicates": 0,
+      "ship_retries": 0,
+      "max_drain_ms": 24.533,
+      "worst_producer_schedule_p99_ms": 0.207,
+      "peak_rss_mib": {
+        "collector": 14.23,
+        "producer_max": 4.71,
+        "mcp": 20.95
+      },
+      "trial": 2
+    }
+  ],
+  "windows_instrumented_sdk": [
+    {
+      "stages": {
+        "spool_read": {
+          "p50": 0.529,
+          "p95": 1.326,
+          "p99": 4.496
+        },
+        "gzip_and_envelope": {
+          "p50": 0.367,
+          "p95": 0.523,
+          "p99": 0.762
+        },
+        "http_round_trip": {
+          "p50": 12.824,
+          "p95": 105.383,
+          "p99": 337.4
+        },
+        "checkpoint": {
+          "p50": 2.619,
+          "p95": 60.087,
+          "p99": 228.838
+        },
+        "linger": {
+          "p50": 107.555,
+          "p95": 114.661,
+          "p99": 115.334
+        }
+      },
+      "stage_batches": 143,
+      "case": "paced-mcp",
+      "records": 200000,
+      "stored": 200000,
+      "losses": {
+        "dropped_saturation": 0,
+        "dropped_write_error": 0,
+        "dropped_spool_full": 0,
+        "dropped_after_close": 0
+      },
+      "producers": 4,
+      "offered_rate_per_producer": 10000,
+      "ack": "fsync",
+      "linger_ms": 100,
+      "delivered_per_second": 37669,
+      "visibility_samples": 3128,
+      "latency_ms": {
+        "emit_to_visible": {
+          "p50": 122.256,
+          "p95": 418.979,
+          "p99": 520.384
+        },
+        "emit_to_received": {
+          "p50": 84.586,
+          "p95": 321.721,
+          "p99": 430.846
+        },
+        "received_to_visible": {
+          "p50": 33.547,
+          "p95": 159.297,
+          "p99": 350.32
+        },
+        "scheduled_to_visible": {
+          "p50": 122.595,
+          "p95": 419.406,
+          "p99": 520.859
+        },
+        "mcp": {
+          "p50": 46.187,
+          "p95": 180.105,
+          "p99": 261.31
+        }
+      },
+      "mcp_queries": 45,
+      "collector_batches": 143,
+      "collector_fsyncs": 143,
+      "collector_duplicates": 0,
+      "ship_retries": 0,
+      "max_drain_ms": 311.139,
+      "worst_producer_schedule_p99_ms": 1.967,
+      "peak_rss_mib": {
+        "collector": 16.45,
+        "producer_max": 11.56,
+        "mcp": 19.17
+      },
+      "trial": 1
+    },
+    {
+      "stages": {
+        "spool_read": {
+          "p50": 0.534,
+          "p95": 1.633,
+          "p99": 4.772
+        },
+        "gzip_and_envelope": {
+          "p50": 0.366,
+          "p95": 0.455,
+          "p99": 0.994
+        },
+        "http_round_trip": {
+          "p50": 10.17,
+          "p95": 59.384,
+          "p99": 358.169
+        },
+        "checkpoint": {
+          "p50": 2.308,
+          "p95": 5.006,
+          "p99": 204.585
+        },
+        "linger": {
+          "p50": 109.187,
+          "p95": 114.713,
+          "p99": 115.561
+        }
+      },
+      "stage_batches": 153,
+      "case": "paced-mcp",
+      "records": 200000,
+      "stored": 200000,
+      "losses": {
+        "dropped_saturation": 0,
+        "dropped_write_error": 0,
+        "dropped_spool_full": 0,
+        "dropped_after_close": 0
+      },
+      "producers": 4,
+      "offered_rate_per_producer": 10000,
+      "ack": "fsync",
+      "linger_ms": 100,
+      "delivered_per_second": 39772,
+      "visibility_samples": 3128,
+      "latency_ms": {
+        "emit_to_visible": {
+          "p50": 106.897,
+          "p95": 460.85,
+          "p99": 601.675
+        },
+        "emit_to_received": {
+          "p50": 77.224,
+          "p95": 294.829,
+          "p99": 499.084
+        },
+        "received_to_visible": {
+          "p50": 25.213,
+          "p95": 127.699,
+          "p99": 374.497
+        },
+        "scheduled_to_visible": {
+          "p50": 107.062,
+          "p95": 461.056,
+          "p99": 601.856
+        },
+        "mcp": {
+          "p50": 52.559,
+          "p95": 106.281,
+          "p99": 187.201
+        }
+      },
+      "mcp_queries": 46,
+      "collector_batches": 153,
+      "collector_fsyncs": 153,
+      "collector_duplicates": 0,
+      "ship_retries": 0,
+      "max_drain_ms": 30.556,
+      "worst_producer_schedule_p99_ms": 3.019,
+      "peak_rss_mib": {
+        "collector": 17.05,
+        "producer_max": 9.66,
+        "mcp": 18.99
+      },
+      "trial": 2
+    }
+  ]
+}
