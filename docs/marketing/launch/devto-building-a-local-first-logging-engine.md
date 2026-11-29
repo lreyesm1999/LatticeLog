@@ -1,8 +1,8 @@
 ---
-title: Building a Local-First Logging Engine for .NET
+title: Building a Local-First Logging Engine
 published: false
-description: How LatticeLog captures typed events, stores them in an open binary format, and answers queries with an explicit statement of what it covered. Including what didn't work.
-tags: dotnet, csharp, logging, opensource
+description: How LatticeLog keeps log values typed, stores them in an open binary format, and answers queries with an explicit statement of what it covered. Including what didn't work.
+tags: rust, logging, opensource, mcp
 cover_image:
 canonical_url:
 ---
@@ -18,109 +18,97 @@ question: which orders failed in the last hour, and why? Then you `grep`, decomp
 was in the file you skipped. If you paste the result to a teammate or a coding agent, neither of you can tell whether
 the excerpt is complete.
 
-I've been building [LatticeLog](https://github.com/lreyesm1999/LatticeLog), an MIT-licensed log and event engine for
-.NET 10 (with Python and PHP SDKs), to see how far a different set of defaults can go:
+I've been building [LatticeLog](https://github.com/lreyesm1999/LatticeLog), an MIT-licensed log and event engine, to
+see how far a different set of defaults can go:
 
-- events keep their **types** from the call site to the disk;
+- values keep their **types** from the call site to the disk;
 - the storage format is **open and documented**, with a second reader written independently;
 - queries **skip** what they cannot match, and every answer **states what it covered**;
 - everything works **locally**, with no server, and a server is optional.
 
-This post walks through the architecture, the decisions behind it, the measurements, and the experiments that failed.
-It is alpha software, and I'll be explicit about what isn't done.
+The engine is one native executable written in Rust: CLI, MCP server, a per-user background service with a web
+console, and an optional HTTP server. The SDKs are for Python, Rust and Node.js (local and server mode) and PHP
+(server mode). This post walks through the architecture, the decisions behind it, the measurements, and the
+experiments that failed. It is alpha software, and I'll be explicit about what isn't done.
 
 ## What "local-first" means here
 
 The application writes to a folder on its own disk. Nothing has to be running for logging to work: no collector, no
-database, no network. Reading happens through a CLI, an MCP server for AI tools, or a web console, all against the same
-files.
+database, no network. Reading happens through the CLI, the MCP server for AI tools, or the web console. Register the
+parent folder once (`latticelog roots add logs`) and they find each service **by name**.
 
-If you do configure a server, the local store doubles as a durable outbox: records wait on disk while the network or the
-server is down, and a forwarder ships them later. The application never waits on the network to log.
+If you configure a server instead, the SDK keeps a durable spool on local disk: records wait there while the network or
+the server is down, and they are shipped later. The application never waits on the network to log.
 
 LatticeLog is **not** a hosted observability platform and not a cluster. The server is single-node, with an
 asynchronous replica and manual failover. If you need central search across hundreds of machines today, this isn't it.
 
-## Capture: typed events and a source generator
+## Capture: typed values through the logger you already use
 
-An event is declared once:
+In Python:
 
-```csharp
-static partial class AppEvents
-{
-    [LatticeEvent(Id = 2101, Name = "inventory.stock.timeout", Level = Severity.Error,
-                  Message = "Stock query for {productId} timed out after {elapsedMs} ms")]
-    public static partial void StockTimeout(ILatticeLogger logger, long productId, int elapsedMs);
-}
+```python
+import latticelog
+log = latticelog.open("logs/orders-api", service="orders-api")        # a local folder, no server
+log.error("Order {orderId} failed: {reason}", event="order.failed", orderId=11500, reason="STOCK_TIMEOUT")
 ```
 
-A Roslyn source generator writes the method body at compile time. There is no reflection and no string formatting on
-the call. `productId` is stored as a 64-bit integer and `elapsedMs` as a 32-bit one, so a query like
-`attr.productId = 42` is an exact typed comparison, not a string match. The generator reports mistakes as compiler
-diagnostics (LL0001–LL0007), for example a template placeholder with no matching parameter.
+The SDKs also plug into existing loggers as one more destination, so the current output can stay the source of truth
+until you trust the new one: a structlog processor or a `logging` handler in Python, a `tracing` layer or a `log`
+bridge in Rust, a pino destination or transport and a winston transport in Node.js. In Rust:
 
-The value model covers integers of each width, doubles (NaN and infinities included), `decimal` with its scale, UUIDs,
-timestamps, durations, bytes, arrays and ordered maps. Parameters can be marked `[Sensitive]`, and redaction happens
-before anything is persisted.
+```rust
+tracing_subscriber::registry().with(latticelog::layer(&log)).init();
 
-Operations and scopes are first-class: `logger.BeginOperation("PlaceOrder", "order-991")` creates an immutable context
-that every record inside it references, and W3C trace context is picked up from `Activity.Current`.
-
-If you already use `ILogger`, there's a provider:
-
-```csharp
-builder.Logging.AddLatticeLog(LatticeLogger.CreateLocal("./logs"));
+let span = tracing::info_span!("checkout", operation_id = "op-991", cart = 7);
+let _e = span.enter();
+tracing::error!(event = "payment_failed", order_id = 991, "payment failed");
 ```
 
-That path is slower: Microsoft.Extensions.Logging formats the message and allocates its state object before the
-provider sees it. Use generated events on hot paths.
+`orderId` and `order_id` are stored as 64-bit integers, so `attr.orderId = 11500` is an exact typed comparison, not a
+string match. The event name is just a field; there is no schema to declare first. The value model covers integers of
+each width, doubles (NaN and infinities included), decimals with their scale, UUIDs, timestamps, durations, bytes,
+arrays and ordered maps. Exceptions keep their real type and their chain of causes.
 
-### The hot path, and why the numbers got worse before they got better
+Operations and scopes are first-class. A Rust span with an `operation_id` becomes an operation that every record
+inside it references; Node.js contexts follow async code through `AsyncLocalStorage`. Trace context (`trace_id`,
+`span_id`) is stored in its own fields.
 
-The producer hands records to a writer thread through a queue. The first version used a `ConcurrentQueue` plus a sorted
-set of tickets. Measured with BenchmarkDotNet against a null sink (producer, queue and writer thread, but no disk), one
-producer thread:
+In local mode the SDKs write `latticelog.jsonl` lines into one subfolder per process, next to a small manifest. Several
+processes can share the folder, sequences continue across restarts, and a torn last line from a crash is cut off.
 
-| step | typed event (4 fields) | allocated |
-|---|---:|---:|
-| `ConcurrentQueue` + `SortedSet` of tickets | 189 ns | 417 B |
-| preallocated bounded ring (position = ticket) | 80 ns | 488 B |
-| redaction without enumerators | 75 ns | 360 B |
-| record pool | **56 ns** | **5 B** |
+### The hot path, and the fix the first benchmark found
 
-The bounded ring more than halved the time but *raised* the allocations. Before the ring, two thirds of the records
-were dropped by saturation and never reached the writer thread, so the writer's allocations weren't being counted.
-With the ring, 0 of 193 M records were dropped, and the real cost showed up. That led straight to the next fix: the
-redaction step iterated an `IReadOnlyList` with `foreach`, allocating an enumerator per attribute per record.
+The Rust SDK's calling thread encodes the record into a reused thread-local buffer and copies the bytes into a shared
+batch under one short lock. A background thread assigns sequences and appends whole batches with one `write`.
 
-The record pool only recycles a record when the sink declares that it doesn't retain records. Any other sink leaves
-records to the GC, and caller-supplied attribute arrays are never reused.
+The first benchmark gave 273k records/s on one thread, and almost all of the 1,687 ns per call was spent waiting on a
+full queue. On the test HDD, `fsync` of a 16 MiB file took 264 ms while writing it took 7 ms, and the writer fsynced
+every rotated file on its own thread. Moving that work to a separate durability thread took one thread to
+**4.6 M records/s at 216 ns per call**, against 1,618 ns for `tracing_subscriber`'s JSON formatter through
+`tracing_appender::non_blocking` on the same workload. A disabled level costs 0.18 ns. More threads lower the rate
+(2.9 M records/s at 8 threads), because the producers share one batch lock.
 
-With the level disabled, the call costs about 1.1 ns and allocates nothing. That is slower than a disabled
-`LoggerMessage` call in MEL (~0.1 ns) because of an interface dispatch on `IsEnabled`.
+The Node.js SDK only encodes on the call, and batched writes and fsync run on libuv's thread pool. Its call cost
+318–430 ns against 1,216–1,395 ns for pino's async destination. Under a flood on the HDD, its bounded queue dropped
+records (and counted them) during writer stalls; on the SSD, and at a steady 100k records/s on the HDD, it dropped none.
 
-Every drop is counted. When the queue is full, the default policy blocks the producer up to a timeout (after which the
-record is dropped and counted); you can choose to drop the newest record immediately or to throw instead.
-
-Source: [`reports/benchmarks-hotpath.md`](../../../reports/benchmarks-hotpath.md). Latency with a real disk at fixed
-rates, with coordinated omission accounted for: [`reports/latency-v1.md`](../../../reports/latency-v1.md).
+Both runs: one Windows 11 machine (i9-14900KF, pinned to 8 logical CPUs), files on a 7,200 rpm SATA HDD unless noted,
+"end to end" meaning handed to the OS with no fsync waited. Sources:
+[`reports/rust-sdk-v1.md`](../../../reports/rust-sdk-v1.md),
+[`reports/typescript-sdk-v1.md`](../../../reports/typescript-sdk-v1.md).
 
 ### Durability you can check
 
-There are three modes: `Fast` (buffered), `Balanced` and `Durable` (fsync). `FlushAsync` returns the level that was
-**actually** reached, not the one requested:
-
-```csharp
-var ack = await logger.FlushAsync(AckLevel.FsyncConfirmed);
-Console.WriteLine(ack.Level);
-```
-
-The point is that a caller can never be told "durable" when the data isn't.
+There are three modes: `fast` (buffered), `balanced` and `durable` (fsync). A flush reports the level that was
+**actually** reached, not the one requested. In server mode, the acknowledgement says whether the server confirmed the
+records with an fsync (`FsyncConfirmed`) or only handed them to the OS. The point is that a caller can never be told
+"durable" when the data isn't.
 
 ## Storage: the `.llog` format
 
 A store is a folder of **segments**. A segment is an append-only file of **blocks**; once it grows past its size limit
-it is sealed and never modified again.
+it is sealed and never modified again. Stores are what `latticelog demo`, migrations and the server write.
 
 - **Block frame.** A 24-byte header with type, codec, lengths and a CRC, then the payload. A block whose payload fails
   its CRC is skipped and its record count reported as lost; records are never returned from a partially decoded block.
@@ -144,53 +132,56 @@ produce the expected records. Golden files are never edited: a format change add
 That second reader paid off in format 0.2. With 0.1, a single flipped bit in a schema block made all 27 records in
 the golden test unreadable. Adding the catalog copy to the footer brought that to 0 of 27.
 
-Data isn't locked in: `latticelog export` writes lossless `latticelog.jsonl` or OTLP/JSON.
+It paid off again when the implementation changed language. LatticeLog was first written in .NET; since 0.2.0-alpha.1
+it is Rust only. The golden files written by the .NET build are still decoded on every CI run, by the Python reader and
+by the Rust engine's tests, and stores written by the old build still open.
+
+Data isn't locked in: `latticelog export` writes lossless `latticelog.jsonl` or OTLP/JSON, and `latticelog import`
+reads OTLP/JSON back.
 
 ## Query: skip first, then decode
 
-The query language is small: fields, typed attributes (`attr.productId = 42`), time ranges and trace ids.
+The query language is small: fields, typed attributes (`attr.elapsedMs > 8000`), time ranges and trace ids.
 
 ```bash
-latticelog query ./logs --where "level >= ERROR AND service = 'orders-api'" --since 1h --explain
+latticelog query demo-store --where "event = 'inventory.stock.timeout' AND attr.elapsedMs > 8000"
+latticelog query demo-store --where "level >= ERROR" --limit 3 --explain
 ```
 
 The planner reads footers first. A segment whose time range, severity counts or service list can't match is skipped
-without being opened. Inside a segment, block ranges and summaries skip blocks. `--explain` prints which indexes pruned
-the scan. Some questions don't need any block decoded at all:
+without being opened. Inside a segment, block ranges and summaries skip blocks. `--explain` prints how the scan was
+pruned:
 
 ```text
-$ latticelog stats demo-store --by event
-order.received            2000
-inventory.stock.reserved  1992
-...
--- total 8037 (from footer indexes, no block decoded)
+Prune by time and sequence ranges. Use sealed block severity, event, and service summaries when the predicate permits. Evaluate the complete predicate on candidate records.
 ```
 
-On synthetic workloads of 100,000 records, a full `.llog` scan was 4–9× faster than decompressing, parsing and
-filtering the same data stored as JSONL + zstd, and time/severity pruning was a further 20–40× faster than the full
-scan ([`reports/baseline-v1.md`](../../../reports/baseline-v1.md) §3). The trace-id bloom filter prunes segments, but
-a matching block is still decoded; there's no per-block trace index.
+The trace-id bloom filter prunes segments, but a matching block is still decoded; there's no per-block trace index.
+
+I'm not quoting query-speed numbers here. The comparisons in the repository (index pruning against a full scan, and
+`.llog` against JSONL + zstd) were measured on the earlier .NET implementation, and the Rust engine hasn't been
+measured the same way on stable hardware yet.
 
 ## Evidence: answers that say what they covered
 
 The part I care about most is what comes back. Every evidence document (`errors`, `trace`, `context`, `event`,
-`overview`) has a `coverage` section:
+`overview`) has a `coverage` section. From the demo store:
 
 ```json
-"coverage": { "matched_events": 16, "returned_events": 2, "truncated": false,
-              "partial_results": false, "sampling": "none", "exhaustive": "yes" }
+"coverage": { "exhaustive": "yes", "matched_events": 10, "omitted_events": 8, "partial_results": false,
+              "returned_events": 2, "sampling": "none", "truncated": false }
 ```
 
 `exhaustive` is `yes` only when nothing was omitted and the scan was complete. A consumer must not present a truncated
 or partial document as complete.
 
-Every record in the output has a stable reference like `llog://c17423fc7296431a89fd8881fb45b0cc/e/196`, which resolves
-to the original record with `latticelog event` (or the MCP tool `get_event`). Claims can be checked.
+Every record in the output has a stable reference like `llog://1baac53ae55910bffd9fca29aa55b627/e/2846`, which
+resolves to the original record with `latticelog event` (or the MCP tool `get_event`). Claims can be checked.
 
 Error groups are deterministic fingerprints, explicitly labelled "not root causes". Context packs select records in a
 fixed priority order (errors first, at most three per fingerprint, then scope boundaries, warnings, neighbours sharing
-a trace or operation, then even samples) until a byte budget is used, and the same request against the same store
-produces a byte-identical document.
+a trace or operation, then even samples) until a budget is used, and the same request against the same store produces
+a byte-identical document.
 
 Each document also lists which fields contain text copied from logs, with a note to treat them as data, not
 instructions. Log lines are attacker-influenced text, and that matters once a language model reads them.
@@ -211,29 +202,49 @@ latticelog roots add ./logs                    # once: services under this folde
 latticelog mcp install --client claude-code    # or claude-desktop, cursor, vscode
 ```
 
-`mcp install` backs up the client's config and asks before replacing an existing entry. A per-user background service
-listens on `127.0.0.1` only and serves every MCP client from one process, so several editors don't fight over an
-index. If it can't start, the MCP shim serves in-process.
+`mcp install` backs up the client's config and asks before replacing an existing entry; the installers can run it for
+you. Context packs and traces take a byte or token budget for the whole structured document, three detail levels, and
+a continuation token for the next candidate window. A per-user background service listens on `127.0.0.1` only and
+serves every MCP client from one process, so several editors share one index. If it can't start, the MCP shim serves
+in-process.
 
 I haven't run a structured evaluation with external models yet, so I'm not claiming it makes agents better at
 debugging. The design goal is narrower: an agent should be able to tell "there were no errors" from "I didn't look".
 
 ## Remote: idempotent by construction
 
-For central collection there's `latticelog-server`: namespaces (`tenant/project/env`) with isolated stores, hashed
-bearer tokens scoped to `ingest`, `read` or `admin`, TLS required off loopback, a read API with signed expiring cursors,
-online retention/compaction/backup, an audit log and Prometheus metrics.
+For central collection there's `latticelog-server`: namespaces with isolated stores, hashed bearer tokens scoped to
+`ingest`, `read` or `admin`, TLS required off loopback, a read API with signed cursors, online retention, compaction
+and backup, an audit log and Prometheus metrics.
 
 Every record carries a `(producer, sequence)` pair. The server deduplicates on it and rebuilds that state from its own
-data after a crash, so a retry is always safe, and an ACK reports the durability actually reached. The forwarder tails
-the local store and ships binary bodies (a mini segment with catalog and Lattice-S); with 4 producers on 4 pinned CPUs
-the server ingested about 1.15 M records/s, 2–3.4× the JSONL body
-([`reports/ingest-v1.md`](../../../reports/ingest-v1.md) §5).
+data after a crash, so a retry is always safe, and an ACK reports the durability actually reached. Durable requests
+that wait at the same time share one fsync per namespace (group commit, since 0.2.0-alpha.5).
+
+What I measured, on one machine over loopback, with the Rust SDK as producer and fsync-confirmed acknowledgements
+([`reports/ingest-native-alpha4.md`](../../../reports/ingest-native-alpha4.md)):
+
+- On Windows, four producers delivered about **460–477k events/s** in bursts (444–473k with an MCP client reading at
+  the same time). Every one of the 6.6 M events across both platform matrices was stored, with no SDK losses,
+  retries or duplicates.
+- In a Debian 12 container on the same machine, the same four producers reached only **23–32k events/s**, with
+  visibility in the seconds. At 40k events/s offered, switching to OS acknowledgements cut the receipt-to-visibility
+  p99 from 651–712 ms to 28–53 ms, which points at the server's synchronous disk path. On Ubuntu under WSL2 the
+  results were different again: the storage environment changed them materially.
+
+Group commit cut ingest syncs by about 31 % on Windows at a paced 40k events/s. On WSL2 the paced p99 latency grew and
+stayed variable, which I still have to explain
+([`reports/durable-ingest-group-commit.md`](../../../reports/durable-ingest-group-commit.md)). In that report the
+collector was also killed after eight producers had received `FsyncConfirmed` for 800 records; all 800 were recovered
+on restart.
 
 ## Results, and where LatticeLog loses
 
-All numbers come from one machine: an i9-14900KF on Windows 11, .NET 10. That CPU is unstable under all-core load
-(likely the known Raptor Lake microcode issue), so concurrency runs were pinned to 4 cores. They are not a sizing guide.
+All numbers come from one machine: an i9-14900KF on Windows 11. That CPU is unstable under all-core load (likely the
+known Raptor Lake microcode issue), so runs were pinned to 4 or 8 logical CPUs. They are not a sizing guide.
+
+The size results below were measured with the former .NET implementation. The `.llog` format is unchanged, so they
+still describe today's files ([`docs/benchmarks.md`](../../benchmarks.md)).
 
 **Size, on public data.** On 14 Loghub-2.0 datasets, events stored typed (template as the event, wildcard values as
 typed attributes) were **25 % smaller** in total than the same content as CSV + zstd-3, smaller on all 14. Against
@@ -243,7 +254,7 @@ from Loghub's own annotated templates, which is the best case
 
 **Size, on synthetic workloads.** Lattice-S + DEFLATE was smaller than JSONL + zstd-3 on 7 of 8 workloads (−1.4 % to
 −23.4 %) and larger on adversarial random data (+9.2 %). zstd-19 was smaller on every workload, at 9–16 seconds per
-100,000 records versus about 0.1 s ([`reports/baseline-v1.md`](../../../reports/baseline-v1.md)).
+100,000 records ([`reports/baseline-v1.md`](../../../reports/baseline-v1.md)).
 
 **Negative results I kept in the reports:**
 
@@ -256,9 +267,8 @@ from Loghub's own annotated templates, which is the best case
 - **Context inheritance is marginal.** "Lattice-C" saves 3–21 % before general compression but only 0–3.5 % after
   DEFLATE. It's an option, not the default.
 - **The target wasn't met.** I set out for 30 % below the best applicable baseline and didn't get there.
-
-Every report has a reproduction command; `scripts/reproduce.sh` reruns the tests, the baseline and the latency
-benchmark.
+- **Durable ingest on Linux** was far slower in a container than on Windows on the same machine, and group commit made
+  the WSL2 tail worse. Both are open.
 
 ## Decisions and trade-offs
 
@@ -266,49 +276,62 @@ benchmark.
   per-block integrity, crash recovery that keeps everything valid, and an index I could reason about down to the byte.
   The cost is real: a format to maintain, version and document. The independent reader and golden files are how I try
   to pay that cost honestly. I haven't benchmarked against Parquet.
-- **DEFLATE instead of zstd.** It ships with .NET, with no native dependency. zstd as a block codec is the obvious next
-  experiment; it needs a format version and an ADR.
-- **Types at the source instead of parsing later.** The typed model only shines when events are designed. Free text and
-  migrated logs work, but they don't get the size advantage.
+- **DEFLATE instead of zstd.** It is available everywhere, including Python's standard library, so the independent
+  reader needs no dependency. zstd as a block codec is the obvious next experiment; it needs a format version and an
+  ADR.
+- **Types at the source instead of parsing later.** The typed model only shines when values are logged as values.
+  Free text and migrated logs work, but they don't get the size advantage.
 - **Honest acknowledgements over optimistic ones.** Returning the level actually reached complicates the API, but
   "durable" should mean durable.
+- **Changing the implementation, not the format.** Replacing the .NET engine with a Rust one kept the format, the
+  golden files and the evidence output, so old stores still open and the second reader still applies.
 
 ## Limitations
 
-- **Alpha** (`0.1.0-alpha`). The local v1.0 gate is marked NOT PASSED in the roadmap: repeating latency on another disk
-  and on Linux, signed packages and a release candidate are open.
-- **No packages** on NuGet, PyPI or Packagist yet. You build from source, or use the prebuilt Native AOT executables
-  for Windows x64 and Linux x64 from GitHub Releases (checksummed).
+- **Alpha** (`0.2.0-alpha`). The local v1.0 gate is marked NOT PASSED in the roadmap. Its earlier evidence was measured
+  on the removed .NET SDK; the native build still needs crash tests with a real process kill for local stores,
+  latency on another disk and on Linux, signed executables, N-1 compatibility checks and a release candidate.
+- **No packages** on PyPI, npm, crates.io or Packagist yet. The executable is prebuilt for Windows x64 and Linux x64
+  (checksummed, not yet signed); other platforms build from source, and the SDKs are used from a clone.
 - **No encryption at rest** and no external security review.
 - **No cluster**, no object-storage tier.
-- **Typed events are .NET only**; Python and PHP write typed values but have no schema-declared events yet.
+- **PHP has server mode only**, no local folders.
 - **One machine** for every measurement so far.
 
-There are 232 automated tests, including real-process crash tests, lossy networks, server restarts and end-to-end TLS,
-running in CI on Windows x64, Linux x64, Linux ARM64 and macOS ARM64. CI also restores a backup on a different OS and
-CPU architecture and smoke-tests the Native AOT CLI with no .NET installed.
+CI runs the cargo tests on Windows x64, Linux x64, Linux ARM64 and macOS ARM64, the SDK test suites, the golden files
+with the independent reader, the documented examples, cross-language checks of all four SDKs against a real server, a
+release build with a smoke test, the container image and a backup drill.
 
 ## Try it
 
-You need the .NET 10 SDK.
+Install the executable. No runtime is needed, and the installer checks the download against `SHA256SUMS`. On Windows
+you can also run `latticelog-win-x64.msi` from the releases.
 
 ```bash
-git clone https://github.com/lreyesm1999/LatticeLog
-cd LatticeLog
-dotnet run -c Release --project examples/dotnet-console -- demo-store 2000
-dotnet run -c Release --project src/LatticeLog.Cli -- errors demo-store --top 3
+curl -fsSL https://raw.githubusercontent.com/lreyesm1999/LatticeLog/main/scripts/install.sh | sh     # Linux x64
 ```
 
-The first command writes about 8,000 records from a simulated order service, with an injected stock-timeout incident,
-into a single segment of around 760 KB. The second groups the failures:
+```powershell
+irm https://raw.githubusercontent.com/lreyesm1999/LatticeLog/main/scripts/install.ps1 | iex           # Windows
+```
+
+Then:
+
+```bash
+latticelog demo demo-store
+latticelog errors demo-store --top 3
+```
+
+The first command writes 8,042 records from a simulated order service (2,000 orders), with an injected stock-timeout
+incident, and prints the incident's trace id. The second groups the failures:
 
 ```text
-- `4971c8d6ee1067be` ×8 ERROR `order.failed` exception=`System.TimeoutException`
-- `a85a07c80de55c35` ×8 ERROR `inventory.stock.timeout`
+- `a85a07c80de55c35` ×5 ERROR `inventory.stock.timeout`, first llog://1baac53a…/e/2845
+- `ecd40b631ecc7b71` ×5 ERROR `order.failed` exception=`TimeoutError`, first llog://1baac53a…/e/2846
 ```
 
 with a coverage table that says `exhaustive: yes`. From there, `event`, `trace` and `context` follow the `llog://`
-references.
+references. CI runs these commands on every push, through `scripts/check-examples.sh`.
 
 ## Contributing
 

@@ -1,56 +1,62 @@
 # GitHub metadata to set by hand
 
 These settings live on GitHub, not in the repository, so they need the owner's account. "Current" values were read
-with `gh repo view` on 2026-11-21.
+with `gh repo view` on 2026-11-29.
 
-**Applied on 2026-11-21:** description, website, the 8 added topics, Discussions on (default categories, including Q&A
+**Applied on 2026-11-21:** description, website, 8 added topics, Discussions on (default categories, including Q&A
 and Ideas, linked from the issue chooser and `SUPPORT.md`), Wiki off (it had no pages), and the labels below. Private
-vulnerability reporting was already enabled. **Still to do by hand:** the social preview upload, the author profile, and
-the release notes.
+vulnerability reporting was already enabled. The social preview has been uploaded since.
+
+**To do now:** LatticeLog became native (Rust) in 0.2.0-alpha.1, but the description and topics applied on 2026-11-21
+still describe the removed .NET implementation. Replace them with the values below. Also still to do: the author
+profile and the release notes.
 
 ## Description (About → Description)
 
-Current (186 characters, cut off in search results and cards):
-
-> Typed, local-first logs in an open binary format (.llog) for .NET, with indexed queries, verifiable evidence for
-> external AI, a single-node server and Python/PHP SDKs.
-
-Proposed (≤ 120 characters, the words people search for first):
+Current (applied 2026-11-21, now wrong: there is no .NET library any more):
 
 > Typed, local-first structured logging for .NET: an open binary log format, indexed queries and an MCP server for agents.
 
+Proposed (117 characters, the words people search for first):
+
+> Typed, local-first structured logs: an open binary format, indexed queries and an MCP server for agents. Native Rust.
+
 ```bash
-gh repo edit lreyesm1999/LatticeLog --description "Typed, local-first structured logging for .NET: an open binary log format, indexed queries and an MCP server for agents."
+gh repo edit lreyesm1999/LatticeLog --description "Typed, local-first structured logs: an open binary format, indexed queries and an MCP server for agents. Native Rust."
 ```
 
 ## Website (About → Website)
 
-Empty today. Until there is a site, point it at the tutorial:
+Set to the tutorial, which still fits:
 `https://github.com/lreyesm1999/LatticeLog/blob/main/docs/guides/getting-started.md`.
 
 ## Topics (About → Topics)
 
-Current: `binary-format`, `dotnet`, `logging`, `mcp`, `observability`, `php`, `python`, `structured-logging`.
+Current: `binary-format`, `csharp`, `developer-tools`, `dotnet`, `local-first`, `log-analysis`, `log-compression`,
+`logging`, `mcp`, `model-context-protocol`, `observability`, `opentelemetry`, `php`, `python`, `source-generator`,
+`structured-logging`.
 
-| Topic | Keep / add | Why it is accurate |
+| Topic | Keep / add / remove | Why |
 |---|---|---|
-| `dotnet`, `csharp` | keep / **add** | .NET 10 library, C# source generator |
+| `dotnet`, `csharp` | **remove** | the .NET implementation and SDK were removed in 0.2.0-alpha.1 |
+| `source-generator` | **remove** | it was the `[LatticeEvent]` Roslyn generator, also removed |
+| `rust` | **add** | the engine, CLI, MCP server and server are Rust, and there is a Rust SDK |
+| `nodejs`, `typescript` | **add** | the TypeScript/Node.js SDK (local and server mode) |
+| `python`, `php` | keep | SDKs exist (PHP: server mode only) |
 | `logging`, `structured-logging` | keep | core purpose |
-| `log-analysis` | **add** | `errors`, `stats`, `trace`, context packs |
-| `log-compression` | **add** | Lattice-S structural encoding; measured in `reports/` |
+| `log-analysis` | keep | `errors`, `stats`, `trace`, context packs |
+| `log-compression` | keep | Lattice-S structural encoding; measured in `reports/` |
 | `binary-format` | keep | the `.llog` spec |
-| `mcp`, `model-context-protocol` | keep / **add** | built-in read-only MCP server |
-| `developer-tools` | **add** | CLI, local console, editor integration |
-| `local-first` | **add** | no server needed |
-| `source-generator` | **add** | `[LatticeEvent]` Roslyn generator |
-| `opentelemetry` | **add** | OTLP/JSON import and export (`src/LatticeLog.OpenTelemetry`) |
+| `mcp`, `model-context-protocol` | keep | built-in read-only MCP server |
+| `developer-tools` | keep | CLI, local console, editor integration |
+| `local-first` | keep | no server needed |
+| `opentelemetry` | keep | OTLP/JSON export and import (`latticelog export --format otlp-json`, `latticelog import --format otlp-json`) |
 | `observability` | keep, with care | true for logs; there are no metrics or tracing backend |
-| `python`, `php` | keep | SDKs exist |
 
 GitHub allows 20 topics; this list has 16.
 
 ```bash
-gh repo edit lreyesm1999/LatticeLog --add-topic csharp,log-analysis,log-compression,model-context-protocol,developer-tools,local-first,source-generator,opentelemetry
+gh repo edit lreyesm1999/LatticeLog --remove-topic dotnet,csharp,source-generator --add-topic rust,nodejs,typescript
 ```
 
 Not recommended: `ai`, `llm` (LatticeLog runs no model; it would attract the wrong expectations), `apm`, `tracing`,
@@ -58,43 +64,43 @@ Not recommended: `ai`, `llm` (LatticeLog runs no model; it would attract the wro
 
 ## Social preview (Settings → General → Social preview)
 
-Upload [`docs/assets/social-preview.png`](../assets/social-preview.png) (1280×640, PNG). It is rendered from
-[`social-preview.svg`](../assets/social-preview.svg) by `pwsh scripts/render-assets.ps1`; edit the SVG and re-render.
-GitHub does not read it from the repository: it must be uploaded in the web UI.
+Uploaded (the repository reports a custom image on 2026-11-29). The source is
+[`docs/assets/social-preview.png`](../assets/social-preview.png) (1280×640, PNG), rendered from
+[`social-preview.svg`](../assets/social-preview.svg) by `pwsh scripts/render-assets.ps1`. The SVG does not mention
+.NET. Check that the uploaded image matches it before a launch; to change it, edit the SVG, re-render and upload again
+in the web UI (GitHub does not read it from the repository).
 
 ## Features
 
 | Setting | Today | Suggestion |
 |---|---|---|
-| Discussions | off | **Turn on** with Q&A and Ideas categories, then add a contact link in `.github/ISSUE_TEMPLATE/config.yml`. Keeps questions out of the issue tracker |
-| Wiki | on, empty | Turn off; docs live in `docs/` where they are versioned and reviewed |
+| Discussions | on | keep; the issue chooser links to it |
+| Wiki | off | keep off; docs live in `docs/` where they are versioned and reviewed |
 | Issues | on | keep |
 | Private vulnerability reporting | linked from `SECURITY.md` | Check it is enabled (Settings → Code security) |
 
 ## Labels
 
 Existing: `bug`, `documentation`, `duplicate`, `enhancement`, `good first issue`, `help wanted`, `invalid`,
-`question`, `wontfix`, `accessibility`, `dependencies`, `github_actions`, `.NET`.
+`question`, `wontfix`, `accessibility`, `dependencies`, `github_actions`, `rust`, `javascript`, `.NET`,
+`data-integrity`, `area: storage`, `area: cli`, `area: mcp`, `area: console`, `area: sdk-python`, `area: sdk-php`,
+`area: release`, `benchmarks`.
 
-Suggested additions:
+`rust`, `javascript` and `.NET` are the labels Dependabot adds per ecosystem ("Pull requests that update … code").
+`.github/dependabot.yml` no longer has a NuGet entry, so `.NET` matches no code any more. Suggested changes:
 
 ```bash
-gh label create data-integrity --color B60205 --description "Lost, duplicated or corrupted records, or a false durability ACK"
-gh label create "area: storage" --color 1D76DB --description ".llog format, recovery, compaction, retention"
-gh label create "area: cli"     --color 1D76DB --description "latticelog command line"
-gh label create "area: mcp"     --color 1D76DB --description "MCP server and per-user service"
-gh label create "area: console" --color 1D76DB --description "Web console"
-gh label create "area: sdk-python" --color 1D76DB --description "Python SDK"
-gh label create "area: sdk-php"    --color 1D76DB --description "PHP SDK"
-gh label create "area: release" --color 1D76DB --description "Release workflow, executables, update"
-gh label create benchmarks --color 5319E7 --description "Measurements and reports"
+gh label delete ".NET" --yes      # owner decision: only if no open issue or PR still uses it
+gh label create "area: sdk-rust"       --color 1D76DB --description "Rust SDK"
+gh label create "area: sdk-typescript" --color 1D76DB --description "TypeScript / Node.js SDK"
+gh label create "area: server"         --color 1D76DB --description "latticelog-server: ingest, read API, admin"
 ```
 
 ## Releases
 
-The latest release is a pre-release (`v0.1.0-alpha.7`) whose notes are one generic sentence. Before promoting the
-project, edit the latest release notes to list what changed (from `CHANGELOG.md`) and link the tutorial. Consider
-moving the `CHANGELOG.md` "Unreleased" entries under the versions that shipped them (`git log v0.1.0-alpha.N..`).
+The latest release (`v0.2.0-alpha.5`) is a pre-release whose notes are the generic install line only. Before
+promoting the project, edit the latest release notes to list what changed (`CHANGELOG.md` now has one section per
+release) and link the tutorial. The release workflow could copy the matching `CHANGELOG.md` section into the notes.
 
 ## Author profile
 
@@ -105,7 +111,8 @@ moving the `CHANGELOG.md` "Unreleased" entries under the versions that shipped t
 
 ## Keywords already used in the README and docs
 
-`structured logging`, `.NET`, `typed events`, `source generator`, `open binary format`, `indexed queries`,
-`MCP server`, `coding agents`, `Claude Code`, `Cursor`, `ASP.NET Core`, `ILogger`, `OpenTelemetry (OTLP)`,
-`log compression`, `local-first`. Headings use the terms people search for ("ASP.NET Core and ILogger", "MCP: give
-Claude Code, Cursor… your logs", "Migrating from text logs").
+`structured logging`, `typed`, `local-first`, `open binary format`, `indexed queries`, `MCP server`, `coding agents`,
+`Claude Code`, `Cursor`, `Rust`, `Python`, `structlog`, `tracing`, `Node.js`, `pino`, `winston`, `PHP`,
+`OpenTelemetry (OTLP)`, `log compression`, `migrating from text logs`. Headings use the terms people search for
+("MCP: give Claude Code, Cursor, Claude Desktop or VS Code your logs", "Migrating from traditional logging without
+losing information").

@@ -15,66 +15,72 @@ General rules for all three:
 
 ---
 
-## 1. r/dotnet (alternative: r/csharp)
+## 1. r/rust
 
-**Angle:** what it took to get a source-generated, typed logging call to 56 ns / 5 B on the enabled path, including the
-steps that made things worse before they got better.
+**Angle:** how a logging SDK went from 273k to 4.6 M records/s on one thread by taking `fsync` off the writer thread,
+with the conditions that make the numbers narrow.
 
-**Flair:** whatever the subreddit uses for projects or "Show and tell"; check the sidebar.
+**Flair:** whatever the subreddit uses for projects; check the sidebar.
 
-**Title:** `From 189 ns to 56 ns per typed log event: a bounded ring, a redaction fix and a record pool (with the numbers that got worse)`
+**Title:** `273k → 4.6M records/s in a Rust logging SDK: the writer was waiting on fsync of rotated files (one machine, HDD, numbers inside)`
 
 **Body:**
 
-> I'm the author of LatticeLog, an MIT-licensed logging engine for .NET 10. This post is about one part of it: the
-> producer hot path for typed events, and what each change did to the measurements.
+> I'm the author of LatticeLog, an MIT-licensed local-first log engine written in Rust (alpha). This post is about one
+> part of it: the Rust SDK's hot path, and the one change that mattered most in its first benchmark.
 >
-> Events are declared once:
+> The SDK writes typed records into a local folder, and it plugs into `tracing` as a layer or into `log` as a bridge:
 >
-> ```csharp
-> [LatticeEvent(Id = 2101, Name = "inventory.stock.timeout", Level = Severity.Error,
->               Message = "Stock query for {productId} timed out after {elapsedMs} ms")]
-> public static partial void StockTimeout(ILatticeLogger logger, long productId, int elapsedMs);
+> ```rust
+> let log = latticelog::open("logs/orders-api", Options::new("orders-api"))?;
+> tracing_subscriber::registry().with(latticelog::layer(&log)).init();
+>
+> tracing::error!(event = "payment_failed", order_id = 991, "payment failed");
 > ```
 >
-> A Roslyn source generator writes the method body, so there is no reflection or string formatting on the call, and
-> `productId` is stored as an Int64, not as text.
+> `order_id` stays an integer on disk, spans become contexts, and an `operation_id` field on a span makes it an
+> operation. The calling thread encodes the record into a reused thread-local buffer and copies the bytes into a shared
+> batch under one short lock. A background thread assigns sequences and appends whole batches with one `write`.
 >
-> Measured with BenchmarkDotNet against a null sink (producer + queue + writer thread, no disk), one producer thread,
-> one machine (i9-14900KF, Windows 11, .NET 10.0.15):
+> **The first run was slow.** One thread got 273k records/s, and nearly all of the 1,687 ns per call was spent waiting
+> on a full queue. A probe found the cause: on this HDD, `fsync` of a 16 MiB file took 264 ms, while writing it took
+> 7 ms. The writer fsynced every rotated file (every 16 MiB), and in Balanced mode once a second, on its own thread.
+> Without rotation the same writer did 5.0 M records/s.
 >
-> | step | typed event (4 fields) | allocated |
-> |---|---:|---:|
-> | `ConcurrentQueue` + a `SortedSet` of tickets | 189 ns | 417 B |
-> | preallocated bounded ring, position = ticket | 80 ns | 488 B |
-> | redaction without enumerators | 75 ns | 360 B |
-> | record pool | **56 ns** | **5 B** |
+> Rotated files and the periodic Balanced fsync now go to a separate durability thread. An explicit `flush(fsync)`,
+> close and Durable mode still wait for it before they report `FsyncConfirmed`. Result: 273k → 4.6 M records/s
+> (16.9×) on one thread.
 >
-> Two things I didn't expect:
+> Numbers after the change (Windows 11, i9-14900KF, Rust 1.100, files on a 7,200 rpm SATA HDD, one run per row; "end to
+> end" means handed to the OS, no fsync waited):
 >
-> 1. **The ring made allocations go *up*.** Before it, two thirds of the records were dropped by saturation and never
->    reached the writer thread, so their cost was never counted. With the ring, 0 of 193 M records were dropped and
->    the writer's real allocation showed up.
-> 2. That exposed the next problem: the redaction step iterated an `IReadOnlyList` with `foreach`, one enumerator per
->    attribute per record. An index loop and a per-descriptor sensitivity cache fixed it.
+> | scenario | threads | ns per call | end to end records/s |
+> |---|---:|---:|---:|
+> | builder API, Balanced | 1 | 216 | 4,619,945 |
+> | `tracing` layer | 1 | 321 | 3,076,238 |
+> | `tracing_subscriber::fmt().json()` + `tracing_appender::non_blocking` (lossless) | 1 | 1,618 | 617,856 |
+> | builder API, Balanced | 8 | 2,676 | 2,915,882 |
+> | builder API, Durable (fsync per batch) | 1 | 3,448 | 203,357 |
 >
-> The pool only recycles a record when the sink declares it doesn't retain records; any other sink just leaves them to
-> the GC. Caller-supplied attribute arrays are never reused.
+> A disabled level costs 0.18 ns (one relaxed atomic load; arguments are not evaluated).
 >
-> With the level disabled the call costs ~1.1 ns and 0 B. That is still slower than a disabled
-> `LoggerMessage`-generated call in Microsoft.Extensions.Logging (~0.1 ns) because of an interface dispatch on
-> `IsEnabled`; I have an idea to fix that but haven't done it.
+> Things I'm not happy with yet:
 >
-> Caveats: null sink, single producer, one Windows machine (one whose CPU is unstable under all-core load, so I don't
-> trust concurrency numbers from it). The cost with a real disk at fixed rates, measured with coordinated omission
-> accounted for, is in a separate report.
+> 1. **More threads lower the rate**: 4.6 M at 1 thread, 2.9 M at 8. The producers share one batch lock and the single
+>    writer is already moving about 0.9 GB/s of lines. Sharding the batch is the obvious next step; I haven't profiled
+>    further.
+> 2. **The 8-thread baseline row is missing**: the `tracing-appender` output file was empty at the end, twice. I didn't
+>    investigate why, so I left the row out rather than guess.
+> 3. **One machine.** Its CPU is unstable under all-core load, so the process was pinned to 8 logical CPUs. No Linux,
+>    no other disk, no fixed-rate latency run yet.
 >
-> Full write-up with the raw runs: `reports/benchmarks-hotpath.md` and `reports/latency-v1.md` in
-> https://github.com/lreyesm1999/LatticeLog
+> Full write-up with the method: `reports/rust-sdk-v1.md` in https://github.com/lreyesm1999/LatticeLog
 >
-> If you already use `ILogger`, there's a provider (`builder.Logging.AddLatticeLog(...)`), but message-template logging
-> through MEL is slower than the generated path, since MEL formats and allocates its state. Happy to hear where the
-> benchmark setup is wrong.
+> The rest of LatticeLog (the `.llog` storage format, CLI, MCP server and HTTP server) is also Rust. The crate isn't on
+> crates.io yet; it's used by path from a clone. Happy to hear where the benchmark setup is wrong.
+
+**Notes:** r/rust expects real technical content and dislikes posts that read as ads. Keep the title about the
+measurement. If someone asks how it compares with other loggers beyond `tracing-appender`, say it wasn't measured.
 
 ---
 
@@ -101,15 +107,21 @@ negative results.
 > ones (a bit flip and a truncation), on every CI run. Existing golden files are never edited; a format change adds a
 > new set.
 >
-> **Results, on one machine:**
+> That paid off when the implementation changed language. The engine was first written in .NET, and it is now Rust
+> only. The golden files written by the .NET build are still decoded on every CI run, by the Python reader and by the
+> Rust engine's own tests, and stores written by the old build still open.
+>
+> **Size results, on one machine** (measured with the former .NET build; the format is unchanged, so they describe
+> today's files):
 >
 > - Typed events from 14 Loghub-2.0 datasets: 25 % smaller in total than the same content as CSV + zstd-3, smaller on
 >   all 14. But 17 % *larger* than CSV + zstd-19. And these start from Loghub's own annotated templates, which is the
 >   best case.
-> - Synthetic workloads: smaller than JSONL + zstd-3 on 7 of 8; zstd-19 is smaller on every one, at roughly 100× the
->   compression time.
-> - Queries: a full `.llog` scan was 4–9× faster than decompress + parse + filter on JSONL + zstd; index pruning on
->   time/severity windows gave another 20–40×.
+> - Synthetic workloads: smaller than JSONL + zstd-3 on 7 of 8, larger on adversarial random data. zstd-19 is smaller
+>   on every one, but it is a slow offline compressor (9–16 s per 100,000 records in those runs).
+>
+> I'm not quoting the query-speed comparisons from those reports: they timed the .NET code, and the Rust engine hasn't
+> been measured against JSONL + zstd on stable hardware yet.
 >
 > **Negative results I kept:**
 >
@@ -143,8 +155,9 @@ and untrusted-content marking, and no model inside the tool.
 
 **Body:**
 
-> I'm the author of LatticeLog, an MIT-licensed local log engine (.NET, with Python and PHP SDKs). One part of it is
-> a read-only MCP server, and I'd like feedback from people who use agents for debugging.
+> I'm the author of LatticeLog, an MIT-licensed local log engine (one native executable, with Python, Rust, Node.js
+> and PHP SDKs). One part of it is a read-only MCP server, and I'd like feedback from people who use agents for
+> debugging.
 >
 > What bothered me about pointing an agent at log files:
 >
@@ -154,26 +167,27 @@ and untrusted-content marking, and no model inside the tool.
 >
 > What the MCP server does instead:
 >
-> - `list_sources` finds services by name: .NET stores and Python services that write LatticeLog's format into a
->   registered folder, plus old text/JSON logs you explicitly converted.
+> - `list_sources` finds services by name: Python, Rust and Node.js services that write through the SDK into a
+>   registered folder, LatticeLog stores, plus old text/JSON logs you explicitly converted.
 > - `get_error_groups`, `search_events`, `get_trace`, `get_related_events`, `get_context_pack`, `get_overview`,
 >   `get_event_schema`, `get_event`. Error groups are deterministic fingerprints, not root causes.
 > - Every response has a `coverage` block: matched, returned and omitted counts, `truncated`, `partial_results`,
->   `sampling`, and `exhaustive: yes/no`. Context packs fit within a byte budget and say what they left out.
+>   `sampling`, and `exhaustive: yes/no`. Context packs and traces fit within a byte or token budget, say what they
+>   left out, and can continue to the next window.
 > - Every record has an `llog://` reference the agent can resolve with `get_event` to check a claim.
 > - The output lists which fields contain text copied from logs, so the client can treat them as data.
 > - Converting old logs (`preview_migration`, `migrate_logs`) only happens when asked; originals are never modified.
 > - LatticeLog runs no model and performs no inference. It only structures, filters and retrieves.
 >
 > Setup is `latticelog mcp install --client claude-code` (also `claude-desktop`, `cursor`, `vscode`); it backs up the
-> existing config and asks before replacing an entry. A per-user background service serves all clients from one
-> process.
+> existing config and asks before replacing an entry. The installer can do this step for you (`latticelog setup` asks
+> which clients to connect). A per-user background service serves all clients from one process.
 >
-> Limitations: alpha, packages aren't on NuGet/PyPI yet (prebuilt executables for Windows x64 and Linux x64 are on
-> GitHub Releases), and I haven't run a structured evaluation with external models yet, so I can't claim it makes an
-> agent better at debugging. That's exactly what I'd like to hear about.
+> Limitations: alpha; the executables are prebuilt for Windows x64 and Linux x64 only (others build from source), the
+> SDKs aren't on PyPI/npm/crates.io yet, and I haven't run a structured evaluation with external models, so I can't
+> claim it makes an agent better at debugging. That's exactly what I'd like to hear about.
 >
-> Example flow, scripted end to end: `examples/developer-flow` in
+> Example flow, scripted end to end without any AI service: `examples/developer-flow` in
 > https://github.com/lreyesm1999/LatticeLog
 
 **Notes:** r/ClaudeAI and r/LocalLLaMA have specific flairs for projects/tools; r/LocalLLaMA expects relevance to
