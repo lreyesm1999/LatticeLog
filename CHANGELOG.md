@@ -8,6 +8,9 @@
 - Multi-source MCP reads run in parallel within a shared worker limit.
   Evidence merges preserve source labels, stable event references, and the
   basis for explicit operation relationships.
+- Context pages avoid constructing timeline rows that cannot fit. Continued
+  requests reuse exact counts within the session when the source's files
+  through the query watermark still match the original scan.
 
 ## Unreleased — native implementation only
 

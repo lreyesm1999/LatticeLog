@@ -10,12 +10,13 @@ use axum::http::StatusCode;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     fmt,
     fs::{self, File, OpenOptions},
     io::{self, BufReader, Write},
     path::Path,
-    time::{Duration, Instant},
+    time::{Duration, Instant, UNIX_EPOCH},
 };
 
 const TIMEOUT: Duration = Duration::from_secs(60);
@@ -149,6 +150,17 @@ pub struct ContextPosition {
     after: u64,
 }
 
+pub struct ContextCensus {
+    stamp: [u8; 32],
+    levels: [usize; 25],
+}
+
+pub struct ContextPage {
+    pub document: Value,
+    pub next: Option<ContextPosition>,
+    pub census: Option<ContextCensus>,
+}
+
 pub struct LocalStore(store::ReadSnapshot);
 
 impl LocalStore {
@@ -157,10 +169,11 @@ impl LocalStore {
         selection: Selection,
         reference: i64,
         previous: Option<&ContextPosition>,
+        census: Option<&ContextCensus>,
         budget: usize,
         trace: bool,
         groups: usize,
-    ) -> Result<(Value, Option<ContextPosition>), Error> {
+    ) -> Result<ContextPage, Error> {
         let mut cursor = self.cursor(selection, reference)?;
         if let Some(previous) = previous {
             if previous.store_id != self.store_id()
@@ -174,14 +187,26 @@ impl LocalStore {
             cursor.watermark = previous.watermark;
             cursor.after = previous.after;
         }
-        let (mut document, after) = reports::context_page(
-            self.store_id(),
-            &self.0.snapshot,
-            &cursor,
-            budget,
-            trace,
-            groups,
-        )?;
+        let stamp = self.census_stamp(&cursor);
+        let cached = census.filter(|cached| previous.is_some() && stamp == Some(cached.stamp));
+        let read = |levels| {
+            reports::context_page(
+                self.store_id(),
+                &self.0.snapshot,
+                &cursor,
+                budget,
+                trace,
+                groups,
+                levels,
+            )
+        };
+        let (mut document, mut after, mut levels) = read(cached.map(|cached| cached.levels))?;
+        let stable = (cached.is_some() || (after.is_some() && levels.is_some()))
+            && stamp.is_some()
+            && stamp == self.census_stamp(&cursor);
+        if cached.is_some() && !stable {
+            (document, after, levels) = read(None)?;
+        }
         if self.partial() {
             document["coverage"]["partial_results"] = json!(true);
             document["coverage"]["partial_reason"] = json!("store integrity issues; run verify");
@@ -197,7 +222,72 @@ impl LocalStore {
             watermark: cursor.watermark,
             after,
         });
-        Ok((document, next))
+        let census = if next.is_some() && stable {
+            stamp
+                .zip(levels)
+                .map(|(stamp, levels)| ContextCensus { stamp, levels })
+        } else {
+            None
+        };
+        Ok(ContextPage {
+            document,
+            next,
+            census,
+        })
+    }
+
+    fn census_stamp(&self, cursor: &Cursor) -> Option<[u8; 32]> {
+        if self.partial() {
+            return None;
+        }
+        let mut hash = Sha256::new();
+        hash.update(serde_json::to_vec(&(self.store_id(), cursor.watermark, &cursor.scope)).ok()?);
+        // Appends in new segments above the watermark cannot change this census.
+        for segment in &self.0.snapshot.segments {
+            if segment
+                .blocks
+                .iter()
+                .find(|block| block.kind == 3)
+                .is_none_or(|block| block.first > cursor.watermark)
+            {
+                continue;
+            }
+            let path = segment.path.as_os_str().as_encoded_bytes();
+            hash.update(path.len().to_le_bytes());
+            hash.update(path);
+            hash.update(segment.id.to_le_bytes());
+            hash.update([u8::from(segment.sealed)]);
+            let metadata = fs::metadata(&segment.path).ok()?;
+            hash.update(metadata.len().to_le_bytes());
+            hash.update(
+                metadata
+                    .modified()
+                    .ok()?
+                    .duration_since(UNIX_EPOCH)
+                    .ok()?
+                    .as_nanos()
+                    .to_le_bytes(),
+            );
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                hash.update(metadata.dev().to_le_bytes());
+                hash.update(metadata.ino().to_le_bytes());
+                hash.update(metadata.ctime().to_le_bytes());
+                hash.update(metadata.ctime_nsec().to_le_bytes());
+            }
+            #[cfg(windows)]
+            hash.update(
+                metadata
+                    .created()
+                    .ok()?
+                    .duration_since(UNIX_EPOCH)
+                    .ok()?
+                    .as_nanos()
+                    .to_le_bytes(),
+            );
+        }
+        Some(hash.finalize().into())
     }
 
     pub fn open(path: &Path) -> Result<Self, Error> {
