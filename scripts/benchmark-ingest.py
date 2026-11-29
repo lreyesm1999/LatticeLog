@@ -96,11 +96,11 @@ def peak_sampler():
                     if line.startswith(b"VmHWM:"):
                         return int(line.split()[1]) * 1024
             except FileNotFoundError:
-                pass
+                pass  # The process already exited; its peak is no longer readable.
             return 0
         return read
 
-    from ctypes import wintypes
+    import ctypes.wintypes as wintypes
 
     class Counters(ctypes.Structure):
         _fields_ = [
