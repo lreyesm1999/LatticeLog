@@ -8,7 +8,7 @@ publish = false
 default-run = "llog-scan"
 
 [lib]
-crate-type = ["rlib", "cdylib"]
+crate-type = ["rlib"]
 
 [features]
 server-pilot = ["dep:axum", "dep:base64", "dep:chrono", "dep:fs2", "dep:getrandom", "dep:hmac", "dep:native-tls", "dep:regex", "dep:serde", "dep:serde_json", "dep:sha2", "dep:tokio", "dep:tokio-native-tls", "dep:toml", "dep:ureq"]

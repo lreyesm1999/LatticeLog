@@ -145,10 +145,7 @@ keeps the data folder unless `--remove-data`. `mcp install|uninstall --client X`
 keeping its other entries and member order and saving a backup. `update` installs the newest release
 (`latticelog-win-x64.exe`, `latticelog-linux-x64`), verified against SHA256SUMS, by running its `setup`. The release workflow builds those assets with the tag's version (`LATTICELOG_VERSION`).
 
-Native local query cursors work with subsequent pages from the same store and query. The library built with
-`--features server-pilot --lib` (`llog_scan.dll`, `libllog_scan.so`, `libllog_scan.dylib`) also exports a versioned
-writer C ABI (`llog_writer_*_v1`, in `src/server/writer_abi.rs`) that takes batches as latticelog.jsonl, for hosts
-that embed the engine.
+Native local query cursors work with subsequent pages from the same store and query.
 
 ### Standalone pilot results
 

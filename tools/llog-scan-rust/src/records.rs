@@ -255,10 +255,13 @@ pub(crate) struct Catalog {
     context_depths: Vec<u8>,
 }
 
+/// A schema's id, name and optional template, borrowed from the block.
+pub(crate) type SchemaHeader<'a> = (u32, &'a [u8], Option<&'a [u8]>);
+
 pub(crate) fn read_schema<'a>(
     bytes: &mut Bytes<'a>,
     mut field: impl FnMut(&'a [u8], u8, u8),
-) -> Result<(u32, &'a [u8], Option<&'a [u8]>)> {
+) -> Result<SchemaHeader<'a>> {
     let id = u32::try_from(bytes.var()?).map_err(|_| invalid("invalid schema id"))?;
     let name = bytes.utf8()?;
     u16::try_from(bytes.var()?).map_err(|_| invalid("invalid schema version"))?;

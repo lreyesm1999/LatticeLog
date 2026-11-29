@@ -1342,6 +1342,20 @@ pub fn update(o: &Update<'_>, output: &mut dyn Write) -> Result<u8, Error> {
     outcome
 }
 
+/// A digest as hex text (sha2 0.11 digests no longer implement `LowerHex`/`UpperHex`).
+fn hex_digest(bytes: &[u8], upper: bool) -> String {
+    bytes
+        .iter()
+        .map(|b| {
+            if upper {
+                format!("{b:02X}")
+            } else {
+                format!("{b:02x}")
+            }
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1385,18 +1399,4 @@ mod tests {
             "{\"url\": \"http://x//y\"}"
         );
     }
-}
-
-/// A digest as hex text (sha2 0.11 digests no longer implement `LowerHex`/`UpperHex`).
-fn hex_digest(bytes: &[u8], upper: bool) -> String {
-    bytes
-        .iter()
-        .map(|b| {
-            if upper {
-                format!("{b:02X}")
-            } else {
-                format!("{b:02x}")
-            }
-        })
-        .collect()
 }

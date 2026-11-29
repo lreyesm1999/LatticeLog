@@ -24,9 +24,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Rust toolchain
-        run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal -c rustfmt && rustup default "$RUST_TOOLCHAIN"
+        run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal -c rustfmt -c clippy && rustup default "$RUST_TOOLCHAIN"
       - name: Code style (rustfmt)
         run: cargo fmt --check --manifest-path "$CRATE"
+      - name: Lints (clippy, warnings are errors)
+        run: cargo clippy --locked --all-targets --features server-pilot --manifest-path "$CRATE" -- -D warnings
 
   build-test:
     strategy:
