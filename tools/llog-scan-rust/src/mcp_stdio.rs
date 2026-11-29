@@ -152,6 +152,7 @@ pub fn run(
         served_by,
         calls: 0,
         response_bytes: 0,
+        censuses: mcp_context::Censuses::default(),
     };
     let mut buffer = Vec::new();
     loop {
@@ -203,6 +204,7 @@ struct Session<'a> {
     served_by: &'a str,
     calls: usize,
     response_bytes: usize,
+    censuses: mcp_context::Censuses,
 }
 
 impl Session<'_> {
@@ -264,7 +266,7 @@ impl Session<'_> {
         let args = &params["arguments"];
         tool.validate(args)?;
         let catalog = (self.catalog)()?;
-        let document = call_catalog(&catalog, self.served_by, name, args)?;
+        let document = call_catalog(&catalog, self.served_by, name, args, &mut self.censuses)?;
         let result = json!({"isError": false, "content": [{"type":"text", "text": document.to_string()}], "structuredContent": document});
         let bytes = result.to_string().len();
         if bytes > MAX_RESPONSE_BYTES - self.response_bytes {
@@ -341,6 +343,7 @@ fn call_catalog(
     served_by: &str,
     name: &str,
     args: &Value,
+    censuses: &mut mcp_context::Censuses,
 ) -> Result<Value, Error> {
     if name == "list_sources" {
         return Ok(catalog.document(served_by));
@@ -408,7 +411,7 @@ fn call_catalog(
         };
     }
     if matches!(name, "get_context_pack" | "get_trace") {
-        return mcp_context::context(&selected, scope, args, name == "get_trace");
+        return mcp_context::context(&selected, scope, args, name == "get_trace", censuses);
     }
     let bytes = AtomicUsize::new(0);
     let loaded = mcp_query::map_sources(&selected, |entry| {

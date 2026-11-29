@@ -1,16 +1,46 @@
 use crate::{catalog::Source, mcp_query};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use llog_scan::server::local::{ContextPosition, Error, LocalStore, Selection};
+use llog_scan::server::local::{
+    ContextCensus, ContextPage, ContextPosition, Error, LocalStore, Selection,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     time::{SystemTime, UNIX_EPOCH},
 };
 
 const MAX_BUDGET: usize = 256 * 1024;
 const MAX_CONTINUATION: usize = 64 * 1024;
+const CACHED_CONTINUATIONS: usize = 8;
+
+type SourceCensuses = BTreeMap<String, ContextCensus>;
+
+#[derive(Default)]
+pub struct Censuses {
+    entries: VecDeque<([u8; 32], SourceCensuses)>,
+}
+
+impl Censuses {
+    fn get(&self, token: &str) -> Option<&SourceCensuses> {
+        let key: [u8; 32] = Sha256::digest(token).into();
+        self.entries
+            .iter()
+            .find_map(|(id, counts)| (*id == key).then_some(counts))
+    }
+
+    fn remember(&mut self, token: &str, counts: SourceCensuses) {
+        let key: [u8; 32] = Sha256::digest(token).into();
+        self.entries.retain(|(id, _)| *id != key);
+        if !counts.is_empty() {
+            if self.entries.len() == CACHED_CONTINUATIONS {
+                self.entries.pop_front();
+            }
+            self.entries.push_back((key, counts));
+        }
+    }
+}
 
 #[derive(Serialize, Deserialize)]
 struct Continuation {
@@ -31,16 +61,12 @@ struct Options<'a> {
     evidence: bool,
 }
 
-struct Page {
-    document: Value,
-    next: Option<ContextPosition>,
-}
-
 pub fn context(
     selected: &[&Source],
     scope: Selection,
     args: &Value,
     trace: bool,
+    censuses: &mut Censuses,
 ) -> Result<Value, Error> {
     let integer = |key: &str, min: u64, max: u64| {
         args[key]
@@ -80,8 +106,8 @@ pub fn context(
             .collect::<Vec<_>>()
     ]);
     let key = mcp_query::hex_digest(&Sha256::digest(binding.to_string()), false);
-    let previous = args["continuation_token"]
-        .as_str()
+    let token = args["continuation_token"].as_str();
+    let previous = token
         .map(|token| {
             if token.len() > MAX_CONTINUATION {
                 return Err(Error::usage("invalid context continuation"));
@@ -117,35 +143,44 @@ pub fn context(
         })
         .collect();
     let share = (options.budget / sources.len().max(1)).max(2000);
-    let pages = mcp_query::map_sources(&sources, |source| -> Result<Result<Page, String>, Error> {
-        if !source.has_store() {
-            return Ok(Err(format!("{}: nothing indexed yet", source.name)));
-        }
-        let store = match LocalStore::open(&source.store) {
-            Ok(store) => store,
-            Err(error) => return Ok(Err(format!("{}: {error}", source.name))),
-        };
-        let cursor = previous
-            .as_ref()
-            .and_then(|cursor| cursor.positions.get(&source.name));
-        let (document, next) = store.context_page(
-            scope.clone(),
-            reference,
-            cursor,
-            share,
-            trace,
-            options.max_groups,
-        )?;
-        Ok(Ok(Page { document, next }))
-    });
+    let cached = token.and_then(|token| censuses.get(token));
+    let pages = mcp_query::map_sources(
+        &sources,
+        |source| -> Result<Result<ContextPage, String>, Error> {
+            if !source.has_store() {
+                return Ok(Err(format!("{}: nothing indexed yet", source.name)));
+            }
+            let store = match LocalStore::open(&source.store) {
+                Ok(store) => store,
+                Err(error) => return Ok(Err(format!("{}: {error}", source.name))),
+            };
+            let cursor = previous
+                .as_ref()
+                .and_then(|cursor| cursor.positions.get(&source.name));
+            let page = store.context_page(
+                scope.clone(),
+                reference,
+                cursor,
+                cached.and_then(|counts| counts.get(&source.name)),
+                share,
+                trace,
+                options.max_groups,
+            )?;
+            Ok(Ok(page))
+        },
+    );
     let mut merged = Vec::new();
     let mut reasons = Vec::new();
     let mut positions = BTreeMap::new();
+    let mut counts = BTreeMap::new();
     for (source, result) in sources.into_iter().zip(pages) {
         match result? {
             Ok(page) => {
                 if let Some(position) = page.next {
                     positions.insert(source.name.clone(), position);
+                }
+                if let Some(census) = page.census {
+                    counts.insert(source.name.clone(), census);
                 }
                 merged.push((source.name.as_str(), page.document));
             }
@@ -193,7 +228,11 @@ pub fn context(
             document["coverage"]["continuation_omitted"] = json!(true);
         }
     }
-    fit(document, &options, previous.is_some())
+    let document = fit(document, &options, previous.is_some())?;
+    if let Some(token) = document["coverage"]["continuation_token"].as_str() {
+        censuses.remember(token, counts);
+    }
+    Ok(document)
 }
 
 fn fit(mut document: Value, options: &Options<'_>, continued: bool) -> Result<Value, Error> {

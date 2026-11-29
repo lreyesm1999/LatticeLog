@@ -26,13 +26,15 @@ def call(process, request_id, method, params):
     return reply["result"], len(line), elapsed_ms
 
 
-def measure(binary, folder, environment, repeats):
+def measure(binary, folder, environment, repeats, continuation=False):
     scenarios = {
         "context": ("get_context_pack", {"source": "*", "budget_bytes": 32_000}),
         "small_context": ("get_context_pack", {"source": "*", "budget_bytes": 2_000}),
         "group_errors": ("get_error_groups", {"source": "*", "top": 10}),
         "search": ("search_events", {"source": "*", "where": "level >= WARN", "limit": 50}),
     }
+    if continuation:
+        scenarios["continuation"] = ("get_context_pack", {"source": "*", "budget_bytes": 32_000})
     with subprocess.Popen(
         [str(binary), "mcp", "--no-service"],
         cwd=folder, env=environment, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -44,15 +46,36 @@ def measure(binary, folder, environment, repeats):
                 samples = []
                 wire_bytes = None
                 payload_bytes = None
+                token = None
+                matched = None
+                severity = None
                 for i in range(repeats + 1):
+                    request = arguments
+                    if scenario == "continuation":
+                        if token is None:
+                            seed, _, _ = call(process, "seed", "tools/call", {"name": name, "arguments": arguments})
+                            document = seed["structuredContent"]
+                            coverage = document["coverage"]
+                            token = coverage.get("continuation_token")
+                            if not token:
+                                raise RuntimeError("continuation requires a v2 baseline and larger demo stores")
+                            matched = coverage["matched_events"]
+                            assert isinstance(matched, int)
+                            severity = document["summary"]["by_severity"]
+                        request = {**arguments, "continuation_token": token}
                     result, received, elapsed = call(
-                        process, i + 1, "tools/call", {"name": name, "arguments": arguments}
+                        process, i + 1, "tools/call", {"name": name, "arguments": request}
                     )
                     document = result["structuredContent"]
                     structured = len(result["content"][0]["text"].encode("utf-8"))
+                    coverage = document.get("coverage", {})
                     if document.get("context_version") == "2":
-                        assert structured == document["coverage"]["structured_bytes"]
+                        assert structured == coverage["structured_bytes"]
                         assert structured <= arguments["budget_bytes"]
+                    if scenario == "continuation":
+                        assert coverage["candidate_page_continued"] and coverage["matched_events"] == matched
+                        assert document["summary"]["by_severity"] == severity
+                        token = coverage.get("continuation_token")
                     if i:
                         samples.append(elapsed)
                     wire_bytes = received
@@ -79,6 +102,7 @@ def main():
     parser.add_argument("--baseline", type=lambda path: Path(path).resolve())
     parser.add_argument("--orders", type=int, default=12_500, help="orders per source")
     parser.add_argument("--repeats", type=int, default=10)
+    parser.add_argument("--continuation", action="store_true", help="also time resumed context pages")
     args = parser.parse_args()
     if args.orders < 1 or args.repeats < 1:
         parser.error("orders and repeats must be positive")
@@ -102,8 +126,8 @@ def main():
         )
         results = {"orders_per_source": args.orders, "repeats": args.repeats}
         if args.baseline:
-            results["baseline"] = measure(args.baseline, folder, environment, args.repeats)
-        results["native"] = measure(args.binary, folder, environment, args.repeats)
+            results["baseline"] = measure(args.baseline, folder, environment, args.repeats, args.continuation)
+        results["native"] = measure(args.binary, folder, environment, args.repeats, args.continuation)
         print(json.dumps(results, indent=2))
 
 

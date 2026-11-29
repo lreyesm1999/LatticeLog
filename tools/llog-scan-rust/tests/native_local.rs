@@ -3,9 +3,9 @@
 use serde_json::{Value, json};
 use std::{
     fs::{self, OpenOptions},
-    io::Write,
+    io::{BufRead, BufReader, Cursor, Write},
     path::{Path, PathBuf},
-    process::{Command, Output, Stdio},
+    process::{Child, Command, Output, Stdio},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -68,7 +68,7 @@ fn returned(output: Output) -> Value {
     serde_json::from_slice(&output.stdout).unwrap()
 }
 
-fn tool(fixture: &Fixture, path: Option<&Path>, name: &str, args: Value) -> Value {
+fn mcp(fixture: &Fixture, path: Option<&Path>) -> Child {
     let mut command = Command::new(env!("CARGO_BIN_EXE_latticelog"));
     command
         .args(["mcp", "--no-service"])
@@ -78,12 +78,16 @@ fn tool(fixture: &Fixture, path: Option<&Path>, name: &str, args: Value) -> Valu
     if let Some(path) = path {
         command.arg(path);
     }
-    let mut child = command
+    command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .unwrap();
+        .unwrap()
+}
+
+fn tool(fixture: &Fixture, path: Option<&Path>, name: &str, args: Value) -> Value {
+    let mut child = mcp(fixture, path);
     let request = json!({"jsonrpc":"2.0", "id":1, "method":"tools/call", "params":{"name":name, "arguments":args}});
     writeln!(child.stdin.take().unwrap(), "{request}").unwrap();
     returned(child.wait_with_output().unwrap())["result"].clone()
@@ -219,6 +223,67 @@ fn context_continuation_moves_past_the_capped_candidate_window() {
     assert_eq!(coverage["matched_events"], 10_000);
     assert_eq!(coverage["candidate_window_truncated"], false);
     assert!(coverage.get("continuation_token").is_none());
+}
+
+#[test]
+fn continued_context_recounts_after_retention_in_the_same_session() {
+    use llog_scan::server::local;
+
+    let fixture = Fixture::new();
+    let path = fixture.0.join("paginated-store");
+    local::initialize(&path).unwrap();
+    let append = |count, time, severity| {
+        let mut lines = Vec::new();
+        writeln!(
+            lines,
+            "{}",
+            json!({"type":"header", "format":"latticelog.jsonl", "version":1})
+        )
+        .unwrap();
+        for sequence in 1u64..=count {
+            writeln!(lines, "{}", json!({"type":"record", "seq":sequence.to_string(), "time":time, "severity_number":severity})).unwrap();
+        }
+        local::import_from(&path, &mut Cursor::new(lines)).unwrap();
+    };
+    append(4, "2024-01-01T00:00:00Z", 17);
+    append(10_020, "2025-01-01T00:00:00Z", 9);
+    let mut child = mcp(&fixture, Some(&path));
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    let mut call = |args| {
+        let request = json!({"jsonrpc":"2.0", "id":1, "method":"tools/call", "params":{"name":"get_context_pack", "arguments":args}});
+        writeln!(input, "{request}").unwrap();
+        input.flush().unwrap();
+        let mut line = String::new();
+        assert_ne!(output.read_line(&mut line).unwrap(), 0);
+        let reply: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(reply["result"]["isError"], false, "{reply}");
+        reply["result"]["structuredContent"].clone()
+    };
+    let first = call(json!({"max_events": 5}));
+    let token = &first["coverage"]["continuation_token"];
+    assert!(token.is_string());
+    assert_eq!(first["coverage"]["matched_events"], 10_024);
+    let next = json!({"max_events": 5, "continuation_token": token});
+
+    append(3, "2025-01-02T00:00:00Z", 17);
+    let warm = call(next.clone());
+    let cold = tool(&fixture, Some(&path), "get_context_pack", next.clone());
+    assert_eq!(warm, cold["structuredContent"]);
+    assert_eq!(warm["coverage"]["matched_events"], 10_024);
+    assert_eq!(
+        warm["summary"]["by_severity"],
+        json!({"ERROR":4, "INFO":10020})
+    );
+
+    let retired = local::retention(&path, Some("2024-06-01T00:00:00Z"), None, false).unwrap();
+    assert_eq!(retired["records"], 4);
+    let refreshed = call(next);
+    assert_eq!(refreshed["coverage"]["matched_events"], 10_020);
+    assert_eq!(refreshed["coverage"]["candidate_events"], 24);
+    assert_eq!(refreshed["summary"]["by_severity"], json!({"INFO":10020}));
+    drop(input);
+    assert!(child.wait().unwrap().success());
 }
 
 #[test]

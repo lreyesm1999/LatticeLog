@@ -230,13 +230,14 @@ pub(super) fn context_page(
     budget: usize,
     trace: bool,
     groups: usize,
-) -> ApiResult<(Value, Option<u64>)> {
+    cached_levels: Option<[usize; 25]>,
+) -> ApiResult<(Value, Option<u64>, Option<[usize; 25]>)> {
     const CANDIDATES: usize = 10_000;
     let timeout = Duration::from_secs(30);
     let start = std::time::Instant::now();
     let first = if cursor.scope.descending { u64::MAX } else { 0 };
     let first_page = cursor.after == first;
-    let mut levels = [0usize; 25];
+    let mut levels = cached_levels.unwrap_or_default();
     let mut rows = Vec::new();
     let mut after = None;
     let mut more = false;
@@ -254,7 +255,7 @@ pub(super) fn context_page(
     })?;
     let candidates = rows.len();
     let mut reason = scanned.partial;
-    if !first_page {
+    if !first_page && cached_levels.is_none() {
         // Collect the requested window before recounting earlier matches so a large
         // prefix cannot consume the page's time budget before it yields evidence.
         let census = Cursor {
@@ -311,7 +312,11 @@ pub(super) fn context_page(
     } else {
         "counts describe the inspected candidate window; the scan was incomplete"
     });
-    Ok((document, if more { after } else { None }))
+    Ok((
+        document,
+        if more { after } else { None },
+        exact.then_some(levels),
+    ))
 }
 
 fn cursor(scope: Scope, watermark: u64, reference_time: i64) -> Cursor {
