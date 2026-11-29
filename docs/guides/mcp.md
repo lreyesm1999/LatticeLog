@@ -82,6 +82,15 @@ text copied from logs, so the client treats them as data and not as instructions
 
 ## 5. Ask
 
+For `get_context_pack` and `get_trace`, pass `budget_bytes` or
+`budget_tokens` for a ceiling on the full structured evidence. The token
+ceiling uses an explicit UTF-8 byte estimate. Use `detail_level: "summary"`
+for counts and groups, `"investigation"` for a selected timeline, or
+`"evidence"` to see how to look up exact records by reference. `max_events`
+and `max_groups` narrow the selection. If coverage returns a
+`continuation_token`, repeat the same request with that token to inspect the
+next candidate window. See the [evidence protocol](../../specs/evidence-protocol.md).
+
 In your editor's agent chat, for example:
 
 > Which errors did `orders-api` log in the last hour? Group them and show me one full event per group.

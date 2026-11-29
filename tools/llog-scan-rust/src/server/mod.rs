@@ -739,7 +739,7 @@ struct SearchQuery {
     timeout_ms: Option<u64>,
 }
 
-#[derive(Serialize, Deserialize, Eq, PartialEq)]
+#[derive(Clone, Serialize, Deserialize, Eq, PartialEq)]
 struct Scope {
     since: Option<i64>,
     until: Option<i64>,

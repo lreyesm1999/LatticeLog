@@ -142,9 +142,64 @@ pub enum Evidence<'a> {
     Related(&'a str),
 }
 
+#[derive(Serialize, Deserialize)]
+pub struct ContextPosition {
+    store_id: String,
+    watermark: u64,
+    after: u64,
+}
+
 pub struct LocalStore(store::ReadSnapshot);
 
 impl LocalStore {
+    pub fn context_page(
+        &self,
+        selection: Selection,
+        reference: i64,
+        previous: Option<&ContextPosition>,
+        budget: usize,
+        trace: bool,
+        groups: usize,
+    ) -> Result<(Value, Option<ContextPosition>), Error> {
+        let mut cursor = self.cursor(selection, reference)?;
+        if let Some(previous) = previous {
+            if previous.store_id != self.store_id()
+                || previous.after > previous.watermark
+                || previous.watermark > self.last_sequence()
+            {
+                return Err(Error::usage(
+                    "context continuation does not match the store snapshot",
+                ));
+            }
+            cursor.watermark = previous.watermark;
+            cursor.after = previous.after;
+        }
+        let (mut document, after) = reports::context_page(
+            self.store_id(),
+            &self.0.snapshot,
+            &cursor,
+            budget,
+            trace,
+            groups,
+        )?;
+        if self.partial() {
+            document["coverage"]["partial_results"] = json!(true);
+            document["coverage"]["partial_reason"] = json!("store integrity issues; run verify");
+            document["coverage"]["exhaustive"] = json!("no");
+            document["coverage"]["matched_events"] = json!("unknown (partial scan)");
+            document["summary"]
+                .as_object_mut()
+                .unwrap()
+                .remove("total_events");
+        }
+        let next = after.map(|after| ContextPosition {
+            store_id: self.store_id().into(),
+            watermark: cursor.watermark,
+            after,
+        });
+        Ok((document, next))
+    }
+
     pub fn open(path: &Path) -> Result<Self, Error> {
         Ok(Self(store::ReadSnapshot::open(path, true)?))
     }

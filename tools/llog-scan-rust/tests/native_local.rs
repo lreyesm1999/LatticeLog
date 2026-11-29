@@ -1,6 +1,6 @@
 #![cfg(feature = "server-pilot")]
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::{
     fs::{self, OpenOptions},
     io::Write,
@@ -66,6 +66,187 @@ fn returned(output: Output) -> Value {
         String::from_utf8_lossy(&output.stderr)
     );
     serde_json::from_slice(&output.stdout).unwrap()
+}
+
+fn tool(fixture: &Fixture, path: Option<&Path>, name: &str, args: Value) -> Value {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_latticelog"));
+    command
+        .args(["mcp", "--no-service"])
+        .env("LATTICELOG_CONFIG_DIR", fixture.0.join("config"))
+        .env("LATTICELOG_DATA_DIR", fixture.0.join("data"))
+        .current_dir(&fixture.0);
+    if let Some(path) = path {
+        command.arg(path);
+    }
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let request = json!({"jsonrpc":"2.0", "id":1, "method":"tools/call", "params":{"name":name, "arguments":args}});
+    writeln!(child.stdin.take().unwrap(), "{request}").unwrap();
+    returned(child.wait_with_output().unwrap())["result"].clone()
+}
+
+fn demo(path: &Path, count: &str) {
+    let output = Command::new(env!("CARGO_BIN_EXE_latticelog"))
+        .arg("demo")
+        .arg(path)
+        .args(["--orders", count])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn context_budget_covers_the_complete_payload_and_preserves_evidence_refs() {
+    let fixture = Fixture::new();
+    let path = fixture.0.join("demo-v2");
+    demo(&path, "30");
+    let small = tool(
+        &fixture,
+        Some(&path),
+        "get_context_pack",
+        json!({
+            "budget_bytes": 8192, "budget_tokens": 500, "max_events": 2, "max_groups": 0,
+        }),
+    );
+    assert_eq!(small["isError"], false, "{small}");
+    let small = &small["structuredContent"];
+    let size = serde_json::to_vec(small).unwrap().len();
+    assert!(size <= 2000);
+    assert_eq!(small["coverage"]["structured_bytes"], size);
+    assert_eq!(
+        small["coverage"]["estimated_tokens_utf8_bytes_div_4"],
+        size.div_ceil(4)
+    );
+    assert_eq!(small["coverage"]["effective_budget_bytes"], 2000);
+    assert_eq!(small["context_version"], "2");
+    assert!(small["timeline"].as_array().unwrap().len() <= 2);
+    assert!(small["groups"].as_array().is_none_or(Vec::is_empty));
+    let summary = tool(
+        &fixture,
+        Some(&path),
+        "get_context_pack",
+        json!({"detail_level":"summary"}),
+    );
+    assert_eq!(summary["isError"], false, "{summary}");
+    assert!(summary["structuredContent"].get("timeline").is_none());
+    let full = tool(
+        &fixture,
+        Some(&path),
+        "get_context_pack",
+        json!({"detail_level":"evidence", "max_events":10}),
+    );
+    assert_eq!(full["isError"], false, "{full}");
+    let full = &full["structuredContent"];
+    let reference = &full["timeline"][0]["evidence_ref"];
+    assert!(reference.as_str().unwrap().starts_with("llog://"));
+    let event = tool(&fixture, Some(&path), "get_event", json!({"ref":reference}));
+    assert_eq!(event["structuredContent"]["event"]["ref"], *reference);
+    let relation = &full["relations"][0];
+    assert_eq!(relation["classification"], "observed");
+    assert!(
+        relation["evidence_refs"][0]
+            .as_str()
+            .unwrap()
+            .starts_with("llog://")
+    );
+}
+
+#[test]
+fn context_continuation_moves_past_the_capped_candidate_window() {
+    let fixture = Fixture::new();
+    let path = fixture.0.join("many-events");
+    demo(&path, "2550");
+    let total = llog_scan::server::local::LocalStore::open(&path)
+        .unwrap()
+        .last_sequence();
+    assert!(total > 10_000);
+    let options = json!({"max_events": 5, "budget_bytes": 16_000});
+    let first = tool(&fixture, Some(&path), "get_context_pack", options.clone());
+    assert_eq!(first["isError"], false, "{first}");
+    let first = &first["structuredContent"];
+    assert_eq!(first["coverage"]["candidate_events"], 10_000);
+    assert_eq!(first["coverage"]["matched_events"], total);
+    let severity = first["summary"]["by_severity"]
+        .as_object()
+        .unwrap()
+        .values()
+        .map(|count| count.as_u64().unwrap())
+        .sum::<u64>();
+    assert_eq!(severity, total);
+    let token = first["coverage"]["continuation_token"].as_str().unwrap();
+    let mut next = options.clone();
+    next["continuation_token"] = json!(token);
+    let reply = tool(&fixture, Some(&path), "get_context_pack", next.clone());
+    assert_eq!(reply["isError"], false, "{reply}");
+    let page = &reply["structuredContent"];
+    assert_eq!(page["coverage"]["matched_events"], total);
+    assert_eq!(page["coverage"]["candidate_events"], total - 10_000);
+    assert!(page["coverage"].get("continuation_token").is_none());
+    let timeline = page["timeline"].as_array().unwrap();
+    assert!(!timeline.is_empty());
+    assert!(timeline.iter().all(|event| {
+        event["ref"]
+            .as_str()
+            .unwrap()
+            .rsplit('/')
+            .next()
+            .unwrap()
+            .parse::<u64>()
+            .unwrap()
+            > 10_000
+    }));
+    next["where"] = json!("level >= ERROR");
+    let rejected = tool(&fixture, Some(&path), "get_context_pack", next);
+    assert_eq!(rejected["isError"], true);
+}
+
+#[test]
+fn multi_source_context_merge_is_deterministic() {
+    let fixture = Fixture::new();
+    let roots = fixture.0.join("roots");
+    fs::create_dir(&roots).unwrap();
+    demo(&roots.join("a"), "10");
+    demo(&roots.join("b"), "15");
+    let config = fixture.0.join("config");
+    fs::create_dir(&config).unwrap();
+    fs::write(
+        config.join("config.json"),
+        json!({
+            "format":"latticelog.config", "version":1, "roots":[roots],
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let args = json!({"source":["a", "b"], "max_events":6, "max_groups":2});
+    let first = tool(&fixture, None, "get_context_pack", args.clone());
+    assert_eq!(first["isError"], false, "{first}");
+    let second = tool(&fixture, None, "get_context_pack", args);
+    assert_eq!(first["structuredContent"], second["structuredContent"]);
+    let page = &first["structuredContent"];
+    assert_eq!(page["sources"].as_array().unwrap().len(), 2);
+    assert!(page["timeline"].as_array().unwrap().len() <= 6);
+    assert!(
+        page["timeline"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|event| event["source"].is_string())
+    );
+    assert!(
+        page["relations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|relation| relation["source"].is_string())
+    );
 }
 
 #[test]
