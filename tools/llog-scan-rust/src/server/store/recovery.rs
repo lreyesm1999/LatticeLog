@@ -15,7 +15,10 @@ pub(super) enum SegmentAccess {
     Sealed,
     Recover,
     Read,
+    /// The footer when there is one, else the records.
     Indexed,
+    /// The footer; a segment without one is an error.
+    Footer,
 }
 
 pub(super) type RelayCursors = HashMap<String, (u64, u64)>;
@@ -67,6 +70,7 @@ pub(super) fn scan_segment(
         blocks: Log::default(),
         contexts: Contexts::default(),
         totals: None,
+        footer_crc: 0,
         length: 40,
         created: i64::from_le_bytes(header[28..36].try_into().unwrap()),
     };
@@ -79,16 +83,17 @@ pub(super) fn scan_segment(
     } else {
         None
     };
-    if footer.is_none() && access == SegmentAccess::Sealed {
+    if footer.is_none() && matches!(access, SegmentAccess::Sealed | SegmentAccess::Footer) {
         return Err(invalid("only the newest segment may need tail recovery"));
     }
     if footer.is_some_and(|offset| !(40..=length - 44).contains(&offset)) {
         return Err(invalid("invalid footer bounds"));
     }
-    if access == SegmentAccess::Indexed
+    if matches!(access, SegmentAccess::Indexed | SegmentAccess::Footer)
         && let Some(offset) = footer
     {
-        let index = read_index(&mut input, scanner, offset, length)?;
+        let (index, footer_crc) = read_index(&mut input, scanner, offset, length)?;
+        segment.footer_crc = footer_crc;
         let schemas = &mut segment.schemas;
         let contexts = &mut segment.contexts;
         // Records of a sealed segment are decoded with the footer's catalog copy (format 3.6); without one the
@@ -124,6 +129,7 @@ pub(super) fn scan_segment(
     let mut last_sequence = 0;
     let mut received = HashMap::new();
     let mut link_keys = HashSet::new();
+    let mut block_index = sidecar::Builder::default();
     let schemas = &mut segment.schemas;
     let contexts = &mut segment.contexts;
     let end = footer.unwrap_or(length);
@@ -166,6 +172,7 @@ pub(super) fn scan_segment(
                 entry.last = block.rows.last().unwrap().sequence;
                 if footer.is_none() && access == SegmentAccess::Recover {
                     block.collect_link_keys(&block.rows, &mut link_keys);
+                    block_index.add(entry.offset, entry.length, &block, &block.rows, schemas)?;
                 }
                 last_sequence = entry.last;
                 if let Some((_, upstream)) = &mut recovery {
@@ -208,7 +215,8 @@ pub(super) fn scan_segment(
         if offset != segment.length {
             return Err(invalid("footer missing record frames"));
         }
-        let index = read_index(&mut input, scanner, offset, length)?;
+        let (index, footer_crc) = read_index(&mut input, scanner, offset, length)?;
+        segment.footer_crc = footer_crc;
         if index.entries.len() != segment.blocks.len()
             || index
                 .entries
@@ -256,6 +264,9 @@ pub(super) fn scan_segment(
         file.set_len(segment.length)?;
         file.seek(SeekFrom::Start(segment.length))?;
         append_footer(&mut file, &mut segment, &link_keys)?;
+        if let Err(error) = block_index.write(&segment) {
+            eprintln!("block index of segment {id}: {error}");
+        }
     }
     Ok(segment)
 }
@@ -292,11 +303,31 @@ pub(super) fn read_index(
     scanner: &mut Scanner,
     offset: u64,
     length: u64,
-) -> Result<Index> {
+) -> Result<(Index, u32)> {
     input.seek(SeekFrom::Start(offset))?;
     let frame = Frame::read(input)?;
     if frame.kind != 15 || offset + 24 + frame.stored as u64 != length - 20 {
         return Err(invalid("invalid footer frame"));
     }
-    Index::read(scanner.payload(input, &frame)?, offset)
+    Ok((
+        Index::read(scanner.payload(input, &frame)?, offset)?,
+        frame.crc,
+    ))
+}
+
+/// Opens a sealed segment from its footer when its records have nothing to add: none came through the ingest protocol,
+/// or the checkpoint already covers them. Block contents are verified when they are read (and by `verify`).
+pub(super) fn open_indexed(path: &Path, scanner: &mut Scanner, checkpoint: u64) -> Option<Segment> {
+    let segment = scan_segment(path, SegmentAccess::Footer, scanner, None).ok()?;
+    let covered = segment
+        .blocks
+        .iter()
+        .rev()
+        .find(|entry| entry.kind == 3)
+        .is_none_or(|entry| entry.last <= checkpoint)
+        || segment
+            .contexts
+            .iter()
+            .all(|context| context.provenance.is_none());
+    covered.then_some(segment)
 }

@@ -59,10 +59,12 @@ pub fn stage_rewrite(
         contexts: Contexts::default(),
         blocks: Log::default(),
         totals: None,
+        footer_crc: 0,
         length: 40,
         created,
     };
     let mut keys = HashSet::new();
+    let mut block_index = sidecar::Builder::default();
     let mut schemas = HashMap::new();
     let mut contexts = HashMap::new();
     let mut record_count = 0;
@@ -159,6 +161,13 @@ pub fn stage_rewrite(
                     &context_refs,
                 );
                 entry.last = decoded.block.rows.last().unwrap().sequence;
+                block_index.add(
+                    entry.offset,
+                    entry.length,
+                    &decoded.block,
+                    &decoded.block.rows,
+                    &decoded.schemas,
+                )?;
                 push_frame(&mut segment, entry);
                 decoded
                     .block
@@ -180,6 +189,9 @@ pub fn stage_rewrite(
         &mut HashMap::new(),
         None,
     )?;
+    if let Err(error) = block_index.write(&segment) {
+        eprintln!("block index of segment {}: {error}", segment.id);
+    }
     Ok(StagedRewrite {
         segment,
         records: record_count,

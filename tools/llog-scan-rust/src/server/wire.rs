@@ -373,6 +373,16 @@ pub fn read_contexts(contexts: &mut Contexts, bytes: &mut Bytes<'_>) -> Result<(
     Ok(())
 }
 
+/// The key of the footer's id filter (llog-format-v0.md, 7.2).
+pub fn link_hash(kind: u8, text: &str) -> u64 {
+    [kind, b':']
+        .into_iter()
+        .chain(text.bytes())
+        .fold(0xcbf29ce484222325, |h, b| {
+            (h ^ u64::from(b)).wrapping_mul(0x100000001b3)
+        })
+}
+
 pub struct Block<'a> {
     codec: u8,
     dictionary_bytes: &'a [u8],
@@ -501,6 +511,11 @@ impl<'a> Links<'a> {
 impl Row<'_> {
     pub fn schema_reference(&self) -> usize {
         self.schema
+    }
+
+    /// Equal for two consecutive records with the same trace, span, operation and correlation ids.
+    pub fn link_reference(&self) -> Option<usize> {
+        self.links
     }
 
     pub fn template<'a>(&self, schemas: &'a Schemas) -> Option<&'a str> {
@@ -885,13 +900,7 @@ impl<'a> Block<'a> {
                 (b'c', links.operations[2]),
             ] {
                 if let Some(text) = text {
-                    let h = [kind, b':']
-                        .into_iter()
-                        .chain(text.bytes())
-                        .fold(0xcbf29ce484222325u64, |h, b| {
-                            (h ^ u64::from(b)).wrapping_mul(0x100000001b3)
-                        });
-                    keys.insert(h);
+                    keys.insert(link_hash(kind, text));
                 }
             }
         }
@@ -1198,6 +1207,19 @@ impl<'a> WireValue<'a> {
             payload: &start[..start.len() - data.0.len()],
             dict,
         })
+    }
+
+    /// The text of a UTF-8 string value.
+    pub fn plain_text(&self) -> Result<&'a str> {
+        let mut bytes = Bytes(self.payload);
+        match (self.tag, self.dict) {
+            (6, _) => utf8(&mut bytes),
+            (15, Some(dict)) => dict
+                .get(bytes.var()? as usize)
+                .copied()
+                .ok_or_else(|| invalid("invalid text reference")),
+            _ => Err(invalid("not a UTF-8 string value")),
+        }
     }
 
     pub fn display(self) -> Result<String> {

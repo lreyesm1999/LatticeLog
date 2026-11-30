@@ -29,6 +29,7 @@ mod backup;
 mod encoding;
 mod recovery;
 mod rewrite;
+pub mod sidecar;
 
 pub use backup::*;
 use encoding::*;
@@ -277,6 +278,8 @@ pub struct Segment {
     /// Footer totals, for segments opened from their index.
     totals: Option<Arc<Totals>>,
     length: u64,
+    /// Checksum of the footer payload; identifies a sealed segment's contents to its block index.
+    footer_crc: u32,
     created: i64,
     lease: Arc<SegmentLease>,
 }
@@ -298,15 +301,22 @@ impl SegmentLease {
 impl Drop for SegmentLease {
     fn drop(&mut self) {
         if *self.retired.get_mut()
-            && let Err(error) = fs::remove_file(&self.path)
-            && error.kind() != io::ErrorKind::NotFound
         {
-            eprintln!("retired segment cleanup deferred until restart: {error}");
+            sidecar::remove(&self.path);
+            if let Err(error) = fs::remove_file(&self.path)
+                && error.kind() != io::ErrorKind::NotFound
+            {
+                eprintln!("retired segment cleanup deferred until restart: {error}");
+            }
         }
     }
 }
 
 impl Segment {
+    pub(super) fn totals(&self) -> Option<&Totals> {
+        self.totals.as_deref()
+    }
+
     pub fn records(&self) -> u64 {
         self.blocks
             .iter()
@@ -554,6 +564,7 @@ struct Active {
     schema_refs: HashMap<Arc<[u8]>, usize>,
     context_refs: HashMap<(usize, Vec<u8>), usize>,
     link_keys: HashSet<u64>,
+    index: sidecar::Builder,
     directory_synced: bool,
     dirty: bool,
 }
@@ -634,16 +645,23 @@ impl Store {
         let after = checkpoint.as_ref().map_or(0, |saved| saved.sequence);
         let mut scanner = Scanner::default();
         for (i, path) in paths.iter().enumerate() {
-            let segment = recover_segment(
-                path,
-                i + 1 == paths.len(),
-                &mut scanner,
-                &mut cursors,
-                Some((&mut upstream, after)),
-            )?;
+            let segment = match open_indexed(path, &mut scanner, after) {
+                Some(segment) => segment,
+                None => recover_segment(
+                    path,
+                    i + 1 == paths.len(),
+                    &mut scanner,
+                    &mut cursors,
+                    Some((&mut upstream, after)),
+                )?,
+            };
             snapshot.segments.push(Arc::new(segment));
         }
         order_snapshot(&mut snapshot)?;
+        sidecar::remove_orphans(
+            dir,
+            &snapshot.segments.iter().map(|segment| segment.id).collect(),
+        );
         if let Some(checkpoint) = checkpoint {
             snapshot.last = snapshot.last.max(checkpoint.sequence);
             for (producer, through) in checkpoint.producers {
@@ -802,6 +820,7 @@ impl Store {
                     contexts: Contexts::default(),
                     blocks: Log::default(),
                     totals: None,
+                    footer_crc: 0,
                     length: 40,
                     created,
                 }),
@@ -809,6 +828,7 @@ impl Store {
                 schema_refs: HashMap::new(),
                 context_refs: HashMap::new(),
                 link_keys: HashSet::new(),
+                index: sidecar::Builder::default(),
                 directory_synced: false,
                 dirty: false,
             });
@@ -904,6 +924,9 @@ impl Store {
             let data = frame(3, block.output_codec(), rows.len() as u32, &records)?;
             let mut entry = Entry::new(offset, data.len() as u64, 3, rows.len() as u32);
             entry.records(rows, first, &schemas, catalog, &remap);
+            active
+                .index
+                .add(entry.offset, entry.length, &block, rows, &schemas)?;
             offset += data.len() as u64;
             first = first.wrapping_add(rows.len() as u64);
             frames.push((entry, data));
@@ -1028,6 +1051,15 @@ impl Store {
                 return Err(error);
             }
             publish(&self.catalog, &active.segment, self.last);
+            // Both files only save work later: without them queries read more blocks and the next open more records.
+            if let Err(error) = active.index.write(&active.segment) {
+                eprintln!("block index of segment {}: {error}", active.segment.id);
+            }
+            if !self.cursors.is_empty()
+                && let Err(error) = self.write_checkpoint()
+            {
+                eprintln!("ingest checkpoint: {error}");
+            }
         }
         Ok(())
     }
@@ -1070,6 +1102,7 @@ impl Store {
         )?;
         for path in [
             rewrite.path.with_extension("llog.tmp"),
+            sidecar::index_path(&rewrite.path)?,
             rewrite.path.clone(),
         ] {
             if let Err(error) = fs::remove_file(path)
@@ -1135,6 +1168,11 @@ impl Store {
         }
         self.sync()?;
         self.publish_active();
+        self.write_checkpoint()
+    }
+
+    /// Saves the ingest cursors for everything stored so far, which must already be durable.
+    fn write_checkpoint(&self) -> Result<()> {
         let cursors: BTreeMap<_, _> = self
             .cursors
             .iter()

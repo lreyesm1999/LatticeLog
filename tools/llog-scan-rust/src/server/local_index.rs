@@ -113,6 +113,11 @@ pub fn refresh(store: &Path, checkpoint: &Path, paths: &[PathBuf]) -> Result<u64
     if paths.is_empty() {
         return Ok(0);
     }
+    // Most passes find nothing new. Deciding that needs only the checkpoint and the ends of the files: a writer that
+    // changes either meanwhile is doing this pass's work.
+    if store.join("STORE.json").is_file() && unchanged(checkpoint, paths).unwrap_or(false) {
+        return Ok(0);
+    }
     // The writer lock protects the checkpoint, including two clients using different executables.
     let mut store = Store::open(store, StoreOptions::SERVER)?;
     let mut progress = Checkpoint::read(checkpoint)?;
@@ -254,6 +259,30 @@ pub fn refresh(store: &Path, checkpoint: &Path, paths: &[PathBuf]) -> Result<u64
     }
     store.finish()?;
     Ok(total)
+}
+
+fn unchanged(checkpoint: &Path, paths: &[PathBuf]) -> Result<bool> {
+    let progress = Checkpoint::read(checkpoint)?;
+    if progress.pending.is_some() {
+        return Ok(false);
+    }
+    for path in paths {
+        let mut file = match File::open(path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        let size = file.metadata()?.len();
+        let known = progress
+            .files
+            .iter()
+            .find(|state| same_path(&state.path, path) && continues(state, &mut file, size));
+        let offset = known.map_or(0, |state| state.offset);
+        if last_newline(&mut file, offset, size)? > offset {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 fn same_path(a: &Path, b: &Path) -> bool {

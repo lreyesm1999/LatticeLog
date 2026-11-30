@@ -68,10 +68,6 @@ impl<T> Log<T> {
         self.storage.as_ref()?.chunks[chunk].get()?[offset].get()
     }
 
-    pub fn last(&self) -> Option<&T> {
-        self.get(self.len.checked_sub(1)?)
-    }
-
     pub fn iter(
         &self,
     ) -> impl DoubleEndedIterator<Item = &T> + ExactSizeIterator + Clone + use<'_, T> {

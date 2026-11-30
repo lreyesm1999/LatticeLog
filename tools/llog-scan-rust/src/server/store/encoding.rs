@@ -55,6 +55,7 @@ pub(super) fn append_footer(
     keys: &HashSet<u64>,
 ) -> Result<()> {
     let footer = frame(15, 0, 0, &footer(segment, keys))?;
+    segment.footer_crc = crate::le32(&footer[16..20]);
     let mut out = Vec::with_capacity(footer.len() + 20);
     out.extend_from_slice(&footer);
     out.extend(segment.length.to_le_bytes());

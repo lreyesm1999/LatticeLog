@@ -31,7 +31,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::Sha256;
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fs::{self, File, OpenOptions},
     io::{self, BufReader, Seek, SeekFrom, Write},
     net::{Ipv4Addr, SocketAddr},
@@ -951,6 +951,7 @@ fn search_document(
         coverage["partial_reason"] = json!(reason);
     }
     let filter = scope.filter.clone();
+    let range = scope.since.is_some() || scope.until.is_some();
     if truncated {
         coverage["next_cursor"] = json!(encode_cursor(&Cursor {
             after: last,
@@ -964,13 +965,26 @@ fn search_document(
             "records_decoded": stats.records, "segments_total": snapshot.segments.len(), "segments_scanned": stats.segments,
             "blocks_scanned": stats.blocks, "blocks_pruned": stats.pruned,
             "active_blocks_pruned": stats.active_pruned, "active_segments_indexed": stats.active_indexed,
+            "pruned_by": stats.pruned_by, "bytes_read": stats.bytes_read,
+            "bytes_decompressed": stats.bytes_decompressed, "index_bytes_read": stats.index_bytes,
+            "segments_without_block_index": stats.unindexed,
             "elapsed_ms": start.elapsed().as_secs_f64() * 1000.0,
         }
     });
     if display.explain {
         reply["plan"] = json!(
-            "Prune by time and sequence ranges. Use sealed block severity, event, and service summaries when the predicate permits. Evaluate the complete predicate on candidate records."
+            "Prune by time and sequence ranges. Use sealed block severity, event, and service summaries, the segment id filter and the block index when the predicate permits. Evaluate the complete predicate on candidate records."
         );
+        let mut conditions: Vec<_> = query::Predicate::parse(&filter)
+            .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, "invalid_query", e))?
+            .explain()
+            .into_iter()
+            .map(|(condition, index)| json!({"condition": condition, "index": index}))
+            .collect();
+        if range {
+            conditions.push(json!({"condition": "since/until", "index": "time range of each block"}));
+        }
+        reply["explain"] = json!({"index_used": display.use_index, "conditions": conditions});
     }
     Ok(reply)
 }
@@ -985,6 +999,21 @@ struct ScanStats {
     active_indexed: u64,
     includes_active: bool,
     partial: Option<&'static str>,
+    /// Blocks skipped, by the index that ruled them out.
+    pruned_by: BTreeMap<&'static str, u64>,
+    bytes_read: u64,
+    bytes_decompressed: u64,
+    index_bytes: u64,
+    /// Sealed segments whose block index was wanted but is missing or stale.
+    unindexed: u64,
+}
+
+impl ScanStats {
+    fn prune(&mut self, reason: &'static str, sealed: bool) {
+        self.pruned += 1;
+        self.active_pruned += u64::from(!sealed);
+        *self.pruned_by.entry(reason).or_default() += 1;
+    }
 }
 
 fn walk(
@@ -1021,6 +1050,21 @@ fn walk_configured(
                 }
         };
         let mut input = None;
+        if use_index
+            && segment
+                .totals()
+                .and_then(|totals| totals.bloom.as_ref())
+                .is_some_and(|bloom| predicate.rules_out_segment(bloom))
+        {
+            let blocks = segment.blocks.iter().filter(candidate).count() as u64;
+            if blocks != 0 {
+                stats.pruned += blocks;
+                *stats.pruned_by.entry("segment_id_filter").or_default() += blocks;
+            }
+            continue;
+        }
+        let wants_index = use_index && segment.sealed && predicate.uses_block_index();
+        let mut block_index = None;
         if !segment.sealed && segment.blocks.iter().any(|entry| candidate(&entry)) {
             stats.includes_active = true;
             stats.active_indexed += 1;
@@ -1030,14 +1074,31 @@ fn walk_configured(
                 stats.partial = Some("query timed out");
                 break 'segments;
             }
-            if use_index
-                && (scope.since.is_some_and(|since| entry.max < since)
-                    || scope.until.is_some_and(|until| entry.min > until)
-                    || !predicate.may_match(entry, segment.sealed))
-            {
-                stats.pruned += 1;
-                stats.active_pruned += u64::from(!segment.sealed);
-                continue;
+            if use_index {
+                let outside = scope.since.is_some_and(|since| entry.max < since)
+                    || scope.until.is_some_and(|until| entry.min > until);
+                let mut reason = if outside {
+                    Some("time")
+                } else {
+                    predicate.rules_out(entry, segment.sealed, None)
+                };
+                if reason.is_none() && wants_index {
+                    let index = block_index.get_or_insert_with(|| {
+                        let index = store::sidecar::BlockIndex::load(segment);
+                        match &index {
+                            Some(index) => stats.index_bytes += index.bytes,
+                            None => stats.unindexed += 1,
+                        }
+                        index
+                    });
+                    reason = index.as_ref().and_then(|index| {
+                        predicate.rules_out(entry, true, index.block(entry).as_ref())
+                    });
+                }
+                if let Some(reason) = reason {
+                    stats.prune(reason, segment.sealed);
+                    continue;
+                }
             }
             if stats.records + u64::from(entry.count) > MAX_SCANNED {
                 stats.partial = Some("scan limit of 20000000 records reached");
@@ -1073,6 +1134,8 @@ fn walk_configured(
             .map_err(ApiError::storage)?;
             stats.records += u64::from(frame.records);
             stats.blocks += 1;
+            stats.bytes_read += entry.length;
+            stats.bytes_decompressed += frame.decoded as u64;
             for row in ordered(&block.rows, scope.descending) {
                 if row.sequence > cursor.watermark
                     || (if scope.descending {
@@ -1247,6 +1310,43 @@ mod ingest_commit_tests {
         let status = namespace.writer.lock().unwrap().status();
         assert_eq!(status["records_stored"], 3);
         assert_eq!(status["flushes"], 2);
+    }
+
+    #[test]
+    fn cursors_survive_a_restart_with_and_without_the_checkpoint() {
+        for checkpoint in [true, false] {
+            let (fixture, namespace) = Fixture::open();
+            let store = |id: u8| {
+                let batch = batch(id);
+                let mut writer = namespace.writer.lock().unwrap();
+                writer.append(&batch, batch.block().unwrap(), false, 0)
+            };
+            assert_eq!(store(1).unwrap()["status"], "stored");
+            namespace.writer.lock().unwrap().finish().unwrap();
+            // Producer 2 is only in the active segment when the process stops without sealing it.
+            assert_eq!(store(2).unwrap()["status"], "stored");
+            drop(namespace);
+            let saved = fixture.0.join("INGEST-CHECKPOINT.json");
+            assert!(saved.is_file());
+            if !checkpoint {
+                fs::remove_file(saved).unwrap();
+            }
+            let reopened = Namespace::open("ingest", &fixture.0, StoreOptions::SERVER).unwrap();
+            assert_eq!(reopened.snapshot().last, 2);
+            let mut writer = reopened.writer.lock().unwrap();
+            for id in [1, 2] {
+                let batch = batch(id);
+                let ack = writer
+                    .append(&batch, batch.block().unwrap(), false, 0)
+                    .unwrap();
+                assert_eq!(ack["status"], "duplicate", "checkpoint {checkpoint}");
+            }
+            let batch = batch(3);
+            let ack = writer
+                .append(&batch, batch.block().unwrap(), false, 0)
+                .unwrap();
+            assert_eq!(ack["server_seq_first"], "3");
+        }
     }
 
     #[tokio::test]

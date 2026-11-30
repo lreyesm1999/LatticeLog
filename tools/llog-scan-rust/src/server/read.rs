@@ -1,6 +1,6 @@
 use super::{
     ApiError, ApiResult, Cursor, Scope, SearchQuery, Server, Snapshot, auth::READ, now_nanos,
-    parse_time, query::Group, time_text, walk,
+    parse_time, query::Group, store::BlockNames, time_text, walk,
 };
 use axum::{
     Json,
@@ -102,6 +102,11 @@ pub(super) fn stats_document(
     let group = Group::parse(by).map_err(ApiError::invalid)?;
     let mut counts: HashMap<String, u64> = HashMap::new();
     let mut times = BTreeMap::new();
+    if bucket.is_none()
+        && let Some(counted) = index_counts(snapshot, &cursor, &group)
+    {
+        return Ok(stats_reply(by, counted, top, true, false));
+    }
     let stats = walk(snapshot, &cursor, timeout, |block, row, segment| {
         if let Some(width) = bucket {
             let key = row
@@ -114,34 +119,115 @@ pub(super) fn stats_document(
         }
         Ok(true)
     })?;
-    let (group_by, total, groups) = if let Some(width) = bucket {
+    let partial = stats.partial.is_some();
+    if let Some(width) = bucket {
         let total: u64 = times.values().sum();
         let groups: Vec<_> = times
             .into_iter()
             .map(|(time, count)| json!({"key": time_text(time), "count": count}))
             .collect();
-        (format!("time/{}", duration_text(width)), total, groups)
-    } else {
-        let total: u64 = counts.values().sum();
-        let mut ranked: Vec<_> = counts.into_iter().collect();
-        ranked.sort_unstable_by(|a, b| {
-            b.1.cmp(&a.1)
-                .then_with(|| a.0.encode_utf16().cmp(b.0.encode_utf16()))
-        });
-        (
-            by.to_owned(),
-            total,
-            ranked
-                .into_iter()
-                .take(top)
-                .map(|(key, count)| json!({"key": key, "count": count}))
-                .collect(),
-        )
+        return Ok(json!({
+            "group_by": format!("time/{}", duration_text(width)), "total": total,
+            "from_index_only": false, "partial": partial, "groups": groups,
+        }));
+    }
+    Ok(stats_reply(by, counts, top, false, partial))
+}
+
+fn stats_reply(
+    by: &str,
+    counts: HashMap<String, u64>,
+    top: usize,
+    indexed: bool,
+    partial: bool,
+) -> Value {
+    let total: u64 = counts.values().sum();
+    let mut ranked: Vec<_> = counts.into_iter().collect();
+    ranked.sort_unstable_by(|a, b| {
+        b.1.cmp(&a.1)
+            .then_with(|| a.0.encode_utf16().cmp(b.0.encode_utf16()))
+    });
+    let groups: Vec<_> = ranked
+        .into_iter()
+        .take(top)
+        .map(|(key, count)| json!({"key": key, "count": count}))
+        .collect();
+    json!({
+        "group_by": by, "total": total, "from_index_only": indexed, "partial": partial, "groups": groups,
+    })
+}
+
+/// Counts by event or severity from footers and block summaries, when they state exactly what a scan would count.
+fn index_counts(
+    snapshot: &Snapshot,
+    cursor: &Cursor,
+    group: &Group<'_>,
+) -> Option<HashMap<String, u64>> {
+    let scope = &cursor.scope;
+    let events = group.by_event();
+    let unfiltered = super::query::Predicate::parse(&scope.filter).is_ok_and(|p| p.unfiltered());
+    if !unfiltered
+        || scope.since.is_some()
+        || scope.until.is_some()
+        || !(events || group.by_level())
+    {
+        return None;
+    }
+    let mut counts: HashMap<String, u64> = HashMap::new();
+    let mut add = |key: String, count: u64| *counts.entry(key).or_default() += count;
+    // A record without an event name counts as "(none)". One with an empty name cannot be told apart here.
+    let mut add_events = |named: &mut dyn Iterator<Item = (&str, u64)>, records: u64| {
+        let mut left = records;
+        for (name, count) in named {
+            if name.is_empty() {
+                return None;
+            }
+            left = left.checked_sub(count)?;
+            add(name.to_owned(), count);
+        }
+        if left != 0 {
+            add("(none)".into(), left);
+        }
+        Some(())
     };
-    Ok(json!({
-        "group_by": group_by, "total": total,
-        "from_index_only": false, "partial": stats.partial.is_some(), "groups": groups,
-    }))
+    let mut levels = [0u64; 25];
+    for segment in &snapshot.segments {
+        if let Some(totals) = segment.totals() {
+            if events {
+                let mut named = totals
+                    .names
+                    .events
+                    .iter()
+                    .zip(&totals.events)
+                    .map(|((_, name), &count)| (name.as_str(), count));
+                add_events(&mut named, totals.levels.iter().sum())?;
+            }
+            for (sum, count) in levels.iter_mut().zip(totals.levels) {
+                *sum += count;
+            }
+            continue;
+        }
+        for block in segment.blocks.iter().filter(|block| block.kind == 3) {
+            let BlockNames::Counted { events: named, .. } = &block.names else {
+                return None;
+            };
+            if events {
+                let mut named = named
+                    .iter()
+                    .map(|((_, name), &count)| (name.as_str(), u64::from(count)));
+                add_events(&mut named, u64::from(block.count))?;
+            }
+            for (sum, count) in levels.iter_mut().zip(block.levels) {
+                *sum += u64::from(count);
+            }
+        }
+    }
+    if !events {
+        for (level, count) in levels.into_iter().enumerate().filter(|(_, n)| *n != 0) {
+            add(super::wire::severity_text(level as u8), count);
+        }
+    }
+    Some(counts)
 }
 
 pub fn duration_text(nanos: i64) -> String {

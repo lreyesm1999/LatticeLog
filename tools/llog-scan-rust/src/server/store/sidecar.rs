@@ -6,7 +6,7 @@
 //! result, and it can be rebuilt from the segment at any time.
 use super::*;
 use crate::server::wire::{Block, Row, WireValue};
-use std::{borrow::Cow, ops::Range};
+use std::ops::Range;
 
 const MAGIC: &[u8; 8] = b"LLIX\r\n\x1a\n";
 const VERSION: u16 = 1;
@@ -104,8 +104,8 @@ fn widen(value: f64, below: bool) -> f64 {
     }
 }
 
-struct Attribute<'a> {
-    name: Cow<'a, str>,
+struct Attribute {
+    name: String,
     kinds: u8,
     keys: KeySet,
     min: f64,
@@ -150,7 +150,7 @@ impl Builder {
         schemas: &Schemas,
     ) -> Result<()> {
         let mut links = KeySet::default();
-        let mut attributes: Vec<Attribute<'_>> = Vec::new();
+        let mut attributes: Vec<Attribute> = Vec::new();
         let mut complete = true;
         let mut buffer = Vec::with_capacity(128);
         let mut previous = None;
@@ -194,7 +194,7 @@ impl Builder {
                     }
                     None => {
                         attributes.push(Attribute {
-                            name: Cow::Owned(name.to_owned()),
+                            name: name.to_owned(),
                             kinds: 0,
                             keys: KeySet::default(),
                             min: f64::INFINITY,
@@ -216,7 +216,7 @@ impl Builder {
         offset: u64,
         stored: u64,
         mut keys: KeySet,
-        attributes: Option<Vec<Attribute<'_>>>,
+        attributes: Option<Vec<Attribute>>,
     ) {
         let budget = (stored as usize / BUDGET_SHARE).max(MIN_BUDGET) * 8 / BITS_PER_KEY;
         let mut flags = 0;
@@ -267,15 +267,14 @@ impl Builder {
         if let Some(attributes) = attributes {
             wire::var(out, attributes.len() as u64);
             for attribute in attributes {
-                let reference = match self.references.get(attribute.name.as_ref()) {
-                    Some(&reference) => reference,
-                    None => {
-                        self.references
-                            .insert(attribute.name.to_string(), self.names.len());
-                        self.names.push(attribute.name.to_string());
-                        self.names.len() - 1
-                    }
-                };
+                let next = self.names.len();
+                let reference = *self
+                    .references
+                    .entry(attribute.name)
+                    .or_insert_with_key(|name| {
+                        self.names.push(name.clone());
+                        next
+                    });
                 wire::var(out, reference as u64);
                 out.push(attribute.kinds);
                 if attribute.kinds & RANGED != 0 {
@@ -323,7 +322,7 @@ impl Builder {
     }
 }
 
-impl Attribute<'_> {
+impl Attribute {
     fn add(&mut self, value: WireValue<'_>, buffer: &mut Vec<u8>) -> Result<()> {
         let mut number = |number: f64, kinds: &mut u8| {
             if number.is_nan() {
@@ -407,7 +406,7 @@ pub(super) fn remove_orphans(store: &Path, live: &HashSet<u64>) {
     }
 }
 
-/// A numeric literal as the query compares it with every numeric kind.
+/// A query literal, by how it compares with stored values.
 #[derive(Clone, Copy)]
 pub enum Literal<'a> {
     /// A number and the text it was written as (which is what it is compared with against strings).
@@ -418,7 +417,7 @@ pub enum Literal<'a> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Range_ {
+pub enum Side {
     Below,
     Above,
 }
@@ -631,12 +630,12 @@ impl Probe<'_> {
     }
 
     /// Some record may hold a value below or above the number (bounds included).
-    pub fn reaches(&self, name: &str, side: Range_, value: f64) -> bool {
+    pub fn reaches(&self, name: &str, side: Side, value: f64) -> bool {
         match self.attribute(name) {
             Ok(None) => false,
             Ok(Some(attribute)) if attribute.kinds & RANGED != 0 => match side {
-                Range_::Below => attribute.min <= widen(value, false),
-                Range_::Above => attribute.max >= widen(value, true),
+                Side::Below => attribute.min <= widen(value, false),
+                Side::Above => attribute.max >= widen(value, true),
             },
             _ => true,
         }

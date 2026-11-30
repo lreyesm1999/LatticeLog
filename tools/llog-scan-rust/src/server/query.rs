@@ -1,5 +1,8 @@
 use super::{
-    store::{self, Entry},
+    store::{
+        self, Entry,
+        sidecar::{self, Key, Probe, Side},
+    },
     wire::{Block, Contexts, Row, Schemas, WireValue},
 };
 use crate::{Result, records::Bytes};
@@ -471,8 +474,35 @@ impl<'a> Predicate<'a> {
         Ok(Self(expr))
     }
 
-    pub fn may_match(&self, entry: &Entry, summaries: bool) -> bool {
-        self.0.may_match(entry, summaries)
+    /// Why no record of the block can match, or `None` when some may.
+    pub fn rules_out(
+        &self,
+        entry: &Entry,
+        summaries: bool,
+        index: Option<&Probe<'_>>,
+    ) -> Option<&'static str> {
+        self.0.rules_out(&BlockView {
+            entry,
+            summaries,
+            index,
+        })
+    }
+
+    /// Whether the segment's id filter rules out every record.
+    pub fn rules_out_segment(&self, bloom: &crate::index::Bloom) -> bool {
+        self.0.rules_out_segment(bloom)
+    }
+
+    /// Whether a block index could rule out blocks that the footer cannot.
+    pub fn uses_block_index(&self) -> bool {
+        self.0.uses_block_index()
+    }
+
+    /// Each condition and the index that can serve it, for `--explain`.
+    pub fn explain(&self) -> Vec<(String, &'static str)> {
+        let mut out = Vec::new();
+        self.0.explain(false, &mut out);
+        out
     }
 
     pub fn matches(
@@ -502,23 +532,35 @@ fn overlaps<T: Ord>(min: T, max: T, op: Op, value: T) -> bool {
     }
 }
 
-impl Expr<'_> {
-    fn may_match(&self, e: &Entry, summaries: bool) -> bool {
-        match self {
-            Self::And(parts) => parts.iter().all(|p| p.may_match(e, summaries)),
-            Self::Or(parts) => parts.iter().any(|p| p.may_match(e, summaries)),
-            Self::Compare(Field::Time, op, value) => {
-                value.time().is_none_or(|t| overlaps(e.min, e.max, *op, t))
-            }
-            Self::Compare(Field::Sequence, op, Literal::Int(n, _)) => {
-                overlaps(i128::from(e.first), i128::from(e.last), *op, i128::from(*n))
-            }
-            Self::Compare(Field::Sequence, op, Literal::Uint(n, _)) => {
-                overlaps(e.first, e.last, *op, *n)
-            }
-            Self::Compare(Field::Level, op, value) if summaries && e.level_summary => {
+/// What is known about a block without reading it.
+struct BlockView<'a> {
+    entry: &'a Entry,
+    summaries: bool,
+    index: Option<&'a Probe<'a>>,
+}
+
+impl BlockView<'_> {
+    fn rules_out(&self, field: &Field<'_>, op: Op, value: &Literal<'_>) -> Option<&'static str> {
+        let e = self.entry;
+        let (reason, possible) = match field {
+            Field::Time => (
+                "time",
+                value.time().is_none_or(|t| overlaps(e.min, e.max, op, t)),
+            ),
+            Field::Sequence => (
+                "sequence",
+                match value {
+                    Literal::Int(n, _) => {
+                        overlaps(i128::from(e.first), i128::from(e.last), op, i128::from(*n))
+                    }
+                    Literal::Uint(n, _) => overlaps(e.first, e.last, op, *n),
+                    _ => true,
+                },
+            ),
+            Field::Level if self.summaries && e.level_summary => (
+                "level_summary",
                 value.level().is_none_or(|v| {
-                    if *op == Op::Ge {
+                    if op == Op::Ge {
                         e.mask() >> v != 0
                     } else {
                         e.levels
@@ -526,20 +568,204 @@ impl Expr<'_> {
                             .enumerate()
                             .any(|(i, n)| *n != 0 && op.test((i as u8).cmp(&v)))
                     }
-                })
+                }),
+            ),
+            Field::Event if self.summaries && op == Op::Eq && is_text(value) => (
+                "event_summary",
+                e.names.has_event(value.text()).unwrap_or(true),
+            ),
+            Field::Service if self.summaries && op == Op::Eq && is_text(value) => (
+                "service_summary",
+                e.names.has_service(value.text()).unwrap_or(true),
+            ),
+            _ => return self.index_rules_out(field, op, value),
+        };
+        (!possible).then_some(reason)
+    }
+
+    fn index_rules_out(
+        &self,
+        field: &Field<'_>,
+        op: Op,
+        value: &Literal<'_>,
+    ) -> Option<&'static str> {
+        let index = self.index?;
+        match field {
+            Field::Attr(name) => {
+                if !index.has_attribute(name) {
+                    return Some("attribute_absent");
+                }
+                let literal = match value {
+                    Literal::Null => sidecar::Literal::Null,
+                    Literal::Bool(_) => sidecar::Literal::Bool,
+                    Literal::Text(text) => sidecar::Literal::Text(text),
+                    number => sidecar::Literal::Number(number.float()?, number.text()),
+                };
+                let side = match op {
+                    Op::Eq => {
+                        return (!index.equals(name, literal)).then_some("attribute_filter");
+                    }
+                    Op::Ne => return None,
+                    Op::Lt | Op::Le => Side::Below,
+                    Op::Gt | Op::Ge => Side::Above,
+                };
+                let sidecar::Literal::Number(number, _) = literal else {
+                    return None;
+                };
+                (!index.reaches(name, side, number)).then_some("attribute_range")
             }
-            Self::Compare(Field::Event, Op::Eq, v)
-                if summaries && !matches!(v, Literal::Null | Literal::Bool(_)) =>
-            {
-                e.names.has_event(v.text()).unwrap_or(true)
+            _ if op == Op::Eq && is_text(value) => {
+                let lower = value.text().to_ascii_lowercase();
+                let key = match field {
+                    Field::Trace => Key::Trace(&lower),
+                    Field::Operation => Key::Operation(value.text()),
+                    Field::Correlation => Key::Correlation(value.text()),
+                    Field::ExceptionType => Key::Exception(value.text()),
+                    _ => return None,
+                };
+                (!index.link(key)).then_some("id_filter")
             }
-            Self::Compare(Field::Service, Op::Eq, v)
-                if summaries && !matches!(v, Literal::Null | Literal::Bool(_)) =>
-            {
-                e.names.has_service(v.text()).unwrap_or(true)
-            }
-            _ => true,
+            _ => None,
         }
+    }
+}
+
+/// Literals that compare with text (by the way they were written).
+fn is_text(value: &Literal<'_>) -> bool {
+    !matches!(value, Literal::Null | Literal::Bool(_))
+}
+
+impl Expr<'_> {
+    fn rules_out(&self, block: &BlockView<'_>) -> Option<&'static str> {
+        match self {
+            Self::And(parts) => parts.iter().find_map(|part| part.rules_out(block)),
+            Self::Or(parts) => {
+                let mut reason = None;
+                for part in parts {
+                    reason = Some(part.rules_out(block)?);
+                }
+                reason
+            }
+            Self::Compare(field, op, value) => block.rules_out(field, *op, value),
+            Self::In(field, values) => {
+                let mut reason = None;
+                for value in values {
+                    reason = Some(block.rules_out(field, Op::Eq, value)?);
+                }
+                reason
+            }
+            Self::Exists(Field::Attr(name)) | Self::Match(Field::Attr(name), ..) => block
+                .index
+                .filter(|index| !index.has_attribute(name))
+                .map(|_| "attribute_absent"),
+            _ => None,
+        }
+    }
+
+    fn rules_out_segment(&self, bloom: &crate::index::Bloom) -> bool {
+        // The footer's filter predates the block index and has its own key format (llog-format-v0.md, 7.2).
+        let absent = |field: &Field<'_>, value: &Literal<'_>| {
+            let lower = value.text().to_ascii_lowercase();
+            let (kind, text) = match field {
+                Field::Trace => (b't', lower.as_str()),
+                Field::Operation => (b'o', value.text()),
+                Field::Correlation => (b'c', value.text()),
+                _ => return false,
+            };
+            is_text(value) && !bloom.may_contain(super::wire::link_hash(kind, text))
+        };
+        match self {
+            Self::And(parts) => parts.iter().any(|part| part.rules_out_segment(bloom)),
+            Self::Or(parts) => parts.iter().all(|part| part.rules_out_segment(bloom)),
+            Self::Compare(field, Op::Eq, value) => absent(field, value),
+            Self::In(field, values) => values.iter().all(|value| absent(field, value)),
+            _ => false,
+        }
+    }
+
+    fn uses_block_index(&self) -> bool {
+        match self {
+            Self::And(parts) | Self::Or(parts) => parts.iter().any(Self::uses_block_index),
+            Self::Compare(field, op, _) => match field {
+                Field::Attr(_) => true,
+                Field::Trace | Field::Operation | Field::Correlation | Field::ExceptionType => {
+                    *op == Op::Eq
+                }
+                _ => false,
+            },
+            Self::In(field, _) => matches!(
+                field,
+                Field::Attr(_)
+                    | Field::Trace
+                    | Field::Operation
+                    | Field::Correlation
+                    | Field::ExceptionType
+            ),
+            Self::Exists(Field::Attr(_)) | Self::Match(Field::Attr(_), ..) => true,
+            _ => false,
+        }
+    }
+
+    fn explain(&self, negated: bool, out: &mut Vec<(String, &'static str)>) {
+        let (text, index) = match self {
+            Self::True => return,
+            Self::And(parts) | Self::Or(parts) => {
+                for part in parts {
+                    part.explain(negated, out);
+                }
+                return;
+            }
+            Self::Not(part) => return part.explain(true, out),
+            Self::Compare(field, op, value) => (
+                format!("{field:?} {op:?} {}", value.text()),
+                match (field, op) {
+                    (Field::Time, _) => "time range of each block",
+                    (Field::Sequence, _) => "sequence range of each block",
+                    (Field::Level, _) => "severity summary of each block",
+                    (Field::Event | Field::Service, Op::Eq) => "name summary of each block",
+                    (Field::Trace | Field::Operation | Field::Correlation, Op::Eq) => {
+                        "id filter of the segment, then of each block"
+                    }
+                    (Field::ExceptionType, Op::Eq) => "id filter of each block",
+                    (Field::Attr(_), Op::Eq) => "attribute names, ranges and filter of each block",
+                    (Field::Attr(_), Op::Ne) => "attribute names of each block",
+                    (Field::Attr(_), _) => "attribute names and ranges of each block",
+                    _ => "none: no index covers this comparison",
+                },
+            ),
+            Self::In(field, values) => (
+                format!("{field:?} IN ({} values)", values.len()),
+                match field {
+                    Field::Event | Field::Service => "name summary of each block",
+                    Field::Level => "severity summary of each block",
+                    Field::Time | Field::Sequence => "range of each block",
+                    Field::Trace | Field::Operation | Field::Correlation => {
+                        "id filter of the segment, then of each block"
+                    }
+                    Field::ExceptionType => "id filter of each block",
+                    Field::Attr(_) => "attribute names, ranges and filter of each block",
+                    _ => "none: no index covers this field",
+                },
+            ),
+            Self::Exists(field) | Self::Match(field, ..) => (
+                match self {
+                    Self::Exists(_) => format!("EXISTS {field:?}"),
+                    _ => format!("{field:?} contains or starts with text"),
+                },
+                match field {
+                    Field::Attr(_) => "attribute names of each block",
+                    _ => "none: candidate records are read",
+                },
+            ),
+        };
+        out.push((
+            text,
+            if negated {
+                "none: a negated condition does not rule out blocks"
+            } else {
+                index
+            },
+        ));
     }
 
     fn matches(&self, record: &Record<'_, '_>) -> Result<bool> {
@@ -778,7 +1004,7 @@ fn compare_wire(w: WireValue<'_>, value: &Literal<'_>) -> Result<Option<Ordering
     })
 }
 
-fn uuid(s: &str) -> Option<[u8; 16]> {
+pub fn uuid(s: &str) -> Option<[u8; 16]> {
     let s = s.trim().trim_matches(['{', '}', '(', ')']);
     let mut digits = [0u8; 32];
     let mut count = 0;
@@ -895,6 +1121,14 @@ fn fold(ch: char) -> char {
 pub struct Group<'a>(Field<'a>);
 
 impl<'a> Group<'a> {
+    pub fn by_event(&self) -> bool {
+        self.0 == Field::Event
+    }
+
+    pub fn by_level(&self) -> bool {
+        self.0 == Field::Level
+    }
+
     pub fn parse(name: &'a str) -> ParseResult<Self> {
         Ok(Self(Field::parse(name, false)?))
     }
