@@ -108,11 +108,18 @@ pub(super) fn footer(segment: &Segment, keys: &HashSet<u64>) -> Vec<u8> {
     let mut events = BTreeMap::new();
     let mut services = BTreeSet::new();
     let mut levels = [0u64; 25];
-    for &block in &blocks {
-        for (key, &count) in &block.events {
+    let own: Vec<_> = blocks
+        .iter()
+        .map(|block| match &block.names {
+            BlockNames::Counted { events, services } => (events, services),
+            _ => unreachable!("a footer is written from blocks counted by this writer"),
+        })
+        .collect();
+    for (&block, (block_events, block_services)) in blocks.iter().zip(&own) {
+        for (key, &count) in *block_events {
             *events.entry(key).or_insert(0u64) += u64::from(count);
         }
-        services.extend(block.services.iter());
+        services.extend(block_services.iter());
         for (total, count) in levels.iter_mut().zip(block.levels) {
             *total += u64::from(count);
         }
@@ -139,7 +146,7 @@ pub(super) fn footer(segment: &Segment, keys: &HashSet<u64>) -> Vec<u8> {
         string(&mut out, name);
     }
     var(&mut out, segment.blocks.len() as u64);
-    for block in &segment.blocks {
+    for block in segment.blocks.iter() {
         var(&mut out, block.offset);
         var(&mut out, block.length);
         out.push(block.kind);
@@ -151,7 +158,7 @@ pub(super) fn footer(segment: &Segment, keys: &HashSet<u64>) -> Vec<u8> {
     }
     write_bloom(&mut out, keys);
     let mut catalog = Vec::new();
-    write_schemas(&mut catalog, &segment.schemas);
+    write_schemas(&mut catalog, segment.schemas.iter());
     var(&mut catalog, segment.contexts.len() as u64);
     for entry in segment.contexts.iter() {
         entry.write(&mut catalog);
@@ -164,15 +171,15 @@ pub(super) fn footer(segment: &Segment, keys: &HashSet<u64>) -> Vec<u8> {
 
     let mut summary = Vec::new();
     var(&mut summary, blocks.len() as u64);
-    for block in blocks {
+    for (block, (block_events, block_services)) in blocks.into_iter().zip(own) {
         var(&mut summary, u64::from(block.mask()));
         write_set(
             &mut summary,
-            events.keys().map(|key| block.events.contains_key(*key)),
+            events.keys().map(|key| block_events.contains_key(*key)),
         );
         write_set(
             &mut summary,
-            services.iter().map(|name| block.services.contains(*name)),
+            services.iter().map(|name| block_services.contains(*name)),
         );
     }
     var(&mut out, 1);
@@ -219,7 +226,10 @@ pub(super) fn write_set(out: &mut Vec<u8>, present: impl Iterator<Item = bool>) 
     }
 }
 
-pub(super) fn write_schemas(out: &mut Vec<u8>, schemas: &[Schema]) {
+pub(super) fn write_schemas<'a>(
+    out: &mut Vec<u8>,
+    schemas: impl ExactSizeIterator<Item = &'a Schema>,
+) {
     wire::var(out, schemas.len() as u64);
     for schema in schemas {
         out.extend_from_slice(&schema.encoded);

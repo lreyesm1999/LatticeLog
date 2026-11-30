@@ -63,9 +63,10 @@ pub(super) fn scan_segment(
         path: path.into(),
         lease: SegmentLease::new(path),
         sealed: false,
-        schemas: Arc::default(),
-        blocks: Vec::new(),
-        contexts: Arc::default(),
+        schemas: Schemas::default(),
+        blocks: Log::default(),
+        contexts: Contexts::default(),
+        totals: None,
         length: 40,
         created: i64::from_le_bytes(header[28..36].try_into().unwrap()),
     };
@@ -88,10 +89,13 @@ pub(super) fn scan_segment(
         && let Some(offset) = footer
     {
         let index = read_index(&mut input, scanner, offset, length)?;
-        let schemas = Arc::get_mut(&mut segment.schemas).unwrap();
-        let contexts = Arc::get_mut(&mut segment.contexts).unwrap();
+        let schemas = &mut segment.schemas;
+        let contexts = &mut segment.contexts;
+        // Records of a sealed segment are decoded with the footer's catalog copy (format 3.6); without one the
+        // catalog comes from its blocks.
+        let copied = read_catalog_copy(&index.totals, schemas, contexts)?;
         for entry in &index.entries {
-            if entry.kind != 3 {
+            if entry.kind != 3 && !copied {
                 input.seek(SeekFrom::Start(entry.offset))?;
                 let frame = Frame::read(&mut input)?;
                 if frame.kind != entry.kind || 24 + frame.stored as u64 != entry.length {
@@ -105,8 +109,14 @@ pub(super) fn scan_segment(
                 }
                 bytes.end()?;
             }
-            segment.blocks.push(Entry::from_index(entry));
+            segment
+                .blocks
+                .push(Entry::from_index(entry, &index.totals.names));
         }
+        segment.totals = Some(Arc::new(Totals {
+            catalog: None,
+            ..index.totals
+        }));
         segment.length = offset;
         segment.sealed = true;
         return Ok(segment);
@@ -114,8 +124,8 @@ pub(super) fn scan_segment(
     let mut last_sequence = 0;
     let mut received = HashMap::new();
     let mut link_keys = HashSet::new();
-    let schemas = Arc::get_mut(&mut segment.schemas).unwrap();
-    let contexts = Arc::get_mut(&mut segment.contexts).unwrap();
+    let schemas = &mut segment.schemas;
+    let contexts = &mut segment.contexts;
     let end = footer.unwrap_or(length);
     input.seek(SeekFrom::Start(40))?;
     while end - segment.length >= 24 {
@@ -203,7 +213,7 @@ pub(super) fn scan_segment(
             || index
                 .entries
                 .iter()
-                .zip(&segment.blocks)
+                .zip(segment.blocks.iter())
                 .any(|(index, block)| {
                     index.offset != block.offset
                         || index.length != block.length
@@ -248,6 +258,33 @@ pub(super) fn scan_segment(
         append_footer(&mut file, &mut segment, &link_keys)?;
     }
     Ok(segment)
+}
+
+fn read_catalog_copy(
+    totals: &Totals,
+    schemas: &mut Schemas,
+    contexts: &mut Contexts,
+) -> Result<bool> {
+    let Some((compression, decoded, stored)) = &totals.catalog else {
+        return Ok(false);
+    };
+    let mut plain = Vec::new();
+    let data = if *compression == 0 {
+        stored
+    } else {
+        flate2::read::DeflateDecoder::new(&stored[..])
+            .take(*decoded as u64 + 1)
+            .read_to_end(&mut plain)?;
+        &plain
+    };
+    if data.len() != *decoded {
+        return Err(invalid("footer catalog size mismatch"));
+    }
+    let mut bytes = Bytes(data);
+    read_schemas(schemas, &mut bytes)?;
+    read_contexts(contexts, &mut bytes)?;
+    bytes.end()?;
+    Ok(true)
 }
 
 pub(super) fn read_index(

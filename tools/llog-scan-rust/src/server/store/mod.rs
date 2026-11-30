@@ -1,8 +1,16 @@
 use super::{
-    hex, now_nanos, time_text,
-    wire::{self, BatchBlock, Context, Schema, read_contexts, read_schemas},
+    hex,
+    log::Log,
+    now_nanos, time_text,
+    wire::{self, BatchBlock, Context, Contexts, Schema, Schemas, read_contexts, read_schemas},
 };
-use crate::{Frame, Index, MAX_PAYLOAD, Result, Scanner, invalid, records::Bytes, valid_crc};
+use crate::{
+    Frame, Index, MAX_PAYLOAD, Result, Scanner,
+    index::{Members, Names, Totals},
+    invalid,
+    records::Bytes,
+    valid_crc,
+};
 use flate2::{Compression, write::DeflateEncoder};
 use serde_json::{Value, json};
 use std::{
@@ -70,7 +78,7 @@ fn order_snapshot(snapshot: &mut Snapshot) -> Result<()> {
     for block in snapshot
         .segments
         .iter()
-        .flat_map(|segment| &segment.blocks)
+        .flat_map(|segment| segment.blocks.iter())
         .filter(|block| block.kind == 3)
     {
         if block.first <= snapshot.last {
@@ -263,9 +271,11 @@ pub struct Segment {
     pub id: u64,
     pub path: PathBuf,
     pub sealed: bool,
-    pub schemas: Arc<Vec<Schema>>,
-    pub contexts: Arc<Vec<Context>>,
-    pub blocks: Vec<Entry>,
+    pub schemas: Schemas,
+    pub contexts: Contexts,
+    pub blocks: Log<Entry>,
+    /// Footer totals, for segments opened from their index.
+    totals: Option<Arc<Totals>>,
     length: u64,
     created: i64,
     lease: Arc<SegmentLease>,
@@ -328,7 +338,10 @@ impl Segment {
         if let Some(first) = blocks.first() {
             let last = blocks.last().unwrap();
             let records: u64 = blocks.iter().map(|b| u64::from(b.count)).sum();
-            let services: BTreeSet<_> = blocks.iter().flat_map(|b| &b.services).collect();
+            let mut services = BTreeSet::new();
+            for block in &blocks {
+                block.names.collect_services(&mut services);
+            }
             value["records"] = json!(records);
             value["first_seq"] = json!(first.first.to_string());
             value["last_seq"] = json!(last.last.to_string());
@@ -350,11 +363,88 @@ pub struct Entry {
     pub max: i64,
     pub first: u64,
     pub last: u64,
+    /// Records per severity, or only 0/1 presence when the block comes from a footer (`exact` false).
     pub levels: [u32; 25],
-    pub events: BTreeMap<(u32, String), u32>,
-    pub services: BTreeSet<String>,
-    pub name_summaries: bool,
+    pub exact: bool,
     pub level_summary: bool,
+    pub names: BlockNames,
+}
+
+/// Which events and services a block holds.
+#[derive(Clone)]
+pub enum BlockNames {
+    /// Counted from the records.
+    Counted {
+        events: BTreeMap<(u32, String), u32>,
+        services: BTreeSet<String>,
+    },
+    /// The footer's summary of the block.
+    Summary {
+        names: Arc<Names>,
+        events: Members,
+        services: Members,
+    },
+    /// A footer without summaries (formats 0.1 and 0.2).
+    Unknown,
+}
+
+impl BlockNames {
+    fn counted() -> Self {
+        Self::Counted {
+            events: BTreeMap::new(),
+            services: BTreeSet::new(),
+        }
+    }
+
+    /// `None` when the block's events are not known.
+    pub fn has_event(&self, wanted: &str) -> Option<bool> {
+        match self {
+            Self::Counted { events, .. } => {
+                Some(events.keys().any(|(_, name)| name.as_str() == wanted))
+            }
+            Self::Summary { names, events, .. } => Some(
+                names
+                    .events
+                    .iter()
+                    .enumerate()
+                    .any(|(i, (_, name))| name == wanted && events.contains(i)),
+            ),
+            Self::Unknown => None,
+        }
+    }
+
+    pub fn has_service(&self, wanted: &str) -> Option<bool> {
+        match self {
+            Self::Counted { services, .. } => Some(services.contains(wanted)),
+            Self::Summary {
+                names, services, ..
+            } => Some(
+                names
+                    .services
+                    .iter()
+                    .enumerate()
+                    .any(|(i, name)| name == wanted && services.contains(i)),
+            ),
+            Self::Unknown => None,
+        }
+    }
+
+    fn collect_services<'a>(&'a self, out: &mut BTreeSet<&'a str>) {
+        match self {
+            Self::Counted { services, .. } => out.extend(services.iter().map(String::as_str)),
+            Self::Summary {
+                names, services, ..
+            } => out.extend(
+                names
+                    .services
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| services.contains(*i))
+                    .map(|(_, name)| name.as_str()),
+            ),
+            Self::Unknown => {}
+        }
+    }
 }
 
 impl Entry {
@@ -369,10 +459,9 @@ impl Entry {
             first: 0,
             last: 0,
             levels: [0; 25],
-            events: BTreeMap::new(),
-            services: BTreeSet::new(),
-            name_summaries: true,
+            exact: true,
             level_summary: true,
+            names: BlockNames::counted(),
         }
     }
 
@@ -380,8 +469,8 @@ impl Entry {
         &mut self,
         rows: &[wire::Row<'_>],
         first: u64,
-        schemas: &[Schema],
-        contexts: &[Context],
+        schemas: &Schemas,
+        contexts: &Contexts,
         remap: &[usize],
     ) {
         self.min = i64::MAX;
@@ -390,6 +479,7 @@ impl Entry {
         self.last = first + rows.len() as u64 - 1;
         // Intern borrowed names per block, then own only the distinct entries.
         let mut counts = BTreeMap::new();
+        let mut services = BTreeSet::new();
         for row in rows {
             self.min = self.min.min(row.timestamp);
             self.max = self.max.max(row.timestamp);
@@ -406,24 +496,35 @@ impl Entry {
                 remap[row.context]
             };
             if let Some(service) = service(contexts, reference)
-                && !self.services.contains(service)
+                && !services.contains(service)
             {
-                self.services.insert(service.into());
+                services.insert(service.to_owned());
             }
         }
-        self.events = counts
-            .into_iter()
-            .map(|((id, name), n)| ((id, name.into()), n))
-            .collect();
+        self.names = BlockNames::Counted {
+            events: counts
+                .into_iter()
+                .map(|((id, name), n)| ((id, name.into()), n))
+                .collect(),
+            services,
+        };
     }
 
-    fn from_index(entry: &crate::index::Entry) -> Self {
+    fn from_index(entry: &crate::index::Entry, names: &Arc<Names>) -> Self {
         let mut block = Self::new(entry.offset, entry.length, entry.kind, entry.records);
         block.min = entry.min;
         block.max = entry.max;
         block.first = entry.first;
         block.last = entry.last;
-        block.name_summaries = false;
+        block.exact = false;
+        block.names = match &entry.sets {
+            Some((events, services)) => BlockNames::Summary {
+                names: names.clone(),
+                events: events.clone(),
+                services: services.clone(),
+            },
+            None => BlockNames::Unknown,
+        };
         block.level_summary = entry.mask.is_some();
         if let Some(mask) = entry.mask {
             for (severity, count) in block.levels.iter_mut().enumerate() {
@@ -441,7 +542,7 @@ impl Entry {
     }
 }
 
-pub fn service(contexts: &[Context], reference: usize) -> Option<&str> {
+pub fn service(contexts: &Contexts, reference: usize) -> Option<&str> {
     reference
         .checked_sub(1)
         .and_then(|i| contexts[i].service.as_deref())
@@ -697,9 +798,10 @@ impl Store {
                     lease: SegmentLease::new(&path),
                     path,
                     sealed: false,
-                    schemas: Arc::default(),
-                    contexts: Arc::default(),
-                    blocks: Vec::new(),
+                    schemas: Schemas::default(),
+                    contexts: Contexts::default(),
+                    blocks: Log::default(),
+                    totals: None,
                     length: 40,
                     created,
                 }),
@@ -726,31 +828,29 @@ impl Store {
         if !schemas.is_empty() {
             schema_remap.reserve(schemas.len() + 1);
             schema_remap.push(0);
-            for schema in &schemas {
+            for schema in schemas.iter() {
                 let reference = *active
                     .schema_refs
                     .entry(schema.encoded.clone())
                     .or_insert_with(|| {
-                        let catalog = Arc::make_mut(&mut seg.schemas);
-                        catalog.push(schema.clone());
-                        catalog.len()
+                        seg.schemas.push(schema.clone());
+                        seg.schemas.len()
                     });
                 schema_remap.push(reference);
             }
         }
-        let new_schemas = &seg.schemas[schema_start..];
-        let schema_count = new_schemas.len() as u32;
-        let schema_frame = if new_schemas.is_empty() {
+        let schema_count = (seg.schemas.len() - schema_start) as u32;
+        let schema_frame = if schema_count == 0 {
             Vec::new()
         } else {
             let mut bytes = Vec::new();
-            write_schemas(&mut bytes, new_schemas);
+            write_schemas(&mut bytes, seg.schemas.iter().skip(schema_start));
             frame(1, 0, schema_count, &bytes)?
         };
-        let catalog = Arc::make_mut(&mut seg.contexts);
+        let catalog = &mut seg.contexts;
         let catalog_start = catalog.len();
         let mut parents = vec![0];
-        for mut ctx in contexts {
+        for mut ctx in contexts.iter().cloned() {
             ctx.parent = parents[ctx.parent];
             let key = (ctx.parent, ctx.fields.clone());
             let reference = *active.context_refs.entry(key).or_insert_with(|| {
@@ -779,22 +879,22 @@ impl Store {
             parents
         };
         let mut ctx_bytes = Vec::new();
-        let new_contexts = &catalog[catalog_start..];
-        wire::var(&mut ctx_bytes, new_contexts.len() as u64);
-        for context in new_contexts {
+        let new_contexts = catalog.len() - catalog_start;
+        wire::var(&mut ctx_bytes, new_contexts as u64);
+        for context in catalog.iter().skip(catalog_start) {
             context.write(&mut ctx_bytes);
         }
-        let ctx = if new_contexts.is_empty() {
+        let ctx = if new_contexts == 0 {
             Vec::new()
         } else {
-            frame(2, 0, new_contexts.len() as u32, &ctx_bytes)?
+            frame(2, 0, new_contexts as u32, &ctx_bytes)?
         };
         let context_offset = seg.length + schema_frame.len() as u64;
         let ctx_entry = Entry::new(
             context_offset,
             ctx.len() as u64,
             2,
-            new_contexts.len() as u32,
+            new_contexts as u32,
         );
         let mut offset = context_offset + ctx.len() as u64;
         let mut first = first_sequence;
@@ -843,8 +943,9 @@ impl Store {
         if !ctx.is_empty() {
             seg.blocks.push(ctx_entry);
         }
-        seg.blocks
-            .extend(frames.into_iter().map(|(entry, _)| entry));
+        for (entry, _) in frames {
+            seg.blocks.push(entry);
+        }
         Ok(())
     }
 
@@ -986,7 +1087,7 @@ impl Store {
         let input_records: u64 = rewrite
             .inputs
             .iter()
-            .flat_map(|segment| &segment.blocks)
+            .flat_map(|segment| segment.blocks.iter())
             .filter(|block| block.kind == 3)
             .map(|block| u64::from(block.count))
             .sum();

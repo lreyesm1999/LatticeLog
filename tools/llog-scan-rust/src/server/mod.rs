@@ -5,6 +5,7 @@ mod exchange;
 mod formats;
 pub mod local;
 mod local_index;
+mod log;
 pub mod migrate;
 mod ops;
 mod query;
@@ -1024,7 +1025,7 @@ fn walk_configured(
             stats.includes_active = true;
             stats.active_indexed += 1;
         }
-        for entry in ordered(&segment.blocks, scope.descending).filter(candidate) {
+        for entry in ordered_blocks(&segment.blocks, scope.descending).filter(candidate) {
             if start.elapsed() >= timeout {
                 stats.partial = Some("query timed out");
                 break 'segments;
@@ -1094,6 +1095,13 @@ fn walk_configured(
         }
     }
     Ok(stats)
+}
+
+fn ordered_blocks(
+    blocks: &log::Log<store::Entry>,
+    reverse: bool,
+) -> impl Iterator<Item = &store::Entry> {
+    (0..blocks.len()).map(move |i| &blocks[if reverse { blocks.len() - i - 1 } else { i }])
 }
 
 fn ordered<T>(items: &[T], reverse: bool) -> impl Iterator<Item = &T> {

@@ -1,4 +1,4 @@
-use super::{hex, time_text};
+use super::{hex, log::Log, time_text};
 use crate::{
     Result, invalid,
     records::{Bytes, read_schema},
@@ -6,6 +6,9 @@ use crate::{
 use flate2::read::MultiGzDecoder;
 use serde_json::{Map, Value, json};
 use std::{borrow::Cow, collections::HashSet, io::Read, sync::Arc};
+
+pub type Schemas = Log<Schema>;
+pub type Contexts = Log<Context>;
 
 pub const MAX_REQUEST: usize = 8 * 1024 * 1024;
 pub const MAX_BATCH: u32 = 50_000;
@@ -74,8 +77,8 @@ pub struct Batch {
 }
 
 pub struct BatchBlock<'a> {
-    pub schemas: Vec<Schema>,
-    pub contexts: Vec<Context>,
+    pub schemas: Schemas,
+    pub contexts: Contexts,
     pub block: Block<'a>,
 }
 
@@ -152,9 +155,9 @@ pub fn decode_block(data: &[u8], count: u32) -> Result<BatchBlock<'_>> {
     let mut body = Bytes(data);
     let length = body.count(1, crate::MAX_PAYLOAD)?;
     let mut catalog = Bytes(body.take(length)?);
-    let mut schemas = Vec::new();
+    let mut schemas = Schemas::default();
     read_schemas(&mut schemas, &mut catalog)?;
-    let mut contexts = Vec::new();
+    let mut contexts = Contexts::default();
     read_contexts(&mut contexts, &mut catalog)?;
     catalog.end()?;
     let codec = body.byte()?;
@@ -186,7 +189,7 @@ struct SchemaField {
     secret: bool,
 }
 
-pub fn read_schemas(schemas: &mut Vec<Schema>, bytes: &mut Bytes<'_>) -> Result<()> {
+pub fn read_schemas(schemas: &mut Schemas, bytes: &mut Bytes<'_>) -> Result<()> {
     let count = bytes.count(5, usize::MAX)?;
     for _ in 0..count {
         let start = bytes.0;
@@ -233,7 +236,7 @@ pub struct Context {
     depth: u8,
 }
 
-pub fn provenance(contexts: &[Context], mut current: usize) -> Option<&(String, u64)> {
+pub fn provenance(contexts: &Contexts, mut current: usize) -> Option<&(String, u64)> {
     while current != 0 {
         let context = &contexts[current - 1];
         if let Some(producer) = &context.provenance {
@@ -251,7 +254,7 @@ impl Context {
 
     pub fn wrapper(
         parent: usize,
-        contexts: &[Context],
+        contexts: &Contexts,
         producer: &str,
         first: u64,
     ) -> Result<Self> {
@@ -318,7 +321,7 @@ impl Context {
     }
 }
 
-pub fn read_contexts(contexts: &mut Vec<Context>, bytes: &mut Bytes<'_>) -> Result<()> {
+pub fn read_contexts(contexts: &mut Contexts, bytes: &mut Bytes<'_>) -> Result<()> {
     for _ in 0..bytes.count(4, usize::MAX)? {
         let parent = bytes.var()? as usize;
         if parent > contexts.len() {
@@ -500,20 +503,20 @@ impl Row<'_> {
         self.schema
     }
 
-    pub fn template<'a>(&self, schemas: &'a [Schema]) -> Option<&'a str> {
+    pub fn template<'a>(&self, schemas: &'a Schemas) -> Option<&'a str> {
         self.schema(schemas)
             .and_then(|schema| schema.template.as_deref())
     }
 
-    fn schema<'a>(&self, schemas: &'a [Schema]) -> Option<&'a Schema> {
+    fn schema<'a>(&self, schemas: &'a Schemas) -> Option<&'a Schema> {
         self.schema.checked_sub(1).map(|i| &schemas[i])
     }
 
-    pub fn effective_event<'a>(&'a self, schemas: &'a [Schema]) -> Option<&'a str> {
+    pub fn effective_event<'a>(&'a self, schemas: &'a Schemas) -> Option<&'a str> {
         self.schema(schemas).map(|s| s.name.as_str()).or(self.event)
     }
 
-    pub fn effective_id(&self, schemas: &[Schema]) -> u32 {
+    pub fn effective_id(&self, schemas: &Schemas) -> u32 {
         self.schema(schemas)
             .map_or(self.event_id.unwrap_or_default(), |s| s.id)
     }
@@ -524,7 +527,7 @@ impl<'a> Block<'a> {
         input: &'a [u8],
         codec: u8,
         count: u32,
-        schemas: &[Schema],
+        schemas: &Schemas,
         context_count: usize,
     ) -> Result<Self> {
         if codec > 2 || count == 0 || count as usize > input.len() / 5 {
@@ -812,7 +815,7 @@ impl<'a> Block<'a> {
     pub fn attributes<'s>(
         &'s self,
         row: &Row<'a>,
-        schemas: &'s [Schema],
+        schemas: &'s Schemas,
         mut visit: impl FnMut(&'s str, WireValue<'s>) -> Result<()>,
     ) -> Result<()> {
         let mut bytes = Bytes(row.attrs);
@@ -844,7 +847,7 @@ impl<'a> Block<'a> {
     pub fn attribute<'s>(
         &'s self,
         row: &Row<'a>,
-        schemas: &'s [Schema],
+        schemas: &'s Schemas,
         name: &str,
     ) -> Result<Option<WireValue<'s>>> {
         let mut value = None;
@@ -947,8 +950,8 @@ impl<'a> Block<'a> {
         &self,
         row: &Row<'a>,
         store: &str,
-        schemas: &[Schema],
-        contexts: &[Context],
+        schemas: &Schemas,
+        contexts: &Contexts,
         redact: bool,
     ) -> Result<Value> {
         self.project_event::<true>(row, store, schemas, contexts, redact)
@@ -958,8 +961,8 @@ impl<'a> Block<'a> {
         &self,
         row: &Row<'a>,
         store: &str,
-        schemas: &[Schema],
-        contexts: &[Context],
+        schemas: &Schemas,
+        contexts: &Contexts,
     ) -> Result<Value> {
         self.project_event::<false>(row, store, schemas, contexts, true)
     }
@@ -968,8 +971,8 @@ impl<'a> Block<'a> {
         &self,
         row: &Row<'a>,
         store: &str,
-        schemas: &[Schema],
-        contexts: &[Context],
+        schemas: &Schemas,
+        contexts: &Contexts,
         redact: bool,
     ) -> Result<Value> {
         let mut event = json!({
@@ -1056,7 +1059,7 @@ impl<'a> Block<'a> {
         row: &Row<'a>,
         schema: usize,
         context: usize,
-        schemas: &[Schema],
+        schemas: &Schemas,
     ) -> Result<Value> {
         let mut event = json!({"type": "record", "seq": row.sequence.to_string(), "time": time_text(row.timestamp),
             "severity_number": row.severity });
@@ -1283,7 +1286,7 @@ impl<'a> WireValue<'a> {
 }
 
 pub fn context_attribute<'a>(
-    contexts: &'a [Context],
+    contexts: &'a Contexts,
     mut reference: usize,
     name: &str,
 ) -> Result<Option<WireValue<'a>>> {

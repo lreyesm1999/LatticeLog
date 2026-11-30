@@ -12,6 +12,67 @@ pub(crate) struct Entry {
     #[cfg(feature = "server-pilot")]
     pub last: u64,
     pub mask: Option<u32>,
+    /// Footer events and services present in the block (format 0.3 summaries).
+    #[cfg(feature = "server-pilot")]
+    pub sets: Option<(Members, Members)>,
+}
+
+/// The names a footer's index sets refer to.
+#[cfg(feature = "server-pilot")]
+#[derive(Default)]
+pub(crate) struct Names {
+    pub events: Vec<(u32, String)>,
+    pub services: Vec<String>,
+}
+
+/// The indexes a block summary lists, kept in the shape the footer stores them.
+#[cfg_attr(not(feature = "server-pilot"), allow(dead_code))]
+#[derive(Clone)]
+pub(crate) enum Members {
+    List(Box<[u32]>),
+    Bitmap(Box<[u8]>),
+}
+
+#[cfg(feature = "server-pilot")]
+impl Members {
+    pub(crate) fn contains(&self, index: usize) -> bool {
+        match self {
+            Self::List(list) => list.binary_search(&(index as u32)).is_ok(),
+            Self::Bitmap(bits) => bits[index >> 3] & (1 << (index & 7)) != 0,
+        }
+    }
+}
+
+/// The segment's filter over trace, operation and correlation ids (specs/llog-format-v0.md, 7.2).
+#[cfg(feature = "server-pilot")]
+pub(crate) struct Bloom {
+    bits: Box<[u8]>,
+    hashes: u8,
+}
+
+#[cfg(feature = "server-pilot")]
+impl Bloom {
+    pub(crate) fn may_contain(&self, hash: u64) -> bool {
+        let size = self.bits.len() as u32 * 8;
+        let (first, step) = (hash as u32, (hash >> 32) as u32 | 1);
+        (0..u32::from(self.hashes)).all(|i| {
+            let bit = first.wrapping_add(i.wrapping_mul(step)) % size;
+            self.bits[(bit >> 3) as usize] & (1 << (bit & 7)) != 0
+        })
+    }
+}
+
+/// What the footer states about the whole segment, beyond the block directory.
+#[cfg(feature = "server-pilot")]
+#[derive(Default)]
+pub(crate) struct Totals {
+    pub names: std::sync::Arc<Names>,
+    /// Records per entry of `names.events`.
+    pub events: Vec<u64>,
+    pub levels: [u64; 25],
+    pub bloom: Option<Bloom>,
+    /// The catalog copy: compression, decoded length and stored bytes.
+    pub catalog: Option<(u8, usize, Vec<u8>)>,
 }
 
 impl Entry {
@@ -28,6 +89,8 @@ pub(crate) struct Index {
     min: i64,
     max: i64,
     mask: u32,
+    #[cfg(feature = "server-pilot")]
+    pub totals: Totals,
 }
 
 impl Index {
@@ -45,13 +108,19 @@ impl Index {
         if records > i64::MAX as u64 || (records > 0 && min > max) {
             return Err(invalid("invalid segment bounds"));
         }
+        #[cfg(feature = "server-pilot")]
+        let (mut names, mut totals) = (Names::default(), Totals::default());
         let events = bytes.count(3, usize::MAX)?;
         for _ in 0..events {
-            if bytes.var()? > u32::MAX as u64 {
-                return Err(invalid("invalid index event id"));
+            let id = u32::try_from(bytes.var()?).map_err(|_| invalid("invalid index event id"))?;
+            let name = bytes.utf8()?;
+            let count = bytes.var()?;
+            #[cfg(feature = "server-pilot")]
+            {
+                names.events.push((id, checked(name)));
+                totals.events.push(count);
             }
-            bytes.utf8()?;
-            bytes.var()?;
+            let _ = (id, name, count);
         }
         let mut mask = 0;
         let mut severity_total = 0u64;
@@ -65,10 +134,17 @@ impl Index {
                 .checked_add(count)
                 .ok_or_else(|| invalid("severity count overflow"))?;
             mask |= 1 << severity;
+            #[cfg(feature = "server-pilot")]
+            {
+                totals.levels[usize::from(severity)] = count;
+            }
         }
         let services = bytes.count(1, usize::MAX)?;
         for _ in 0..services {
-            bytes.utf8()?;
+            let name = bytes.utf8()?;
+            #[cfg(feature = "server-pilot")]
+            names.services.push(checked(name));
+            let _ = name;
         }
 
         let block_count = bytes.count(8, usize::MAX)?;
@@ -114,6 +190,8 @@ impl Index {
                 #[cfg(feature = "server-pilot")]
                 last,
                 mask: None,
+                #[cfg(feature = "server-pilot")]
+                sets: None,
             });
         }
         if position != footer_offset || records != directory_total || records != severity_total {
@@ -122,18 +200,41 @@ impl Index {
 
         let bloom_bits = bytes.var()?;
         if bloom_bits != 0 {
+            let hashes = bytes.byte()?;
             if bloom_bits > 64 * 1024 * 1024
                 || !bloom_bits.is_multiple_of(8)
-                || !(1..=16).contains(&bytes.byte()?)
+                || !(1..=16).contains(&hashes)
             {
                 return Err(invalid("invalid footer bloom parameters"));
             }
-            bytes.take(bloom_bits as usize / 8)?;
+            let bits = bytes.take(bloom_bits as usize / 8)?;
+            #[cfg(feature = "server-pilot")]
+            {
+                totals.bloom = Some(Bloom {
+                    bits: bits.into(),
+                    hashes,
+                });
+            }
+            let _ = bits;
         }
         if !bytes.0.is_empty() {
-            // Decode the original catalog frames only if the query needs data. The footer copy is optional.
             let length = bytes.count(1, MAX_PAYLOAD)?;
-            bytes.take(length)?;
+            let section = bytes.take(length)?;
+            #[cfg(feature = "server-pilot")]
+            if !section.is_empty() {
+                let mut section = Bytes(section);
+                let compression = section.byte()?;
+                let decoded = section.var()?;
+                if compression > 1
+                    || decoded > MAX_PAYLOAD as u64
+                    || (compression == 0 && decoded != section.0.len() as u64)
+                    || decoded > section.0.len() as u64 * 1100 + 64
+                {
+                    return Err(invalid("invalid footer catalog section"));
+                }
+                totals.catalog = Some((compression, decoded as usize, section.0.to_vec()));
+            }
+            let _ = section;
         }
         let mut last_tag = None;
         while !bytes.0.is_empty() {
@@ -154,6 +255,11 @@ impl Index {
             min,
             max,
             mask,
+            #[cfg(feature = "server-pilot")]
+            totals: Totals {
+                names: std::sync::Arc::new(names),
+                ..totals
+            },
         })
     }
 }
@@ -190,8 +296,16 @@ fn read_summaries(
         }
         combined |= mask;
         entry.mask = Some(mask);
-        skip_index_set(&mut bytes, events)?;
-        skip_index_set(&mut bytes, services)?;
+        let sets = (
+            read_index_set(&mut bytes, events)?,
+            read_index_set(&mut bytes, services)?,
+        );
+        #[cfg(feature = "server-pilot")]
+        {
+            entry.sets = Some(sets);
+        }
+        #[cfg(not(feature = "server-pilot"))]
+        let _ = sets;
     }
     if combined != segment_mask {
         return Err(invalid(
@@ -201,7 +315,12 @@ fn read_summaries(
     bytes.end()
 }
 
-fn skip_index_set(bytes: &mut Bytes<'_>, universe: usize) -> Result<()> {
+#[cfg(feature = "server-pilot")]
+fn checked(text: &[u8]) -> String {
+    std::str::from_utf8(text).expect("checked UTF-8").into()
+}
+
+fn read_index_set(bytes: &mut Bytes<'_>, universe: usize) -> Result<Members> {
     let header = bytes.var()?;
     if header == 1 {
         let bits = bytes.take(universe.div_ceil(8))?;
@@ -210,19 +329,21 @@ fn skip_index_set(bytes: &mut Bytes<'_>, universe: usize) -> Result<()> {
         {
             return Err(invalid("index set bitmap has padding bits"));
         }
-        return Ok(());
+        return Ok(Members::Bitmap(bits.into()));
     }
     let count = header >> 1;
     if header & 1 != 0 || count > universe.min(bytes.0.len()) as u64 {
         return Err(invalid("invalid index set list length"));
     }
     let mut next = 0u64;
+    let mut list = Vec::with_capacity(count as usize);
     for _ in 0..count {
         let delta = bytes.var()?;
         if delta >= universe as u64 - next {
             return Err(invalid("index set entry out of range"));
         }
+        list.push((next + delta) as u32);
         next += delta + 1;
     }
-    Ok(())
+    Ok(Members::List(list.into()))
 }

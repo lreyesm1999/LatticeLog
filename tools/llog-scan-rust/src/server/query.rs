@@ -1,6 +1,6 @@
 use super::{
     store::{self, Entry},
-    wire::{Block, Context, Row, Schema, WireValue},
+    wire::{Block, Contexts, Row, Schemas, WireValue},
 };
 use crate::{Result, records::Bytes};
 use chrono::DateTime;
@@ -479,8 +479,8 @@ impl<'a> Predicate<'a> {
         &self,
         block: &Block<'_>,
         row: &Row<'_>,
-        schemas: &[Schema],
-        contexts: &[Context],
+        schemas: &Schemas,
+        contexts: &Contexts,
     ) -> Result<bool> {
         self.0.matches(&Record {
             block,
@@ -529,18 +529,14 @@ impl Expr<'_> {
                 })
             }
             Self::Compare(Field::Event, Op::Eq, v)
-                if summaries
-                    && e.name_summaries
-                    && !matches!(v, Literal::Null | Literal::Bool(_)) =>
+                if summaries && !matches!(v, Literal::Null | Literal::Bool(_)) =>
             {
-                e.events.keys().any(|(_, name)| name == v.text())
+                e.names.has_event(v.text()).unwrap_or(true)
             }
             Self::Compare(Field::Service, Op::Eq, v)
-                if summaries
-                    && e.name_summaries
-                    && !matches!(v, Literal::Null | Literal::Bool(_)) =>
+                if summaries && !matches!(v, Literal::Null | Literal::Bool(_)) =>
             {
-                e.services.contains(v.text())
+                e.names.has_service(v.text()).unwrap_or(true)
             }
             _ => true,
         }
@@ -586,8 +582,8 @@ impl Expr<'_> {
 struct Record<'a, 'b> {
     block: &'a Block<'b>,
     row: &'a Row<'b>,
-    schemas: &'a [Schema],
-    contexts: &'a [Context],
+    schemas: &'a Schemas,
+    contexts: &'a Contexts,
 }
 
 enum Cell<'a> {
@@ -907,8 +903,8 @@ impl<'a> Group<'a> {
         &self,
         block: &Block<'_>,
         row: &Row<'_>,
-        schemas: &[Schema],
-        contexts: &[Context],
+        schemas: &Schemas,
+        contexts: &Contexts,
     ) -> Result<String> {
         let row = Record {
             block,

@@ -1,0 +1,699 @@
+//! The optional block index of a sealed segment (`index/seg-<id>.lidx`, specs/block-index-v1.md): per records block,
+//! a filter over exact keys (trace, operation and correlation ids, exception types, attribute values), the attribute
+//! names the block holds, and the range of its numeric attributes.
+//!
+//! It only lets a reader skip blocks. A missing, stale or damaged file means nothing is skipped, never a different
+//! result, and it can be rebuilt from the segment at any time.
+use super::*;
+use crate::server::wire::{Block, Row, WireValue};
+use std::{borrow::Cow, ops::Range};
+
+const MAGIC: &[u8; 8] = b"LLIX\r\n\x1a\n";
+const VERSION: u16 = 1;
+const HEADER: usize = 44;
+const MAX_FILE: u64 = 64 * 1024 * 1024;
+/// Attributes one block may list; a block with more has no attribute directory.
+const MAX_NAMES: usize = 256;
+const BITS_PER_KEY: usize = 10;
+const HASHES: u8 = 7;
+/// A block's filter may take up to this share of the block's stored bytes (and at least `MIN_BUDGET`).
+const BUDGET_SHARE: usize = 16;
+const MIN_BUDGET: usize = 64;
+
+const INTEGER: u8 = 1;
+const FLOAT: u8 = 1 << 1;
+const TEXT: u8 = 1 << 2;
+const UUID: u8 = 1 << 3;
+/// Null and bool: they compare with nothing but their own literal.
+const PLAIN: u8 = 1 << 4;
+/// Kinds without keys or ranges (decimal, timestamp, bytes, …).
+const OTHER: u8 = 1 << 5;
+const KEYED: u8 = 1 << 6;
+const RANGED: u8 = 1 << 7;
+
+const LINKS: u8 = 1;
+const NAMES: u8 = 1 << 1;
+
+/// What a filter key stands for. The numbers are part of the file format.
+#[derive(Clone, Copy)]
+pub enum Key<'a> {
+    Trace(&'a str),
+    Operation(&'a str),
+    Correlation(&'a str),
+    Exception(&'a str),
+    Text(&'a str, &'a str),
+    Number(&'a str, f64),
+    Uuid(&'a str, &'a [u8]),
+}
+
+impl Key<'_> {
+    pub fn hash(self) -> u64 {
+        let mut buffer = Vec::with_capacity(64);
+        self.hash_with(&mut buffer)
+    }
+
+    fn hash_with(self, buffer: &mut Vec<u8>) -> u64 {
+        buffer.clear();
+        let mut put = |tag: u8, name: &str, value: &[u8]| {
+            buffer.push(tag);
+            buffer.extend_from_slice(name.as_bytes());
+            buffer.push(0);
+            buffer.extend_from_slice(value);
+        };
+        match self {
+            Self::Trace(id) => put(b't', "", id.as_bytes()),
+            Self::Operation(id) => put(b'o', "", id.as_bytes()),
+            Self::Correlation(id) => put(b'c', "", id.as_bytes()),
+            Self::Exception(name) => put(b'e', "", name.as_bytes()),
+            Self::Text(name, value) => put(b's', name, value.as_bytes()),
+            // -0 and 0 are equal, so they share a key.
+            Self::Number(name, value) => put(b'n', name, &(value + 0.0).to_bits().to_le_bytes()),
+            Self::Uuid(name, value) => put(b'u', name, value),
+        }
+        hash(buffer)
+    }
+}
+
+/// Multiply-and-fold over 8-byte little-endian words (the last one zero padded), then the splitmix64 finisher.
+fn hash(bytes: &[u8]) -> u64 {
+    let mut state = 0x9e37_79b9_7f4a_7c15 ^ bytes.len() as u64;
+    for word in bytes.chunks(8) {
+        let mut value = [0; 8];
+        value[..word.len()].copy_from_slice(word);
+        state = (state ^ u64::from_le_bytes(value)).wrapping_mul(0xd6e8_feb8_6659_fd93);
+        state ^= state >> 32;
+    }
+    state = (state ^ (state >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    state = (state ^ (state >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    state ^ (state >> 31)
+}
+
+fn bit(hash: u64, i: u32, bits: u32) -> u32 {
+    let (first, step) = (hash as u32, (hash >> 32) as u32 | 1);
+    first.wrapping_add(i.wrapping_mul(step)) % bits
+}
+
+/// A number no greater (`below`) or no smaller than every integer that rounds to it.
+fn widen(value: f64, below: bool) -> f64 {
+    if value.abs() < 9_007_199_254_740_992.0 {
+        value
+    } else if below {
+        value.next_down()
+    } else {
+        value.next_up()
+    }
+}
+
+struct Attribute<'a> {
+    name: Cow<'a, str>,
+    kinds: u8,
+    keys: KeySet,
+    min: f64,
+    max: f64,
+}
+
+/// The keys are already uniform hashes.
+#[derive(Default)]
+struct Identity(u64);
+
+impl std::hash::Hasher for Identity {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, _: &[u8]) {
+        unreachable!("only u64 keys")
+    }
+    fn write_u64(&mut self, value: u64) {
+        self.0 = value;
+    }
+}
+
+type KeySet = HashSet<u64, std::hash::BuildHasherDefault<Identity>>;
+
+/// Collects the index of a segment while its blocks are written or read.
+#[derive(Default)]
+pub struct Builder {
+    names: Vec<String>,
+    references: HashMap<String, usize>,
+    blocks: Vec<u8>,
+    count: u64,
+    last_offset: u64,
+}
+
+impl Builder {
+    pub fn add(
+        &mut self,
+        offset: u64,
+        stored: u64,
+        block: &Block<'_>,
+        rows: &[Row<'_>],
+        schemas: &Schemas,
+    ) -> Result<()> {
+        let mut links = KeySet::default();
+        let mut attributes: Vec<Attribute<'_>> = Vec::new();
+        let mut complete = true;
+        let mut buffer = Vec::with_capacity(128);
+        let mut previous = None;
+        for row in rows {
+            if previous != Some(row.link_reference()) {
+                previous = Some(row.link_reference());
+                if let Some(trace) = block.trace_id(row) {
+                    links.insert(Key::Trace(&hex(&trace)).hash_with(&mut buffer));
+                }
+                if let Some(id) = block.operation(row, 0) {
+                    links.insert(Key::Operation(id).hash_with(&mut buffer));
+                }
+                if let Some(id) = block.operation(row, 2) {
+                    links.insert(Key::Correlation(id).hash_with(&mut buffer));
+                }
+            }
+            if let Some(name) = block.exception_type(row)? {
+                links.insert(Key::Exception(name).hash_with(&mut buffer));
+            }
+            if !complete {
+                continue;
+            }
+            let mut position = 0;
+            block.attributes(row, schemas, |name, value| {
+                // Records of one block usually repeat their attributes in the same order.
+                let found = if attributes
+                    .get(position)
+                    .is_some_and(|attribute| attribute.name == name)
+                {
+                    Some(position)
+                } else {
+                    attributes
+                        .iter()
+                        .position(|attribute| attribute.name == name)
+                };
+                let index = match found {
+                    Some(index) => index,
+                    None if attributes.len() == MAX_NAMES => {
+                        complete = false;
+                        return Ok(());
+                    }
+                    None => {
+                        attributes.push(Attribute {
+                            name: Cow::Owned(name.to_owned()),
+                            kinds: 0,
+                            keys: KeySet::default(),
+                            min: f64::INFINITY,
+                            max: f64::NEG_INFINITY,
+                        });
+                        attributes.len() - 1
+                    }
+                };
+                position = index + 1;
+                attributes[index].add(value, &mut buffer)
+            })?;
+        }
+        self.encode(offset, stored, links, complete.then_some(attributes));
+        Ok(())
+    }
+
+    fn encode(
+        &mut self,
+        offset: u64,
+        stored: u64,
+        mut keys: KeySet,
+        attributes: Option<Vec<Attribute<'_>>>,
+    ) {
+        let budget = (stored as usize / BUDGET_SHARE).max(MIN_BUDGET) * 8 / BITS_PER_KEY;
+        let mut flags = 0;
+        if keys.len() <= budget {
+            flags |= LINKS;
+        } else {
+            keys.clear();
+        }
+        let mut attributes = attributes.map(|mut attributes| {
+            // The filter has a fixed budget: the attributes with the fewest distinct values are cheapest, so the
+            // ones that do not fit are the most expensive ones.
+            let mut order: Vec<_> = (0..attributes.len()).collect();
+            order.sort_by_key(|&i| (attributes[i].keys.len(), i));
+            for i in order {
+                let attribute = &mut attributes[i];
+                if attribute.kinds & (INTEGER | TEXT | UUID) != 0
+                    && keys.len() + attribute.keys.len() <= budget
+                {
+                    attribute.kinds |= KEYED;
+                    keys.extend(attribute.keys.drain());
+                }
+                let numeric = attribute.kinds & (INTEGER | FLOAT) != 0;
+                if numeric && attribute.kinds & (TEXT | UUID | OTHER) == 0 {
+                    attribute.kinds |= RANGED;
+                }
+            }
+            flags |= NAMES;
+            attributes
+        });
+        if let Some(attributes) = &mut attributes {
+            attributes.sort_by(|a, b| a.name.cmp(&b.name));
+        }
+        let out = &mut self.blocks;
+        wire::var(out, offset - self.last_offset);
+        self.last_offset = offset;
+        self.count += 1;
+        out.push(flags);
+        let size = (keys.len() * BITS_PER_KEY).div_ceil(8);
+        wire::var(out, size as u64);
+        let start = out.len();
+        out.resize(start + size, 0);
+        for key in keys {
+            for i in 0..u32::from(HASHES) {
+                let bit = bit(key, i, size as u32 * 8);
+                out[start + (bit >> 3) as usize] |= 1 << (bit & 7);
+            }
+        }
+        if let Some(attributes) = attributes {
+            wire::var(out, attributes.len() as u64);
+            for attribute in attributes {
+                let reference = match self.references.get(attribute.name.as_ref()) {
+                    Some(&reference) => reference,
+                    None => {
+                        self.references
+                            .insert(attribute.name.to_string(), self.names.len());
+                        self.names.push(attribute.name.to_string());
+                        self.names.len() - 1
+                    }
+                };
+                wire::var(out, reference as u64);
+                out.push(attribute.kinds);
+                if attribute.kinds & RANGED != 0 {
+                    out.extend(widen(attribute.min, true).to_le_bytes());
+                    out.extend(widen(attribute.max, false).to_le_bytes());
+                }
+            }
+        }
+    }
+
+    fn finish(&self, segment: &Segment) -> Vec<u8> {
+        let mut body = Vec::with_capacity(self.blocks.len() + 1024);
+        wire::var(&mut body, self.names.len() as u64);
+        for name in &self.names {
+            wire::string(&mut body, name);
+        }
+        wire::var(&mut body, self.count);
+        body.extend_from_slice(&self.blocks);
+        let mut file = Vec::with_capacity(HEADER + body.len());
+        file.extend_from_slice(MAGIC);
+        file.extend(VERSION.to_le_bytes());
+        file.extend([HASHES, 0]);
+        file.extend(segment.id.to_le_bytes());
+        file.extend(segment.length.to_le_bytes());
+        file.extend(segment.footer_crc.to_le_bytes());
+        file.extend((body.len() as u32).to_le_bytes());
+        file.extend(crc32fast::hash(&body).to_le_bytes());
+        let crc = crc32fast::hash(&file);
+        file.extend(crc.to_le_bytes());
+        file.extend(body);
+        file
+    }
+
+    /// Writes the index of a sealed segment. It is not synchronized: a torn file fails its checksum and is ignored.
+    pub fn write(&self, segment: &Segment) -> Result<()> {
+        let file = self.finish(segment);
+        if file.len() as u64 > MAX_FILE {
+            return Ok(());
+        }
+        let path = index_path(&segment.path)?;
+        fs::create_dir_all(path.parent().unwrap())?;
+        let staging = path.with_extension("lidx.tmp");
+        fs::write(&staging, file)?;
+        fs::rename(staging, path)
+    }
+}
+
+impl Attribute<'_> {
+    fn add(&mut self, value: WireValue<'_>, buffer: &mut Vec<u8>) -> Result<()> {
+        let mut number = |number: f64, kinds: &mut u8| {
+            if number.is_nan() {
+                *kinds |= OTHER;
+            } else {
+                self.min = self.min.min(number);
+                self.max = self.max.max(number);
+            }
+        };
+        match value.tag {
+            0..=2 => self.kinds |= PLAIN,
+            3 | 4 => {
+                self.kinds |= INTEGER;
+                let mut bytes = Bytes(value.payload);
+                let float = if value.tag == 3 {
+                    bytes.signed()? as f64
+                } else {
+                    bytes.var()? as f64
+                };
+                number(float, &mut self.kinds);
+                self.keys
+                    .insert(Key::Number(&self.name, float).hash_with(buffer));
+            }
+            5 => {
+                self.kinds |= FLOAT;
+                let float = f64::from_le_bytes(
+                    value
+                        .payload
+                        .try_into()
+                        .map_err(|_| invalid("invalid float"))?,
+                );
+                number(float, &mut self.kinds);
+            }
+            6 | 15 => {
+                self.kinds |= TEXT;
+                let text = value.plain_text()?;
+                self.keys
+                    .insert(Key::Text(&self.name, text).hash_with(buffer));
+            }
+            12 => {
+                self.kinds |= UUID;
+                self.keys
+                    .insert(Key::Uuid(&self.name, value.payload).hash_with(buffer));
+            }
+            _ => self.kinds |= OTHER,
+        }
+        Ok(())
+    }
+}
+
+pub fn index_path(segment: &Path) -> Result<PathBuf> {
+    let store = segment.parent().and_then(Path::parent);
+    let name = segment.file_stem();
+    store
+        .zip(name)
+        .map(|(store, name)| store.join("index").join(name).with_extension("lidx"))
+        .ok_or_else(|| invalid("segment path has no store"))
+}
+
+pub fn remove(segment: &Path) {
+    if let Ok(path) = index_path(segment) {
+        let _ = fs::remove_file(path);
+    }
+}
+
+/// Deletes the index files of segments that no longer exist, and unfinished ones.
+pub(super) fn remove_orphans(store: &Path, live: &HashSet<u64>) {
+    for item in fs::read_dir(store.join("index")).into_iter().flatten() {
+        let Ok(path) = item.map(|item| item.path()) else {
+            continue;
+        };
+        let extension = path.extension().and_then(|text| text.to_str());
+        let id = path
+            .file_stem()
+            .and_then(|text| text.to_str())
+            .and_then(|text| text.strip_prefix("seg-"))
+            .and_then(|text| text.strip_suffix(".lidx").unwrap_or(text).parse().ok());
+        if extension == Some("tmp") || extension == Some("lidx") && id.is_some_and(|id| !live.contains(&id)) {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+/// A numeric literal as the query compares it with every numeric kind.
+#[derive(Clone, Copy)]
+pub enum Literal<'a> {
+    /// A number and the text it was written as (which is what it is compared with against strings).
+    Number(f64, &'a str),
+    Text(&'a str),
+    Bool,
+    Null,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Range_ {
+    Below,
+    Above,
+}
+
+/// A loaded index file.
+pub struct BlockIndex {
+    body: Vec<u8>,
+    hashes: u32,
+    names: HashMap<String, u32>,
+    blocks: Vec<BlockInfo>,
+    /// All blocks' attributes; each block lists a range of them.
+    attributes: Vec<AttributeInfo>,
+    pub bytes: u64,
+}
+
+struct BlockInfo {
+    offset: u64,
+    flags: u8,
+    filter: Range<usize>,
+    attributes: Range<usize>,
+}
+
+struct AttributeInfo {
+    name: u32,
+    kinds: u8,
+    min: f64,
+    max: f64,
+}
+
+impl BlockIndex {
+    /// `None` when the file does not exist or does not describe this segment exactly.
+    pub fn load(segment: &Segment) -> Option<Self> {
+        let file = File::open(index_path(&segment.path).ok()?).ok()?;
+        let length = file.metadata().ok()?.len();
+        if length > MAX_FILE {
+            return None;
+        }
+        let mut data = Vec::with_capacity(length as usize);
+        file.take(MAX_FILE).read_to_end(&mut data).ok()?;
+        Self::parse(data, segment).ok()
+    }
+
+    fn parse(data: Vec<u8>, segment: &Segment) -> Result<Self> {
+        let stale = || invalid("block index does not describe this segment");
+        if data.len() < HEADER
+            || &data[..8] != MAGIC
+            || !valid_crc(&data[..HEADER], HEADER - 4)
+            || data[8..10] != VERSION.to_le_bytes()
+            || !(1..=16).contains(&data[10])
+            || data[12..20] != segment.id.to_le_bytes()
+            || data[20..28] != segment.length.to_le_bytes()
+            || data[28..32] != segment.footer_crc.to_le_bytes()
+            || crate::le32(&data[32..36]) as usize != data.len() - HEADER
+            || crate::le32(&data[36..40]) != crc32fast::hash(&data[HEADER..])
+        {
+            return Err(stale());
+        }
+        let hashes = u32::from(data[10]);
+        let bytes = data.len() as u64;
+        let mut body = data;
+        body.drain(..HEADER);
+        let mut input = Bytes(&body);
+        let mut names = HashMap::new();
+        for i in 0..input.count(1, usize::MAX)? {
+            let name = std::str::from_utf8(input.utf8()?).expect("checked UTF-8");
+            if names.insert(name.to_owned(), i as u32).is_some() {
+                return Err(stale());
+            }
+        }
+        let records: Vec<_> = segment.blocks.iter().filter(|b| b.kind == 3).collect();
+        if input.count(3, usize::MAX)? != records.len() {
+            return Err(stale());
+        }
+        let mut blocks = Vec::with_capacity(records.len());
+        let mut attributes = Vec::new();
+        let mut offset = 0u64;
+        for entry in records {
+            offset = offset.checked_add(input.var()?).ok_or_else(stale)?;
+            let flags = input.byte()?;
+            let size = input.count(1, MAX_FILE as usize)?;
+            if offset != entry.offset || flags & !(LINKS | NAMES) != 0 {
+                return Err(stale());
+            }
+            let start = body.len() - input.0.len();
+            input.take(size)?;
+            let first = attributes.len();
+            if flags & NAMES != 0 {
+                for _ in 0..input.count(2, MAX_NAMES)? {
+                    let name = input.var()?;
+                    let kinds = input.byte()?;
+                    if name >= names.len() as u64 {
+                        return Err(stale());
+                    }
+                    let mut bound = || -> Result<f64> {
+                        let bytes = input.take(8)?;
+                        Ok(f64::from_le_bytes(bytes.try_into().expect("8 bytes")))
+                    };
+                    let (min, max) = if kinds & RANGED != 0 {
+                        (bound()?, bound()?)
+                    } else {
+                        (f64::NEG_INFINITY, f64::INFINITY)
+                    };
+                    attributes.push(AttributeInfo {
+                        name: name as u32,
+                        kinds,
+                        min,
+                        max,
+                    });
+                }
+            }
+            blocks.push(BlockInfo {
+                offset,
+                flags,
+                filter: start..start + size,
+                attributes: first..attributes.len(),
+            });
+        }
+        input.end()?;
+        Ok(Self {
+            body,
+            hashes,
+            names,
+            blocks,
+            attributes,
+            bytes,
+        })
+    }
+
+    pub fn block(&self, entry: &Entry) -> Option<Probe<'_>> {
+        let at = self
+            .blocks
+            .binary_search_by_key(&entry.offset, |block| block.offset)
+            .ok()?;
+        Some(Probe {
+            index: self,
+            block: &self.blocks[at],
+        })
+    }
+}
+
+/// One block of the index. Every answer is conservative: `true` when the block cannot be ruled out.
+pub struct Probe<'a> {
+    index: &'a BlockIndex,
+    block: &'a BlockInfo,
+}
+
+impl Probe<'_> {
+    fn filter(&self, key: Key<'_>) -> bool {
+        let bits = &self.index.body[self.block.filter.clone()];
+        let key = key.hash();
+        // An empty filter holds no keys.
+        !bits.is_empty()
+            && (0..self.index.hashes).all(|i| {
+                let bit = bit(key, i, bits.len() as u32 * 8);
+                bits[(bit >> 3) as usize] & (1 << (bit & 7)) != 0
+            })
+    }
+
+    /// Trace, operation and correlation ids and exception types.
+    pub fn link(&self, key: Key<'_>) -> bool {
+        self.block.flags & LINKS == 0 || self.filter(key)
+    }
+
+    /// `Ok(None)`: the block holds no such attribute. `Err`: the block does not say.
+    fn attribute(&self, name: &str) -> std::result::Result<Option<&AttributeInfo>, ()> {
+        if self.block.flags & NAMES == 0 {
+            return Err(());
+        }
+        Ok(self.index.names.get(name).and_then(|&name| {
+            self.index.attributes[self.block.attributes.clone()]
+                .iter()
+                .find(|attribute| attribute.name == name)
+        }))
+    }
+
+    pub fn has_attribute(&self, name: &str) -> bool {
+        !matches!(self.attribute(name), Ok(None))
+    }
+
+    /// Some record may hold a value of the attribute equal to the literal.
+    pub fn equals(&self, name: &str, literal: Literal<'_>) -> bool {
+        let attribute = match self.attribute(name) {
+            Ok(Some(attribute)) => attribute,
+            Ok(None) => return false,
+            Err(()) => return true,
+        };
+        let kinds = attribute.kinds;
+        let keyed = kinds & KEYED != 0;
+        if kinds & OTHER != 0 {
+            return true;
+        }
+        let text = |value: &str| {
+            (kinds & TEXT != 0 && (!keyed || self.filter(Key::Text(name, value))))
+                || (kinds & UUID != 0
+                    && crate::server::query::uuid(value)
+                        .is_some_and(|id| !keyed || self.filter(Key::Uuid(name, &id))))
+        };
+        match literal {
+            Literal::Null | Literal::Bool => kinds & PLAIN != 0,
+            Literal::Text(value) => text(value),
+            Literal::Number(value, written) => {
+                let inside = attribute.min <= widen(value, false) && widen(value, true) <= attribute.max;
+                let number = inside
+                    && (kinds & FLOAT != 0
+                        || kinds & INTEGER != 0
+                            && (!keyed || self.filter(Key::Number(name, value))));
+                number || text(written)
+            }
+        }
+    }
+
+    /// Some record may hold a value below or above the number (bounds included).
+    pub fn reaches(&self, name: &str, side: Range_, value: f64) -> bool {
+        match self.attribute(name) {
+            Ok(None) => false,
+            Ok(Some(attribute)) if attribute.kinds & RANGED != 0 => match side {
+                Range_::Below => attribute.min <= widen(value, false),
+                Range_::Above => attribute.max >= widen(value, true),
+            },
+            _ => true,
+        }
+    }
+}
+
+/// Builds the index of a sealed segment from its records.
+pub fn build(segment: &Segment) -> Result<Builder> {
+    let mut builder = Builder::default();
+    let mut entries = segment.blocks.iter().filter(|entry| entry.kind == 3);
+    visit_blocks(segment, |block| {
+        let entry = entries.next().expect("one entry per visited block");
+        builder.add(
+            entry.offset,
+            entry.length,
+            block,
+            &block.rows,
+            &segment.schemas,
+        )
+    })?;
+    Ok(builder)
+}
+
+/// Builds missing or unusable index files (all of them with `rebuild`). Never touches the segments.
+pub fn build_missing(snapshot: &Snapshot, rebuild: bool) -> Result<Value> {
+    let (mut built, mut kept, mut skipped, mut bytes) = (0, 0, 0, 0);
+    for segment in &snapshot.segments {
+        if !segment.sealed {
+            skipped += 1;
+            continue;
+        }
+        match BlockIndex::load(segment) {
+            Some(index) if !rebuild => {
+                kept += 1;
+                bytes += index.bytes;
+            }
+            _ => {
+                build(segment)?.write(segment)?;
+                built += 1;
+                bytes += fs::metadata(index_path(&segment.path)?).map_or(0, |data| data.len());
+            }
+        }
+    }
+    Ok(json!({"format": "latticelog.index.v1", "segments_built": built, "segments_kept": kept,
+        "segments_skipped_unsealed": skipped, "index_bytes": bytes}))
+}
+
+/// Compares every index file with the one its segment produces now.
+pub fn check(snapshot: &Snapshot) -> Result<Value> {
+    let (mut valid, mut missing, mut different) = (0, Vec::new(), Vec::new());
+    for segment in snapshot.segments.iter().filter(|segment| segment.sealed) {
+        match fs::read(index_path(&segment.path)?) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => missing.push(segment.id),
+            Err(error) => return Err(error),
+            Ok(stored) if stored == build(segment)?.finish(segment) => valid += 1,
+            Ok(_) => different.push(segment.id),
+        }
+    }
+    Ok(json!({"format": "latticelog.index.v1", "valid": valid, "missing": missing, "different": different}))
+}

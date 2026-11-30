@@ -55,9 +55,10 @@ pub fn stage_rewrite(
         path: rewrite.path.clone(),
         lease: SegmentLease::new(&rewrite.path),
         sealed: false,
-        schemas: Arc::default(),
-        contexts: Arc::default(),
-        blocks: Vec::new(),
+        schemas: Schemas::default(),
+        contexts: Contexts::default(),
+        blocks: Log::default(),
+        totals: None,
         length: 40,
         created,
     };
@@ -98,32 +99,31 @@ pub fn stage_rewrite(
                 )?;
                 let decoded = wire::decode_block(&payload, count)?;
                 let mut schema_refs = vec![0];
-                let schema_catalog = Arc::get_mut(&mut segment.schemas).unwrap();
+                let schema_catalog = &mut segment.schemas;
                 let first_schema = schema_catalog.len();
-                for schema in &decoded.schemas {
+                for schema in decoded.schemas.iter() {
                     let reference = *schemas.entry(schema.encoded.clone()).or_insert_with(|| {
                         schema_catalog.push(schema.clone());
                         schema_catalog.len()
                     });
                     schema_refs.push(reference);
                 }
-                let new_schemas = &schema_catalog[first_schema..];
-                if !new_schemas.is_empty() {
+                let new = (schema_catalog.len() - first_schema) as u32;
+                if new != 0 {
                     let mut payload = Vec::new();
-                    write_schemas(&mut payload, new_schemas);
-                    let count = new_schemas.len() as u32;
+                    write_schemas(&mut payload, schema_catalog.iter().skip(first_schema));
                     rewrite_frame(
                         &mut segment,
                         &mut file,
-                        (1, 0, count),
+                        (1, 0, new),
                         &payload,
                         compression,
                     )?;
                 }
                 let mut context_refs = vec![0];
-                let context_catalog = Arc::get_mut(&mut segment.contexts).unwrap();
+                let context_catalog = &mut segment.contexts;
                 let first_context = context_catalog.len();
-                for mut context in decoded.contexts {
+                for mut context in decoded.contexts.iter().cloned() {
                     context.parent = context_refs[context.parent];
                     let reference = *contexts
                         .entry((context.parent, context.fields.clone()))
@@ -133,25 +133,24 @@ pub fn stage_rewrite(
                         });
                     context_refs.push(reference);
                 }
-                let new_contexts = &context_catalog[first_context..];
-                if !new_contexts.is_empty() {
+                let new = (context_catalog.len() - first_context) as u32;
+                if new != 0 {
                     let mut payload = Vec::new();
-                    wire::var(&mut payload, new_contexts.len() as u64);
-                    for context in new_contexts {
+                    wire::var(&mut payload, u64::from(new));
+                    for context in context_catalog.iter().skip(first_context) {
                         context.write(&mut payload);
                     }
-                    let count = new_contexts.len() as u32;
                     rewrite_frame(
                         &mut segment,
                         &mut file,
-                        (2, 0, count),
+                        (2, 0, new),
                         &payload,
                         compression,
                     )?;
                 }
                 let data = decoded.block.rewrite_raw(&schema_refs, &context_refs);
-                rewrite_frame(&mut segment, &mut file, (3, 0, count), &data, compression)?;
-                let entry = segment.blocks.last_mut().unwrap();
+                let mut entry =
+                    write_frame(&segment, &mut file, (3, 0, count), &data, compression)?;
                 entry.records(
                     &decoded.block.rows,
                     decoded.block.rows[0].sequence,
@@ -160,6 +159,7 @@ pub fn stage_rewrite(
                     &context_refs,
                 );
                 entry.last = decoded.block.rows.last().unwrap().sequence;
+                push_frame(&mut segment, entry);
                 decoded
                     .block
                     .collect_link_keys(&decoded.block.rows, &mut keys);
@@ -217,18 +217,31 @@ pub(super) fn visit_blocks(
     Ok(())
 }
 
-pub(super) fn rewrite_frame(
+fn rewrite_frame(
     segment: &mut Segment,
+    file: &mut File,
+    fields: (u8, u8, u32),
+    payload: &[u8],
+    compression: Compression,
+) -> Result<()> {
+    let entry = write_frame(segment, file, fields, payload, compression)?;
+    push_frame(segment, entry);
+    Ok(())
+}
+
+fn write_frame(
+    segment: &Segment,
     file: &mut File,
     (kind, codec, count): (u8, u8, u32),
     payload: &[u8],
     compression: Compression,
-) -> Result<()> {
+) -> Result<Entry> {
     let data = frame_with_level(kind, codec, count, payload, compression)?;
     file.write_all(&data)?;
-    segment
-        .blocks
-        .push(Entry::new(segment.length, data.len() as u64, kind, count));
-    segment.length += data.len() as u64;
-    Ok(())
+    Ok(Entry::new(segment.length, data.len() as u64, kind, count))
+}
+
+fn push_frame(segment: &mut Segment, entry: Entry) {
+    segment.length += entry.length;
+    segment.blocks.push(entry);
 }
