@@ -144,6 +144,7 @@ struct Server {
 struct Namespace {
     writer: Mutex<Store>,
     pending_commit: Mutex<Option<DurableConfirmation>>,
+    flushing: Mutex<()>,
     admin: Mutex<()>,
     catalog: Catalog,
     store_id: String,
@@ -159,6 +160,7 @@ impl Namespace {
             store_id: writer.id.clone(),
             writer: Mutex::new(writer),
             pending_commit: Mutex::default(),
+            flushing: Mutex::default(),
             admin: Mutex::default(),
         })
     }
@@ -190,16 +192,29 @@ impl Namespace {
         *pending = Some(confirmation.clone());
         let namespace = self.clone();
         // Sync independently of request lifetimes. Appends that reach the writer before
-        // this task acquires it share the flush, with no timer on the single-writer path.
+        // this task starts its flush share it, with no timer on the single-writer path.
         tokio::spawn(async move {
             let result = spawn_blocking(move || {
-                let mut writer = namespace.writer.lock().expect("writer lock");
-                let result = writer.confirm_ingest();
-                namespace
-                    .pending_commit
-                    .lock()
-                    .expect("pending commit lock")
-                    .take();
+                // One flush at a time. Appends that arrive meanwhile join the next group, which waits here.
+                let _turn = namespace.flushing.lock().expect("flush lock");
+                let begun = {
+                    let writer = namespace.writer.lock().expect("writer lock");
+                    let begun = writer.begin_flush();
+                    namespace
+                        .pending_commit
+                        .lock()
+                        .expect("pending commit lock")
+                        .take();
+                    begun
+                };
+                let result = match begun {
+                    Ok(flush) => {
+                        let outcome = flush.as_ref().map_or(Ok(()), store::IngestFlush::run);
+                        let mut writer = namespace.writer.lock().expect("writer lock");
+                        writer.end_flush(flush, outcome)
+                    }
+                    Err(error) => Err(error),
+                };
                 if result.is_ok() {
                     complete.send_replace(true);
                 }
@@ -1312,6 +1327,46 @@ mod ingest_commit_tests {
         let status = namespace.writer.lock().unwrap().status();
         assert_eq!(status["records_stored"], 3);
         assert_eq!(status["flushes"], 2);
+    }
+
+    #[test]
+    fn a_flush_confirms_and_publishes_only_what_it_started_with() {
+        let (_fixture, namespace) = Fixture::open();
+        let mut writer = namespace.writer.lock().unwrap();
+        let append = |writer: &mut Store, id: u8| {
+            let batch = batch(id);
+            let ack = writer.append(&batch, batch.block().unwrap(), true, 0);
+            assert_eq!(ack.unwrap()["status"], "stored");
+        };
+        append(&mut writer, 1);
+        let flush = writer.begin_flush().unwrap().unwrap();
+        // Another durable append reaches the writer while the first one is being flushed.
+        append(&mut writer, 2);
+        flush.run().unwrap();
+        writer.end_flush(Some(flush), Ok(())).unwrap();
+        assert_eq!(namespace.snapshot().last, 1);
+        assert!(writer.ingest_sync_needed());
+        let flush = writer.begin_flush().unwrap().unwrap();
+        writer.end_flush(Some(flush), Ok(())).unwrap();
+        assert_eq!(namespace.snapshot().last, 2);
+        assert!(!writer.ingest_sync_needed());
+        assert!(writer.begin_flush().unwrap().is_none());
+
+        // A segment sealed during a flush stays published as sealed.
+        append(&mut writer, 3);
+        let flush = writer.begin_flush().unwrap().unwrap();
+        writer.finish().unwrap();
+        writer.end_flush(Some(flush), Ok(())).unwrap();
+        let snapshot = namespace.snapshot();
+        assert_eq!(snapshot.last, 3);
+        assert!(snapshot.segments.iter().all(|segment| segment.sealed));
+
+        // A failed flush stops the writer.
+        append(&mut writer, 4);
+        let flush = writer.begin_flush().unwrap();
+        let failure = writer.end_flush(flush, Err(io::Error::other("disk")));
+        assert!(failure.is_err() && writer.failed());
+        assert_eq!(namespace.snapshot().last, 3);
     }
 
     #[test]

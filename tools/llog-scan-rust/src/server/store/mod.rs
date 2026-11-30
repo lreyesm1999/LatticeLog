@@ -581,6 +581,24 @@ impl Active {
     }
 }
 
+/// A flush of the active segment that runs without the writer.
+pub struct IngestFlush {
+    file: File,
+    segment: Arc<Segment>,
+    last: u64,
+    sync_folder: bool,
+}
+
+impl IngestFlush {
+    pub fn run(&self) -> Result<()> {
+        self.file.sync_data()?;
+        if self.sync_folder {
+            sync_dir(self.segment.path.parent().unwrap())?;
+        }
+        Ok(())
+    }
+}
+
 pub struct Store {
     dir: PathBuf,
     options: StoreOptions,
@@ -1021,15 +1039,46 @@ impl Store {
         self.active.as_ref().is_some_and(|active| active.dirty)
     }
 
-    pub fn confirm_ingest(&mut self) -> Result<()> {
+    /// What a flush that starts now has to cover. Appends may continue while [`IngestFlush::run`] works.
+    pub fn begin_flush(&self) -> Result<Option<IngestFlush>> {
         if self.failed {
             return Err(io::Error::other("writer stopped after an I/O failure"));
         }
-        if self.ingest_sync_needed() {
-            self.sync()?;
-            self.flushes += 1;
+        let Some(active) = self.active.as_ref().filter(|active| active.dirty) else {
+            return Ok(None);
+        };
+        Ok(Some(IngestFlush {
+            file: active.file.try_clone()?,
+            segment: active.segment.clone(),
+            last: self.last,
+            sync_folder: !active.directory_synced,
+        }))
+    }
+
+    /// Records the outcome of a flush and publishes what it made durable.
+    pub fn end_flush(&mut self, flush: Option<IngestFlush>, outcome: Result<()>) -> Result<()> {
+        if let Err(error) = outcome {
+            self.failed = true;
+            return Err(error);
         }
-        self.publish_active();
+        if self.failed {
+            return Err(io::Error::other("writer stopped after an I/O failure"));
+        }
+        let Some(flush) = flush else {
+            return Ok(());
+        };
+        self.flushes += 1;
+        if let Some(active) = &mut self.active
+            && active.segment.id == flush.segment.id
+        {
+            active.directory_synced = true;
+            // Later appends wait for the next flush.
+            active.dirty = active.segment.length != flush.segment.length;
+            let published = self.catalog.read().expect("catalog lock").last;
+            if published < flush.last {
+                publish(&self.catalog, &flush.segment, flush.last);
+            }
+        }
         Ok(())
     }
 
