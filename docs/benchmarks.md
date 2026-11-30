@@ -5,9 +5,12 @@ one has its raw data (CSV in [`research/results/`](../research/results)), its me
 that lists where LatticeLog loses. Nothing here was re-measured for this page.
 
 > All results on this page were measured with the former .NET implementation, which was removed when LatticeLog
-> became native (it remains in git history up to commit `c59fa10`). The `.llog` format is the same, so the size
-> results still describe today's files; the timings describe the .NET code, not the Rust one. Measurements of the
-> Rust engine against the .NET one are in [`tools/llog-scan-rust/README.md`](../tools/llog-scan-rust/README.md).
+> became native (it remains in git history up to commit `c59fa10`). **The sizes do not describe the files of
+> 0.2.0-alpha.1 to alpha.5**: the native engine wrote Raw blocks, which are larger than the Structural and Contextual
+> blocks measured here. Later builds write Contextual blocks again, but these datasets have not been measured with
+> them. The timings describe the .NET code, not the Rust one. Measurements of the Rust engine against the .NET one are
+> in [`tools/llog-scan-rust/README.md`](../tools/llog-scan-rust/README.md); measurements of the native engine alone, on
+> Linux, are in [next-generation/BENCHMARKS.md](next-generation/BENCHMARKS.md).
 
 ## Hardware
 

@@ -1,0 +1,53 @@
+# Estado de implementación
+
+Estados: `NOT_STARTED`, `RESEARCHING`, `EXPERIMENTAL`, `IMPLEMENTING`, `VALIDATING`, `PASSED`, `FAILED`, `DEFERRED`.
+Prioridad P0–P3; complejidad S/M/L. Las cifras y sus condiciones están en [BENCHMARKS.md](BENCHMARKS.md).
+
+## Hecho en esta rama
+
+| id | tarea | prio · compl. | depende | riesgo principal | criterio y prueba | estado | resultado |
+|---|---|---|---|---|---|---|---|
+| CORE-01 | Publicación O(1) del segmento activo (`Log<T>`) | P0 · M | — | concurrencia | coste por lote constante; pruebas de copias y de hilos | PASSED | p50 final 6,68 → 0,37 ms; CPU 24 → 2 s |
+| CORE-02 | Abrir desde los footers; checkpoint al sellar | P0 · M | — | R-04, R-05 | reinicio con y sin checkpoint, con segmento activo | PASSED | 452 → 1,5 ms por millón |
+| CORE-03 | Pasada de indexación sin novedades | P0 · S | — | perder datos nuevos | línea incompleta, rotación y datos nuevos | PASSED | 403 → 1,6 ms por millón |
+| CORE-04 | Backup con cursores no más nuevos que sus datos | P0 · S | CORE-02 | R-04 | orden de lectura; **sin prueba automática de la carrera** | VALIDATING | corregido |
+| CORE-05 | Flush durable fuera del mutex, `fdatasync` | P0 · M | CORE-01 | confirmar o publicar de más | prueba de flush solapado, sellado y fallo; 2 mutaciones | VALIDATING | WSL2: +61 % y p99 24 → 10 ms; Docker no concluyente; falta Windows |
+| INDEX-01 | Usar footer: bloom de segmento, eventos, servicios, copia de catálogo | P0 · S | — | R-01 | oráculo | PASSED | 383 → 1,9 ms |
+| INDEX-02 | Índice por bloque `.lidx` v1 y planificador por presupuesto | P0 · L | INDEX-01 | R-01..03, R-13 | oráculo aleatorio, daño, ajenos, golden, mutaciones | VALIDATING | 10 M: traza 4.044 → 11,6 ms; 1,7 % de espacio. Falta 100 M |
+| INDEX-03 | `pruned_by`, bytes leídos y `--explain` por condición | P1 · S | INDEX-02 | — | pruebas de motivos | PASSED | en la respuesta JSON |
+| QUERY-01 | `stats` por evento y nivel desde metadatos | P1 · S | INDEX-01 | cuentas distintas | igual que el escaneo | PASSED | 394 → 1,9 ms |
+| COMP-01 | Escritor Contextual nativo | P0 · M | — | pérdida de datos | exportación idéntica, golden, compactación, lector Python, 3 mutaciones | PASSED | −25 % (−29 % demo); lecturas completas ~27–37 % más rápidas; **+15 % de CPU de ingesta** (NG-0003) |
+| LAB-01 | Laboratorio de caja negra y carga determinista | P0 · M | — | — | compara resultados antes que tiempos | PASSED | `lab.py`, `workload.py`, `flush_trials.sh`, `mutants.sh` |
+| RES-01 | Estado del arte con fuentes | P0 · L | — | — | fuentes abiertas, `UNVERIFIED` marcado | PASSED | `engines.md`, `publications.md` |
+
+## Siguiente (orden propuesto)
+
+| id | tarea | prio · compl. | depende | criterio de aceptación | estado |
+|---|---|---|---|---|---|
+| CORE-06 | Repetir las medidas en Windows (binario de CI) y 10+ ensayos del group commit | P0 · S | CORE-05 | sin regresión > 10 % o decisión escrita | NOT_STARTED |
+| CORE-07 | Agrupar pasadas de indexación: no sellar un segmento por pasada | P1 · M | CORE-03 | segmentos/hora acotados; recuperación probada | NOT_STARTED |
+| CORE-08 | Pruebas de caída con proceso muerto para el motor nativo (P14) | P0 · M | — | 0 confirmados perdidos, 0 duplicados | NOT_STARTED |
+| COMP-02 | La compactación fusiona bloques pequeños | P1 · M | COMP-01 | bloques ≥ 1.024 filas tras compactar; exportación idéntica | NOT_STARTED |
+| COMP-03 | Nivel o implementación de DEFLATE por temperatura | P1 · S | COMP-01 | curva CPU/tamaño; sin dependencia `unsafe` nueva | RESEARCHING |
+| COMP-04 | Repetir Loghub-2.0 y las 8 cargas con el motor nativo | P0 · M | COMP-01 | informe nuevo; README con cifras nativas | NOT_STARTED |
+| QUERY-02 | Perfil de lectura y dos fases (campos fijos, después materializar) | P1 · L | — | ≥ 1,5× en escaneos densos, oráculo | NOT_STARTED |
+| QUERY-03 | Escaneo paralelo con presupuesto de CPU | P1 · M | — | orden y cursores idénticos; ingesta p99 sin regresión | NOT_STARTED |
+| INDEX-04 | Planificador con historial de consultas | P2 · L | INDEX-02 | gana al presupuesto fijo en una carga real | NOT_STARTED |
+| INDEX-05 | `CONTAINS`: filtro de n-gramas por bloque | P1 · L | INDEX-02 | ≤ 5 % de espacio y ≥ 80 % de bloques descartados en términos raros; plegado no más fino que el predicado | RESEARCHING |
+| INDEX-06 | Índice del segmento activo | P2 · M | INDEX-02 | consultas recientes sin escanear | NOT_STARTED |
+| QA-01 | cargo-fuzz sobre footer, bloque, `.lidx`, LLIB y lenguaje de consulta | P0 · M | — | 1 h por objetivo sin fallos; corpus en el repositorio | NOT_STARTED |
+| QA-02 | Comparar la copia del catálogo con sus bloques en `verify` (formato §3.6) | P2 · S | — | golden con bit cambiado | NOT_STARTED |
+| MCP-01 | MCP 2026-07-28 sin sesión, con compatibilidad anterior | P0 · M | — | prueba de ambas versiones | RESEARCHING |
+| MCP-02 | `explain_query_cost` y `get_evidence_delta` (estado en el token) | P1 · M | MCP-01 | nunca reenvía un `ref`; presupuesto acumulado | NOT_STARTED |
+| MCP-03 | Corpus de inyección (LogJack) como regresión | P1 · S | — | ningún texto de log fuera de campos no confiables | NOT_STARTED |
+| MCP-04 | Banco de investigación: tokens, llamadas y aciertos por incidente | P0 · L | — | verdad conocida de la carga sintética | NOT_STARTED |
+| GRAPH-01 | Aristas observadas por segmento (CSR derivado) y recorrido acotado | P1 · L | INDEX-02 | clases de relación explícitas, evidencia por arista | NOT_STARTED |
+| DIFF-01 | Normalización versionada y primera divergencia entre dos trazas | P1 · L | GRAPH-01 | determinista; casos con relojes y trazas incompletas | NOT_STARTED |
+| PAT-01 | Grafo de sucesión directa por operación y su comparación | P2 · L | DIFF-01 | cambio A→F detectado y cuantificado con ejemplos | NOT_STARTED |
+| BIN-01 | Perfil de la ingesta JSONL y prueba de LLIB binario | P1 · M | — | ≥ 2× menos CPU por evento o se descarta | RESEARCHING |
+| PKG-01 | Paquetes en registros | P2 · M | decisión del propietario | | DEFERRED |
+
+## Pendiente del propietario
+
+- Alcance de LatticePattern: por ahora solo eventos estructurados, sin minería de plantillas de texto.
+- Publicación de paquetes (PKG-01) y medidas en una máquina estable.

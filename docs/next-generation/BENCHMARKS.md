@@ -1,0 +1,110 @@
+# Mediciones del programa
+
+Solo resultados medidos. «Base» es `29794ef`; «final» es esta rama con los cambios de las tareas CORE-01..05, INDEX-01..03 y
+COMP-01. Cada motor importa su propio almacén a partir del mismo fichero y lee lo que él escribió. JSON completos en
+[`research/next-generation/results/`](../../research/next-generation/results).
+
+## 1. Condiciones
+
+- i9-14900KF (inestable con todos los núcleos), 4 CPU lógicas fijadas, Rust 1.100.0, `--release`, compilado en Debian 12.
+- Consultas, apertura y pasadas: contenedor Debian 12 sobre WSL2, ext4 en un volumen Docker cuyo `fsync` tarda ~0,2 s.
+- Flush: además, Ubuntu 22.04 en WSL2 (ext4 de la distro, `fsync` de milisegundos).
+- Caché **caliente**; no se midió en frío. Otros contenedores del equipo estaban activos, con poca carga.
+- Carga: [`workload.py`](../../research/next-generation/experiments/workload.py), microservicios sintéticos, semilla 1,
+  421 B/evento en JSONL. **Una sola carga y sintética**: los porcentajes no se trasladan a otras.
+- Tiempos de pared de un proceso CLI nuevo por consulta (arranque incluido, ~1,8 ms). Mediana de 9 repeticiones (1 M) o 3
+  (10 M), motores intercalados. Cada resultado se compara con el del otro motor y, en las consultas, con `--no-index`.
+
+## 2. Consultas (ms, mediana)
+
+| consulta | base 1 M | final 1 M | base 10 M | final 10 M |
+|---|---:|---:|---:|---:|
+| traza que existe (4–12 eventos) | 404 | 10,2 | 4.044 | 11,6 |
+| traza que no existe | 408 | 1,9 | 4.056 | 4,0 |
+| correlación que no existe | 382 | 1,8 | 3.826 | 3,8 |
+| `attr.orderId = N`, existe | 497 | 4,1 | 4.914 | 7,4 |
+| `attr.orderId = N`, no existe | 496 | 2,2 | 4.862 | 5,6 |
+| `attr.customer = '…'`, no existe | 519 | 5,7 | 5.188 | 38,4 |
+| `event = '…'`, no existe | 383 | 1,9 | 3.853 | 4,3 |
+| `event IN (…)`, no existe | 393 | 1,8 | — | — |
+| informe de traza | 405 | 9,9 | 4.009 | 12,2 |
+| `stats --by level` / `--by event` | 390 / 394 | 1,9 / 1,9 | 3.842 / 4.073 | 4,1 / 4,3 |
+| evento raro (200 primeros) | 138 | 86,9 | 136 | 86,1 |
+| errores recientes (200) | 124 | 86,6 | 119 | 83,9 |
+| `stats --by service` | 394 | 273 | — | — |
+| `overview` | 437 | 320 | 4.363 | 3.205 |
+| `text CONTAINS`, no existe | 782 | 568 | 7.841 | 5.680 |
+
+Las cinco últimas no usan el índice nuevo: mejoran ~27–37 % porque los bloques Contextual son menores y más baratos de leer.
+`attr.customer` crece más porque los falsos positivos del filtro (~1 %) obligan a leer algunos bloques de más.
+Los casos «no existe» son los más favorables al índice.
+
+## 3. Escritura
+
+| medida | base | final |
+|---|---:|---:|
+| 8.000 lotes de 1 evento, ACK `os`, p50 del primer 10 % | 0,39 ms | 0,31 ms |
+| … p50 del último 10 % | 6,68 ms | 0,37 ms |
+| … CPU del servidor | 24,0 s | 2,0 s |
+| … memoria residente | 46 MB | 22 MB |
+| 1 M en lotes de 5.000, ACK `fsync`: CPU del servidor | 3,80 s | 4,37 s (**+15 %**) |
+| … primera consulta tras reiniciar (n = 9) | 452 ms | 1,5 ms |
+| pasada del servicio sin datos nuevos, 1 M (n = 5) | 403 ms | 1,6 ms |
+| pasada con un registro nuevo, 1 M (n = 5) | 1.717 ms | 1.311 ms (dominada por `fsync`) |
+
+El tiempo de pared de la ingesta durable no se compara: en ese volumen mide el disco (los mismos binarios variaron de 24 a 48 s).
+
+### Flush fuera del mutex (E-006)
+
+8 productores, 150 lotes de 50 eventos cada uno, ACK `fsync`, 12 ensayos con el orden de los binarios alternado. Mediana y rango:
+
+| Ubuntu WSL2 | eventos/s | flushes | p50 ms | p99 ms |
+|---|---:|---:|---:|---:|
+| base | 41.519 [30.147–43.893] | 397 | 7,5 | 24,4 [18,9–38,1] |
+| final | 66.782 [62.120–67.910] | 301 | 5,2 | 9,9 [7,6–13,1] |
+| final **sin** este cambio | 41.948 [28.980–44.547] | 429 | 7,5 | 21,4 [18,2–76,8] |
+| final | 66.513 [64.584–68.265] | 301 | 5,3 | 10,3 [8,1–13,8] |
+
+La mejora viene del flush fuera del mutex, no del resto de la rama. En el volumen Docker (5 ensayos, 8 × 40 lotes, orden fijo) hay
+menos flushes (79–80 frente a 99–114), pero el rendimiento (1.066 frente a 878 de mediana) y el p99 **no son concluyentes**: el
+disco varía más que el efecto. Falta Windows.
+
+## 4. Tamaño e índice
+
+| | base | final |
+|---|---:|---:|
+| segmentos, 1 M | 54,18 B/evento | 40,38 B/evento (−25 %) |
+| segmentos, 10 M | 54,25 B/evento | 40,41 B/evento |
+| demo (8.042 eventos, con esquemas) | 304.159 B | 216.668 B (−29 %) |
+| índice por bloque, 1 M / 10 M | — | 0,68 B/evento (1,7 % del segmento) |
+| reconstruir el índice de 10 M | — | 4,9 s, un hilo |
+
+Referencias con los mismos datos (100.000 eventos): JSONL 420 B/evento; JSONL + gzip-6, 47,3. zstd no estaba disponible. La misma
+carga útil Contextual comprimida con zlib ocupa 35,1 (nivel 1) o 32,6 (nivel 6) B/evento frente a 40,1 con el nivel rápido de
+`miniz_oxide`: hay un 12–19 % por ganar sin tocar el formato (COMP-03).
+
+## 5. Corrección
+
+- 8 pruebas diferenciales y de daño en `tests/block_index.rs`; 4 de ingesta y flush; 3 del directorio. Total del crate:
+  ver IMPLEMENTATION-STATUS.
+- Mutaciones: 16 de 16 detectadas ([`mutants.sh`](../../research/next-generation/experiments/mutants.sh)). En el camino
+  sobrevivieron 6: cuatro eran huecos de las pruebas (cerrados), una era código innecesario (eliminado) y una descubrió un fallo
+  real — el CRC del footer no identifica a un segmento, porque dos con distinto contenido pueden tener el mismo footer.
+- Exportación JSONL idéntica byte a byte entre motores; lector independiente en Python sin incidencias sobre ficheros nuevos.
+
+## 6. Reproducir
+
+```sh
+python3 workload.py w1m.jsonl --records 1000000
+python3 lab.py queries --build base=… --build final=… --data w1m.jsonl --work q
+python3 lab.py append --server base=… --server final=… --work a --batches 8000
+python3 lab.py open --server base=… --server final=… --data w1m.jsonl --work o
+python3 lab.py refresh --build base=… --build final=… --data w1m.jsonl --work r
+sh flush_trials.sh lab.py work out 12 base=… final=…
+sh mutants.sh <repositorio> <temporal>
+```
+
+## 7. Lo que falta medir
+
+Windows; caché fría; 100 M; Loghub-2.0 y datos reales con el motor nativo; zstd; memoria bajo carga sostenida; comparación con
+otros sistemas (ninguna hecha); tokens y calidad por MCP.

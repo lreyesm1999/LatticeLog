@@ -133,7 +133,7 @@ spool to `latticelog-server`.
 
 | If you need… | LatticeLog gives you | Evidence |
 |---|---|---|
-| To find the slice you need without decompressing everything | Each segment's footer indexes time, severity, event and service, so a query reads only the blocks that can match | [format spec](specs/llog-format-v0.md) |
+| To find the slice you need without decompressing everything | Each segment's footer indexes time, severity, event and service, and a block index covers ids and attribute values, so a query reads only the blocks that can match | [format](specs/llog-format-v0.md), [block index](specs/block-index-v1.md), [measurements](docs/next-generation/BENCHMARKS.md) |
 | Smaller logs than compressed text, for typed events | **−25 %** vs. the same content as CSV + zstd-3 on 14 public Loghub-2.0 datasets (but **+17 %** vs. zstd-19) | [Loghub-2.0 report](reports/loghub2-v1.md) |
 | Answers you can trust | Every response states its coverage (truncated? partial? sampled?) and links each item to its source record | [evidence protocol](specs/evidence-protocol.md) |
 | Your coding agent to read logs safely | Read-only MCP server, sources by service name, log text marked as untrusted | [MCP guide](docs/guides/mcp.md) |
@@ -167,8 +167,9 @@ replace it. A longer, sourced comparison is in [docs/comparison.md](docs/compari
 
 All numbers come from **one machine** (Intel i9-14900KF, Windows 11) and the reports say so. That machine is unstable
 under all-core load, so concurrency runs were pinned to 4 CPUs. They are not a sizing guide. The two size rows were
-measured with the .NET implementation that preceded the native one; the `.llog` format is the same, so they still
-describe today's files. The ingest row was measured with the native build (0.2.0-alpha.4).
+measured with the .NET implementation that preceded the native one and have not been repeated: 0.2.0-alpha.1 to alpha.5
+wrote larger (Raw) blocks, and later builds write Contextual blocks again. The ingest row was measured with the native
+build (0.2.0-alpha.4).
 
 | What | Result | Method | Reproduce |
 |---|---|---|---|

@@ -1,0 +1,35 @@
+{
+ "records": 100000,
+ "jsonl_bytes_per_event": 420.03,
+ "gzip6_jsonl_bytes_per_event": 47.31,
+ "bytes_per_event": {
+  "raw/deflate-0": 207.62,
+  "raw/deflate-1": 47.13,
+  "raw/deflate-6": 39.28,
+  "raw/deflate-9": 38.15,
+  "context/deflate-0": 101.04,
+  "context/deflate-1": 34.55,
+  "context/deflate-6": 31.98,
+  "context/deflate-9": 31.93,
+  "columns/deflate-0": 79.72,
+  "columns/deflate-1": 35.66,
+  "columns/deflate-6": 34.62,
+  "columns/deflate-9": 34.36
+ },
+ "columns_by_stream_deflate6": {
+  "time": 2.84,
+  "severity": 0.16,
+  "context": 0.33,
+  "event": 0.5,
+  "correlation_id": 2.45,
+  "body": 5.88,
+  "trace_id": 3.38,
+  "span_id": 8.0,
+  "exception": 0.02,
+  "orderId": 0.83,
+  "customer": 2.02,
+  "endpoint": 0.44,
+  "elapsedMs": 6.81,
+  "attempt": 0.05
+ }
+}

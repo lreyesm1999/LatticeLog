@@ -353,9 +353,7 @@ fn an_index_of_equally_long_contents_is_still_foreign() {
     let store = |name: &str, value: &str| {
         let dir = Dir::new(name);
         let text = format!(
-            "{}
-{}
-",
+            "{}\n{}\n",
             json!({"type": "header", "format": "latticelog.jsonl", "version": 1}),
             json!({"type": "record", "seq": "1", "time": "2026-01-01T00:00:00Z", "severity_number": 9,
                 "attributes": [["key", value]]})
@@ -380,19 +378,31 @@ fn an_index_of_equally_long_contents_is_still_foreign() {
 fn values_that_compare_unusually_are_not_ruled_out() {
     let dir = Dir::new("edges");
     let nan = json!({"$f64bits": "7ff8000000000000"});
-    let mut text =
-        String::from("{\"type\":\"header\",\"format\":\"latticelog.jsonl\",\"version\":1}
-");
+    let mut text = String::from(
+        "{\"type\":\"header\",\"format\":\"latticelog.jsonl\",\"version\":1}
+",
+    );
     for (i, attributes) in [
-        json!([["ratio", nan], ["zero", 0], ["big", TWO_53 + 1], ["mixed", 5]]),
-        json!([["ratio", 100.5], ["zero", 0], ["big", TWO_53 + 1], ["mixed", "900"]]),
+        json!([
+            ["ratio", nan],
+            ["zero", 0],
+            ["big", TWO_53 + 1],
+            ["mixed", 5]
+        ]),
+        json!([
+            ["ratio", 100.5],
+            ["zero", 0],
+            ["big", TWO_53 + 1],
+            ["mixed", "900"]
+        ]),
     ]
     .iter()
     .enumerate()
     {
-        text += &json!({"type": "record", "seq": (i + 1).to_string(), "time": "2026-01-01T00:00:00Z",
+        text +=
+            &json!({"type": "record", "seq": (i + 1).to_string(), "time": "2026-01-01T00:00:00Z",
             "severity_number": 9, "attributes": attributes})
-        .to_string();
+            .to_string();
         text.push('\n');
     }
     local::import_from(&dir.0, &mut Cursor::new(text)).unwrap();
@@ -660,6 +670,34 @@ fn records_written_in_the_contextual_codec_read_back_exactly() {
         }
     };
     check(&dir.0, &reference, 3);
+
+    // Attributes are only stored by position when they are the schema's fields, in its order.
+    let shapes = Dir::new("codec-shapes");
+    let mut text = format!(
+        "{}\n{}\n",
+        json!({"type": "header", "format": "latticelog.jsonl", "version": 1}),
+        json!({"type": "schema", "ref": 1, "id": 7, "name": "order", "version": 1, "severity_number": 9, "fields": [
+            {"name": "a", "kind": "Int64"}, {"name": "b", "kind": "String"}, {"name": "c", "kind": "Bool"}]})
+    );
+    let variants = [
+        json!([["a", 1], ["b", "x"], ["c", true]]),
+        json!([["b", "x"], ["a", 1], ["c", true]]),
+        json!([["a", 1], ["b", "x"], ["d", true]]),
+        json!([["a", "text"], ["b", null], ["c", 2.5]]),
+        json!([["a", 1], ["b", "x"]]),
+        json!([["a", 1], ["b", "x"], ["c", false], ["c", true]]),
+    ];
+    for seq in 1..=60usize {
+        text += &json!({"type": "record", "seq": seq.to_string(), "time": "2026-01-01T00:00:00.000000000Z",
+            "severity_number": 9, "schema": 1, "attributes": variants[seq % variants.len()]})
+        .to_string();
+        text.push('\n');
+    }
+    local::import_from(&shapes.0, &mut Cursor::new(text)).unwrap();
+    assert_eq!(codecs(&shapes.0), BTreeSet::from([2]));
+    for (i, record) in exported(&shapes.0).iter().enumerate() {
+        assert_eq!(record["attributes"], variants[(i + 1) % variants.len()]);
+    }
 
     // Random values of every kind, then compaction, which decodes and encodes everything again.
     let mut random = Random(99);

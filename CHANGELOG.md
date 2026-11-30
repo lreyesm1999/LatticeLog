@@ -1,5 +1,33 @@
 # Changelog
 
+## Unreleased
+
+### Queries read only the blocks that can match
+
+- A [block index](specs/block-index-v1.md) (`index/seg-*.lidx`) is written when a segment is sealed, recovered or
+  compacted. Lookups by trace, operation or correlation id, exception type and attribute value or range skip the blocks
+  that cannot match. It is optional and can be rebuilt: `latticelog index <dir> [--rebuild | --check]`.
+- The native engine now uses what the footer already stated: the id filter of the segment, the events and services of
+  each block, the catalog copy and the counts (`stats --by event|level` without a filter decodes nothing). 0.2.0-alpha.1
+  to alpha.5 wrote them without reading them.
+- Query replies add `stats.pruned_by`, `bytes_read`, `bytes_decompressed`, `index_bytes_read` and
+  `segments_without_block_index`; `--explain` lists the index of each condition.
+
+### Writing and opening
+
+- Appending no longer copies the directory of the active segment, so the cost of small batches does not grow with it.
+- Durable ingest flushes outside the writer lock: appends continue during a flush and join the next one.
+- Imports, ingest and compaction write Contextual blocks (a block dictionary, deltas and inherited ids) instead of Raw
+  ones. Every reader of format 0.1 onwards reads them.
+- Opening a store reads its footers. The ingest checkpoint is saved when a segment is sealed, and a segment whose records
+  add nothing to it is not decoded. Block contents are verified when they are read and by `verify`.
+- The background service no longer opens the index of a source whose files have not grown.
+
+### Fixes
+
+- A server backup reads the ingest checkpoint before its snapshot, so a restored store never has cursors newer than its
+  records.
+
 ## 0.2.0-alpha.5 — 2026-11-29
 
 ### Durable ingestion

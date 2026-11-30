@@ -10,7 +10,7 @@
 | Durable | p99 ACK < 10 ms on NVMe | pending | not measured |
 | Crash recovery | no corruption and no invented records in 100 % of test cases | fault injection | met in tests (offset sampling) |
 | Sequential read | ≥ 1M records/s decoded | lab | see `reports/baseline-v1.md` |
-| Selective query | trace lookup without decoding segments the bloom filter excludes | `QueryTests`, lab | met |
+| Selective query | trace lookup without decoding segments the bloom filter excludes | `tests/block_index.rs`, [laboratory](../next-generation/BENCHMARKS.md) | met again on the native engine after 0.2.0-alpha.5 (0.2.0-alpha.1 to alpha.5 wrote the filter without reading it) |
 | Server availability | 99.9 % monthly | P24 SLIs (`docs/operations/runbook.md`) | defined, not measured in production |
 | Server durability | ACK only after persistence according to policy | P16 | met in tests |
 | Security | no known secret persisted; log text marked as untrusted in outputs | tests | met for the local engine |

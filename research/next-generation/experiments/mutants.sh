@@ -1,12 +1,13 @@
 #!/bin/sh
-# Mutation check of the differential index tests: every mutant must make tests/block_index.rs fail.
+# Mutation check of the differential index tests: every mutant must make the tests fail.
 #   mutants.sh <repository> <scratch>      (Linux; needs cargo)
 set -eu
 root="$1"; scratch="$2"
 rm -rf "$scratch"; mkdir -p "$scratch/tools"
 cp -r "$root/tools/llog-scan-rust" "$scratch/tools/"; cp -r "$root/tests" "$scratch/"
 cd "$scratch/tools/llog-scan-rust"
-mutant() { # name file python-expression
+mutant() { # name file old new; ONLY="a b" runs just those
+  case " ${ONLY:-$1} " in *" $1 "*) ;; *) return 0 ;; esac
   cp "$2" "$scratch/original"
   python3 - "$2" "$3" "$4" <<'P'
 import sys
@@ -15,7 +16,7 @@ text = open(path).read()
 assert text.count(old) >= 1, old
 open(path, "w").write(text.replace(old, new, 1))
 P
-  if cargo test --locked --release --features server-pilot --test block_index >"$scratch/log" 2>&1; then
+  if cargo test --locked --release --features server-pilot --lib --test block_index >"$scratch/log" 2>&1; then
     echo "SURVIVED $1"
   elif grep -q "test result: FAILED" "$scratch/log"; then
     echo "killed   $1"
@@ -27,12 +28,21 @@ P
 S=src/server/store/sidecar.rs; Q=src/server/query.rs
 mutant number-against-text $S "number || text(written)" "number"
 mutant ignore-opaque-kinds $S "if kinds & OTHER != 0 {" "if false {"
-mutant no-widening $S "value.abs() < 9_007_199_254_740_992.0" "true"
+mutant range-off-by-one $S "Side::Above => attribute.max >= value," "Side::Above => attribute.max > value,"
 mutant or-prunes-like-and $Q "reason = Some(part.rules_out(block)?);" "reason = reason.or(part.rules_out(block));"
 mutant negation-prunes $Q "Self::Compare(field, op, value) => block.rules_out(field, *op, value)," "Self::Not(part) => part.rules_out(block), Self::Compare(field, op, value) => block.rules_out(field, *op, value),"
 mutant trace-case $Q "let lower = value.text().to_ascii_lowercase();
                 let key" "let lower = value.text().to_owned();
                 let key"
-mutant stale-accepted $S "|| data[28..32] != segment.footer_crc.to_le_bytes()" ""
+mutant foreign-accepted $S "|| data[28..36] != segment.created.to_le_bytes()" ""
 mutant nan-in-range $S "*kinds |= OTHER;" ""
-mutant uuid-text $S "kinds & UUID != 0" "false"
+mutant uuid-text $S "(kinds & UUID != 0" "(false"
+mutant zero-sign $S "(value + 0.0)" "value"
+mutant text-in-range $S "attribute.kinds & (TEXT | UUID | OTHER) == 0" "true"
+M=src/server/store/mod.rs
+mutant flush-forgets-later-appends $M "active.dirty = active.segment.length != flush.segment.length;" "active.dirty = false;"
+mutant flush-publishes-unsynced $M "publish(&self.catalog, &flush.segment, flush.last);" "publish(&self.catalog, &active.segment, self.last);"
+C=src/server/contextual.rs
+mutant inherit-ignores-context $C "previous.2 == Some((context, links))" "previous.2.is_some_and(|p| p.1 == links)"
+mutant shape-any-order $C "field.name() == name &&" ""
+mutant dictionary-off-by-one $C "var(&mut self.out, u64::from(index) + 1);" "var(&mut self.out, u64::from(index));"

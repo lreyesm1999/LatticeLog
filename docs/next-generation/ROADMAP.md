@@ -1,0 +1,29 @@
+# Hoja de ruta del programa
+
+Estado por tarea: [IMPLEMENTATION-STATUS.md](IMPLEMENTATION-STATUS.md). Solo una fase está activa a la vez.
+
+| fase | título | estado | qué falta para pasar |
+|---|---|---|---|
+| 0 | Auditoría, línea base, investigación y plan | PASSED | — |
+| I | LatticeCore | IMPLEMENTING | CORE-05, 06, 07; medidas en Windows y en máquina estable |
+| III | LatticeIndex | VALIDATING | 10 M y 100 M de eventos; texto (INDEX-05); planificador por carga (INDEX-04) |
+| IV | LatticeCompress | IMPLEMENTING | fusión de bloques al compactar; repetir Loghub-2.0 con el motor nativo |
+| V | LatticeQuery | NOT_STARTED | perfil; dos fases; paralelismo |
+| II | Escritura binaria nativa | RESEARCHING | perfil que demuestre que JSONL es el límite |
+| IX | MCP de nueva generación | RESEARCHING | adoptar 2026-07-28 |
+| VI | LatticeGraph | NOT_STARTED | |
+| VII | LatticeDiff | NOT_STARTED | |
+| VIII | LatticePattern | NOT_STARTED | solo eventos estructurados; sin plantillas de texto |
+| X | Integraciones y paquetes | DEFERRED | decisiones del propietario |
+
+## Objetivos experimentales
+
+| objetivo propuesto | situación medida | juicio |
+|---|---|---|
+| Búsqueda puntual indexada < 5 ms | 1 M: atributo entero 3–6 ms, inexistente 2 ms, traza 13 ms | cerca; falta leer solo los bloques necesarios y aislar el arranque del proceso |
+| Selectiva sobre 100 M < 100 ms | no medida | plausible: coste dominado por leer ~0,7 MB de índice por millón |
+| 1 M eventos/s por nodo | ~260 k/s por núcleo de CPU de servidor (JSONL) | exige cambiar la entrada (fase II) y más de un núcleo |
+| Tokens MCP −80 a −95 % | no medido | necesita el banco de investigación (MCP-04) |
+| 30–60 % menos que JSONL + zstd-3 | no medido con zstd; −15 % frente a JSONL + gzip-6 en la carga sintética | el extremo alto es improbable con bloques de 4096 y DEFLATE |
+| Reconstrucción exacta | idéntica byte a byte en las pruebas | mantener |
+| Cero pérdida de confirmados | pruebas de recuperación existentes; sin matar el proceso real en el motor nativo | CORE-08 |

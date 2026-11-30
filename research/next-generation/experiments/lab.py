@@ -13,6 +13,7 @@ itself reports. Every query result is hashed without its volatile fields and com
 """
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import gzip
 import hashlib
 import http.client
@@ -250,11 +251,17 @@ class Collector:
         reply = self.connection.getresponse()
         return reply.status, reply.read()
 
-    def post(self, body, ack):
-        self.connection.request("POST", "/v1/ingest", body, {
+    def flushes(self):
+        for line in self.get("/metrics")[1].decode().splitlines():
+            if line.startswith("latticelog_ingest_flushes_total"):
+                return int(float(line.rsplit(" ", 1)[1]))
+
+    def post(self, body, ack, connection=None):
+        connection = connection or self.connection
+        connection.request("POST", "/v1/ingest", body, {
             "Authorization": "Bearer " + TOKEN, "Content-Type": "application/vnd.latticelog.batch",
             "LatticeLog-Namespace": "lab", "LatticeLog-Ack": ack})
-        reply = self.connection.getresponse()
+        reply = connection.getresponse()
         text = reply.read()
         if reply.status != 200:
             raise SystemExit("ingest failed: %s %s" % (reply.status, text))
@@ -284,7 +291,7 @@ def envelope(producer, first, lines):
 
 
 def append(args):
-    """Sequential small batches from one producer: latency by position inside the active segment."""
+    """Sequential small batches from each producer: latency by position inside the active segment."""
     result = {"experiment": "append", "records_per_batch": args.size, "ack": args.ack, "environment": environment(),
               "builds": {}}
     head = ['{"type":"header","format":"latticelog.jsonl","version":1}',
@@ -293,23 +300,31 @@ def append(args):
         folder = Path(args.work) / name
         shutil.rmtree(folder, ignore_errors=True)
         collector = Collector(binary, folder)
-        samples, first, cpu = [], 1, collector.cpu_seconds()
+        cpu = collector.cpu_seconds()
+
+        def produce(number):
+            samples, first = [], 1
+            connection = collector.connect()
+            for _ in range(args.batches):
+                lines = head + [
+                    '{"type":"record","seq":"%d","time":"2026-01-01T09:00:00.%09dZ","severity_number":9,"context":1,'
+                    '"event":"order.received","trace_id":"%032x","attributes":[["orderId",%d]]}'
+                    % (first + i, (first + i) % 10**9, first + i, first + i) for i in range(args.size)]
+                body = envelope("%032x" % (number + 1), first, lines)
+                sent = time.perf_counter()
+                collector.post(body, args.ack, connection)
+                samples.append((time.perf_counter() - sent) * 1000)
+                first += args.size
+            return samples
+
         started = time.perf_counter()
-        for _ in range(args.batches):
-            lines = head + [
-                '{"type":"record","seq":"%d","time":"2026-01-01T09:00:00.%09dZ","severity_number":9,"context":1,'
-                '"event":"order.received","trace_id":"%032x","attributes":[["orderId",%d]]}'
-                % (first + i, (first + i) % 10**9, first + i, first + i) for i in range(args.size)]
-            body = envelope(PRODUCER, first, lines)
-            sent = time.perf_counter()
-            collector.post(body, args.ack)
-            samples.append((time.perf_counter() - sent) * 1000)
-            first += args.size
+        with ThreadPoolExecutor(args.producers) as pool:
+            samples = [sample for part in zip(*pool.map(produce, range(args.producers))) for sample in part]
         elapsed = time.perf_counter() - started
         tenth = max(1, len(samples) // 10)
         result["builds"][name] = {
-            "batches": args.batches, "seconds": round(elapsed, 2),
-            "events_per_s": round(args.batches * args.size / elapsed),
+            "producers": args.producers, "batches": args.batches, "seconds": round(elapsed, 2),
+            "events_per_s": round(len(samples) * args.size / elapsed), "flushes": collector.flushes(),
             "cpu_s": round(collector.cpu_seconds() - cpu, 2), "rss_bytes": collector.rss_bytes(),
             "latency_ms": summary(samples), "first_tenth_ms": summary(samples[:tenth]),
             "last_tenth_ms": summary(samples[-tenth:])}
@@ -362,6 +377,7 @@ if __name__ == "__main__":
     parser.add_argument("--cold", action="store_true")
     parser.add_argument("--batches", type=int, default=10_000)
     parser.add_argument("--size", type=int, default=1)
+    parser.add_argument("--producers", type=int, default=1)
     parser.add_argument("--ack", choices=["os", "fsync"], default="os")
     parser.add_argument("--output")
     options = parser.parse_args()
