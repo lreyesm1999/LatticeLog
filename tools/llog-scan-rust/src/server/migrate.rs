@@ -197,7 +197,7 @@ pub fn run(
 ) -> Result<RunResult> {
     let mut result = RunResult::default();
     let mut checkpoint = Checkpoint::load(checkpoint_path)?;
-    let mut store = Store::open(store_path, StoreOptions::SERVER)?;
+    let mut store = Store::resume(store_path, StoreOptions::SERVER)?;
     reconcile(&mut checkpoint, store.last_sequence(), &mut result.warnings);
     checkpoint.save(checkpoint_path)?;
     let now = now_nanos();
@@ -350,7 +350,7 @@ pub fn run(
         checkpoint.save(checkpoint_path)?;
         result.files.push(file_outcome);
     }
-    store.finish()?;
+    store.pause()?;
     Ok(result)
 }
 

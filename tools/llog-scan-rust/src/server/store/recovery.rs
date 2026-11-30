@@ -19,6 +19,15 @@ pub(super) enum SegmentAccess {
     Indexed,
     /// The footer; a segment without one is an error.
     Footer,
+    /// Like `Recover`, but a segment that ends with a complete block stays open to continue it.
+    Resume,
+}
+
+/// A scanned segment and what its writer had collected for its footer and its index.
+pub(super) struct Scanned {
+    pub segment: Segment,
+    pub link_keys: HashSet<u64>,
+    pub index: sidecar::Builder,
 }
 
 pub(super) type RelayCursors = HashMap<String, (u64, u64)>;
@@ -42,12 +51,37 @@ pub(super) fn recover_segment(
     scan_segment(path, access, scanner, Some((cursors, upstream)))
 }
 
+/// The newest segment when it can be continued: unsealed, undamaged and never recorded as sealed.
+pub(super) fn resume_segment(
+    path: &Path,
+    scanner: &mut Scanner,
+    cursors: &mut HashMap<String, u64>,
+    upstream: Option<(&mut RelayCursors, u64)>,
+) -> Result<Scanned> {
+    scan(
+        path,
+        SegmentAccess::Resume,
+        scanner,
+        Some((cursors, upstream)),
+    )
+}
+
 pub(super) fn scan_segment(
     path: &Path,
     access: SegmentAccess,
     scanner: &mut Scanner,
-    mut recovery: Option<RecoveryCursors<'_>>,
+    recovery: Option<RecoveryCursors<'_>>,
 ) -> Result<Segment> {
+    scan(path, access, scanner, recovery).map(|scanned| scanned.segment)
+}
+
+fn scan(
+    path: &Path,
+    access: SegmentAccess,
+    scanner: &mut Scanner,
+    mut recovery: Option<RecoveryCursors<'_>>,
+) -> Result<Scanned> {
+    let recovering = matches!(access, SegmentAccess::Recover | SegmentAccess::Resume);
     let mut input = BufReader::new(File::open(path)?);
     let length = input.get_ref().metadata()?.len();
     let mut header = [0; 40];
@@ -66,6 +100,7 @@ pub(super) fn scan_segment(
         path: path.into(),
         lease: SegmentLease::new(path),
         sealed: false,
+        torn: false,
         schemas: Schemas::default(),
         blocks: Log::default(),
         contexts: Contexts::default(),
@@ -124,7 +159,11 @@ pub(super) fn scan_segment(
         }));
         segment.length = offset;
         segment.sealed = true;
-        return Ok(segment);
+        return Ok(Scanned {
+            segment,
+            link_keys: HashSet::new(),
+            index: sidecar::Builder::default(),
+        });
     }
     let mut last_sequence = 0;
     let mut received = HashMap::new();
@@ -137,7 +176,7 @@ pub(super) fn scan_segment(
     while end - segment.length >= 24 {
         let frame = match Frame::read(&mut input) {
             Ok(frame) => frame,
-            Err(error) if access == SegmentAccess::Recover && footer.is_none() => {
+            Err(error) if recovering && footer.is_none() => {
                 torn_tail(&mut input, segment.length, end, error)?;
                 break;
             }
@@ -152,7 +191,7 @@ pub(super) fn scan_segment(
         }
         let data = match scanner.payload(&mut input, &frame) {
             Ok(data) => data,
-            Err(error) if access == SegmentAccess::Recover && footer.is_none() => {
+            Err(error) if recovering && footer.is_none() => {
                 torn_tail(&mut input, segment.length, end, error)?;
                 break;
             }
@@ -184,7 +223,7 @@ pub(super) fn scan_segment(
                 }
                 entry.records(&block.rows, first, schemas, contexts, &[]);
                 entry.last = block.rows.last().unwrap().sequence;
-                if footer.is_none() && access == SegmentAccess::Recover {
+                if footer.is_none() && recovering {
                     block.collect_link_keys(&block.rows, &mut link_keys);
                     block_index.add(entry.offset, entry.length, &block, &block.rows, schemas)?;
                 }
@@ -251,7 +290,9 @@ pub(super) fn scan_segment(
             return Err(invalid("footer entries disagree with segment contents"));
         }
         segment.sealed = true;
-    } else if access == SegmentAccess::Recover {
+    } else if access == SegmentAccess::Recover
+        || access == SegmentAccess::Resume && segment.length < length
+    {
         if segment.length < length {
             set_aside(path, &mut input, segment.length, length)?;
         }
@@ -263,8 +304,14 @@ pub(super) fn scan_segment(
         if let Err(error) = block_index.write(&segment) {
             eprintln!("block index of segment {id}: {error}");
         }
+    } else {
+        segment.torn = segment.length < length;
     }
-    Ok(segment)
+    Ok(Scanned {
+        segment,
+        link_keys,
+        index: block_index,
+    })
 }
 
 fn read_catalog_copy(

@@ -575,16 +575,18 @@ impl LocalStore {
 
 pub fn verify(path: &Path) -> Result<Value, Error> {
     let start = Instant::now();
-    let (segments, records, issues, manifest_problems) = if path.is_file() {
+    let (segments, records, issues, manifest_problems, unsealed) = if path.is_file() {
         let (segments, records, issues) = store::verify_file(path);
-        (segments, records, issues, Vec::new())
+        (segments, records, issues, Vec::new(), 0)
     } else {
         let data = store::ReadSnapshot::open(path, false)?;
+        let open = data.open_segment().map(|segment| segment.id);
         let mut issues = data.issues;
         issues.extend(
             data.snapshot
                 .segments
                 .iter()
+                .filter(|segment| Some(segment.id) != open)
                 .filter_map(|segment| segment.footer_issue()),
         );
         let records = data
@@ -598,11 +600,13 @@ pub fn verify(path: &Path) -> Result<Value, Error> {
             records,
             issues,
             data.manifest_problems,
+            usize::from(open.is_some()),
         )
     };
     Ok(
         json!({"ok": issues.is_empty() && manifest_problems.is_empty(), "segments": segments, "records": records,
-        "elapsed_ms": start.elapsed().as_secs_f64() * 1000.0, "issues": issues, "manifest_problems": manifest_problems}),
+        "elapsed_ms": start.elapsed().as_secs_f64() * 1000.0, "issues": issues, "manifest_problems": manifest_problems,
+        "open_segments": unsealed}),
     )
 }
 

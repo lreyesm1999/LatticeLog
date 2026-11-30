@@ -55,6 +55,7 @@ pub fn stage_rewrite(
         path: rewrite.path.clone(),
         lease: SegmentLease::new(&rewrite.path),
         sealed: false,
+        torn: false,
         schemas: Schemas::default(),
         contexts: Contexts::default(),
         blocks: Log::default(),

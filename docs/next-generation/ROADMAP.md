@@ -5,7 +5,7 @@ Estado por tarea: [IMPLEMENTATION-STATUS.md](IMPLEMENTATION-STATUS.md). Solo una
 | fase | título | estado | qué falta para pasar |
 |---|---|---|---|
 | 0 | Auditoría, línea base, investigación y plan | PASSED | — |
-| I | LatticeCore | IMPLEMENTING | CORE-05, 06, 07; medidas en Windows y en máquina estable |
+| I | LatticeCore | IMPLEMENTING | CORE-06 (bloqueada), 10, 11; medidas en Windows y en máquina estable |
 | III | LatticeIndex | VALIDATING | 10 M y 100 M de eventos; texto (INDEX-05); planificador por carga (INDEX-04) |
 | IV | LatticeCompress | IMPLEMENTING | fusión de bloques al compactar; repetir Loghub-2.0 con el motor nativo |
 | V | LatticeQuery | NOT_STARTED | perfil; dos fases; paralelismo |

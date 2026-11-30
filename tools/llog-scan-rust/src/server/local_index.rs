@@ -119,7 +119,7 @@ pub fn refresh(store: &Path, checkpoint: &Path, paths: &[PathBuf]) -> Result<u64
         return Ok(0);
     }
     // The writer lock protects the checkpoint, including two clients using different executables.
-    let mut store = Store::open(store, StoreOptions::SERVER)?;
+    let mut store = Store::resume(store, StoreOptions::SERVER)?;
     let mut progress = Checkpoint::read(checkpoint)?;
     progress.reconcile(store.last_sequence())?;
     let mut claimed = HashSet::new();
@@ -257,7 +257,7 @@ pub fn refresh(store: &Path, checkpoint: &Path, paths: &[PathBuf]) -> Result<u64
         progress.store_last_sequence = store.last_sequence();
         progress.write(checkpoint)?;
     }
-    store.finish()?;
+    store.pause()?;
     Ok(total)
 }
 
