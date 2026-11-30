@@ -135,7 +135,14 @@ pub(super) fn scan_segment(
     let end = footer.unwrap_or(length);
     input.seek(SeekFrom::Start(40))?;
     while end - segment.length >= 24 {
-        let frame = Frame::read(&mut input)?;
+        let frame = match Frame::read(&mut input) {
+            Ok(frame) => frame,
+            Err(error) if access == SegmentAccess::Recover && footer.is_none() => {
+                torn_tail(&mut input, segment.length, end, error)?;
+                break;
+            }
+            Err(error) => return Err(error),
+        };
         let size = 24 + frame.stored as u64;
         if size > end - segment.length || frame.kind == 15 {
             if footer.is_some() {
@@ -143,7 +150,14 @@ pub(super) fn scan_segment(
             }
             break;
         }
-        let data = scanner.payload(&mut input, &frame)?;
+        let data = match scanner.payload(&mut input, &frame) {
+            Ok(data) => data,
+            Err(error) if access == SegmentAccess::Recover && footer.is_none() => {
+                torn_tail(&mut input, segment.length, end, error)?;
+                break;
+            }
+            Err(error) => return Err(error),
+        };
         let mut entry = Entry::new(segment.length, size, frame.kind, frame.records);
         match frame.kind {
             1 => {
@@ -239,25 +253,7 @@ pub(super) fn scan_segment(
         segment.sealed = true;
     } else if access == SegmentAccess::Recover {
         if segment.length < length {
-            let root = path
-                .parent()
-                .and_then(Path::parent)
-                .ok_or_else(|| invalid("segment path has no store"))?;
-            let recovered = root.join("recovered");
-            fs::create_dir_all(&recovered)?;
-            let tail = recovered.join(format!(
-                "seg-{id:010}-tail-{}.bin",
-                hex(&super::super::new_key()?[..8])
-            ));
-            let mut output = OpenOptions::new().write(true).create_new(true).open(tail)?;
-            input.seek(SeekFrom::Start(segment.length))?;
-            if io::copy(&mut (&mut input).take(length - segment.length), &mut output)?
-                != length - segment.length
-            {
-                return Err(invalid("segment tail changed while recovering"));
-            }
-            output.sync_all()?;
-            sync_dir(&recovered)?;
+            set_aside(path, &mut input, segment.length, length)?;
         }
         drop(input);
         let mut file = OpenOptions::new().read(true).write(true).open(path)?;
@@ -295,6 +291,87 @@ fn read_catalog_copy(
     read_schemas(schemas, &mut bytes)?;
     read_contexts(contexts, &mut bytes)?;
     bytes.end()?;
+    Ok(true)
+}
+
+/// Copies the bytes of a segment from `from` on into `recovered/`.
+fn set_aside(path: &Path, input: &mut BufReader<File>, from: u64, length: u64) -> Result<()> {
+    let root = path
+        .parent()
+        .and_then(Path::parent)
+        .ok_or_else(|| invalid("segment path has no store"))?;
+    let recovered = root.join("recovered");
+    fs::create_dir_all(&recovered)?;
+    let name = path.file_stem().and_then(|name| name.to_str());
+    let tail = recovered.join(format!(
+        "{}-tail-{}.bin",
+        name.ok_or_else(|| invalid("invalid segment name"))?,
+        hex(&super::super::new_key()?[..8])
+    ));
+    let mut output = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tail)?;
+    input.seek(SeekFrom::Start(from))?;
+    if io::copy(&mut input.take(length - from), &mut output)? != length - from {
+        return Err(invalid("segment tail changed while recovering"));
+    }
+    output.sync_all()?;
+    sync_dir(&recovered)?;
+    eprintln!(
+        "recovery: the last {} bytes of {} were not complete blocks; they are in {}",
+        length - from,
+        path.display(),
+        tail.display()
+    );
+    Ok(())
+}
+
+/// Damage in an unsealed segment is an unfinished write only when nothing complete follows it. Otherwise it is
+/// corruption of data that may have been acknowledged: `error` is returned and nothing changes.
+fn torn_tail(input: &mut BufReader<File>, from: u64, end: u64, error: io::Error) -> Result<()> {
+    if !matches!(
+        error.kind(),
+        io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof
+    ) {
+        return Err(error);
+    }
+    let mut rest = Vec::new();
+    input.seek(SeekFrom::Start(from))?;
+    input.take(end - from).read_to_end(&mut rest)?;
+    for at in 1..rest.len().saturating_sub(23) {
+        let header = &rest[at..at + 24];
+        if matches!(header[0], 1..=3 | 15) && header[1] <= 2 && header[2] <= 1 && header[3] == 0 {
+            let mut bytes = &rest[at..];
+            if let Ok(frame) = Frame::read(&mut bytes)
+                && bytes
+                    .get(..frame.stored)
+                    .is_some_and(|payload| crc32fast::hash(payload) == frame.crc)
+            {
+                return Err(error);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A power cut can leave the newest segment without its header, which is written before any block. Such a file holds no
+/// complete block; it is moved to `recovered/`. Returns whether that happened.
+pub(super) fn discard_unstarted(path: &Path) -> Result<bool> {
+    let mut input = BufReader::new(File::open(path)?);
+    let length = input.get_ref().metadata()?.len();
+    let mut header = [0; 40];
+    if length >= 40 {
+        input.read_exact(&mut header)?;
+        if &header[..8] == b"LLOG\r\n\x1a\n" && valid_crc(&header, 36) {
+            return Ok(false);
+        }
+    }
+    torn_tail(&mut input, 0, length, invalid("invalid segment header"))?;
+    set_aside(path, &mut input, 0, length)?;
+    drop(input);
+    fs::remove_file(path)?;
+    sync_dir(path.parent().unwrap())?;
     Ok(true)
 }
 

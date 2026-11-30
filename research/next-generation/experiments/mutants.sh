@@ -16,7 +16,7 @@ text = open(path).read()
 assert text.count(old) >= 1, old
 open(path, "w").write(text.replace(old, new, 1))
 P
-  if cargo test --locked --release --features server-pilot --lib --test block_index >"$scratch/log" 2>&1; then
+  if cargo test --locked --release --features server-pilot --lib --test block_index --test crash >"$scratch/log" 2>&1; then
     echo "SURVIVED $1"
   elif grep -q "test result: FAILED" "$scratch/log"; then
     echo "killed   $1"
@@ -46,3 +46,11 @@ C=src/server/contextual.rs
 mutant inherit-ignores-context $C "previous.2 == Some((context, links))" "previous.2.is_some_and(|p| p.1 == links)"
 mutant shape-any-order $C "field.name() == name &&" ""
 mutant dictionary-off-by-one $C "var(&mut self.out, u64::from(index) + 1);" "var(&mut self.out, u64::from(index));"
+R=src/server/store/recovery.rs; L=src/server/local_index.rs
+mutant index-repeats-after-kill $L ".checked_add(extra)" ".checked_add(0)"
+mutant cursors-ignored-at-open $R "covered.then_some(segment)" "Some(segment)"
+mutant corruption-taken-for-torn-tail $R "is_some_and(|payload| crc32fast::hash(payload) == frame.crc)" "is_some_and(|_| false)"
+mutant torn-header-stops-the-store $M "&& discard_unstarted(newest)?" "&& false"
+mutant torn-frame-stops-the-store $R "Err(error) if access == SegmentAccess::Recover && footer.is_none() => {" "Err(error) if false && footer.is_none() => {"
+mutant checkpoint-cursors-dropped $M "*cursor = (*cursor).max(through);" "let _ = (cursor, through);"
+mutant tail-not-preserved $R "set_aside(path, &mut input, segment.length, length)?;" ""

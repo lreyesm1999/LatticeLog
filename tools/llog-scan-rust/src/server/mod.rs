@@ -1,6 +1,8 @@
 //! Native LatticeLog server under migration.
 mod auth;
 mod contextual;
+#[cfg(test)]
+mod crash_tests;
 mod evidence;
 mod exchange;
 mod formats;

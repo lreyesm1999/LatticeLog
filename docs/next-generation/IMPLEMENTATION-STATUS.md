@@ -18,15 +18,18 @@ Prioridad P0–P3; complejidad S/M/L. Las cifras y sus condiciones están en [BE
 | QUERY-01 | `stats` por evento y nivel desde metadatos | P1 · S | INDEX-01 | cuentas distintas | igual que el escaneo | PASSED | 394 → 1,9 ms |
 | COMP-01 | Escritor Contextual nativo | P0 · M | — | pérdida de datos | exportación idéntica, golden, compactación, lector Python, 3 mutaciones | PASSED | −25 % (−29 % demo); lecturas completas ~27–37 % más rápidas; **+15 % de CPU de ingesta** (NG-0003) |
 | LAB-01 | Laboratorio de caja negra y carga determinista | P0 · M | — | — | compara resultados antes que tiempos | PASSED | `lab.py`, `workload.py`, `flush_trials.sh`, `mutants.sh` |
+| CORE-08 | Caídas: procesos muertos de verdad y cortes simulados | P0 · M | CORE-02, 05 | datos confirmados que no vuelven | 0 confirmados perdidos, 0 duplicados; cortes en cada byte, ceros, basura, sellado interrumpido; mutaciones | PASSED (Linux) | encontró y corrigió CORE-09 |
+| CORE-09 | Abrir tras un corte de luz con cabecera o cola a medias | P0 · M | CORE-08 | tomar corrupción por cola rota | no se aparta nada si después hay un bloque completo | PASSED (Linux) | antes el almacén no abría |
 | RES-01 | Estado del arte con fuentes | P0 · L | — | — | fuentes abiertas, `UNVERIFIED` marcado | PASSED | `engines.md`, `publications.md` |
 
 ## Siguiente (orden propuesto)
 
 | id | tarea | prio · compl. | depende | criterio de aceptación | estado |
 |---|---|---|---|---|---|
-| CORE-06 | Repetir las medidas en Windows (binario de CI) y 10+ ensayos del group commit | P0 · S | CORE-05 | sin regresión > 10 % o decisión escrita | NOT_STARTED |
+| CORE-06 | Repetir las medidas en Windows y 10+ ensayos del group commit | P0 · S | CORE-05 | sin regresión > 10 % o decisión escrita | NOT_STARTED — bloqueada: el equipo no puede enlazar el servidor de Windows y el CI solo publica el CLI |
 | CORE-07 | Agrupar pasadas de indexación: no sellar un segmento por pasada | P1 · M | CORE-03 | segmentos/hora acotados; recuperación probada | NOT_STARTED |
-| CORE-08 | Pruebas de caída con proceso muerto para el motor nativo (P14) | P0 · M | — | 0 confirmados perdidos, 0 duplicados | NOT_STARTED |
+| CORE-10 | Tras un append fallido (disco lleno), que ya corta el bloque a medias, el escritor puede continuar sin reiniciar | P1 · M | CORE-08 | disco lleno simulado; el escritor vuelve al liberar espacio | NOT_STARTED |
+| CORE-11 | Reparación asistida cuando hay daño seguido de bloques completos | P1 · M | CORE-09 | `repair` muestra qué se pierde y pide confirmación | NOT_STARTED |
 | COMP-02 | La compactación fusiona bloques pequeños | P1 · M | COMP-01 | bloques ≥ 1.024 filas tras compactar; exportación idéntica | NOT_STARTED |
 | COMP-03 | Nivel o implementación de DEFLATE por temperatura | P1 · S | COMP-01 | curva CPU/tamaño; sin dependencia `unsafe` nueva | RESEARCHING |
 | COMP-04 | Repetir Loghub-2.0 y las 8 cargas con el motor nativo | P0 · M | COMP-01 | informe nuevo; README con cifras nativas | NOT_STARTED |

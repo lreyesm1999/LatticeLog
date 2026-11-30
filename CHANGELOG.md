@@ -25,6 +25,9 @@
 
 ### Fixes
 
+- A store whose newest segment was left without its header, or with a tail of zeros or garbage (a power cut), opens
+  again. What was not a complete block is kept in `recovered/` and reported. Damage followed by complete blocks still
+  stops the store, unchanged. Before, any damaged tail did.
 - A server backup reads the ingest checkpoint before its snapshot, so a restored store never has cursors newer than its
   records.
 
