@@ -301,8 +301,7 @@ impl SegmentLease {
 
 impl Drop for SegmentLease {
     fn drop(&mut self) {
-        if *self.retired.get_mut()
-        {
+        if *self.retired.get_mut() {
             sidecar::remove(&self.path);
             if let Err(error) = fs::remove_file(&self.path)
                 && error.kind() != io::ErrorKind::NotFound
@@ -911,12 +910,7 @@ impl Store {
             frame(2, 0, new_contexts as u32, &ctx_bytes)?
         };
         let context_offset = seg.length + schema_frame.len() as u64;
-        let ctx_entry = Entry::new(
-            context_offset,
-            ctx.len() as u64,
-            2,
-            new_contexts as u32,
-        );
+        let ctx_entry = Entry::new(context_offset, ctx.len() as u64, 2, new_contexts as u32);
         let mut offset = context_offset + ctx.len() as u64;
         let mut first = first_sequence;
         let mut frames = Vec::with_capacity((block.rows.len() - skip).div_ceil(4096));

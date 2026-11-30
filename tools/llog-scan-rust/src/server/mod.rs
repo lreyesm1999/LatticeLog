@@ -983,7 +983,8 @@ fn search_document(
             .map(|(condition, index)| json!({"condition": condition, "index": index}))
             .collect();
         if range {
-            conditions.push(json!({"condition": "since/until", "index": "time range of each block"}));
+            conditions
+                .push(json!({"condition": "since/until", "index": "time range of each block"}));
         }
         reply["explain"] = json!({"index_used": display.use_index, "conditions": conditions});
     }

@@ -114,13 +114,7 @@ pub fn stage_rewrite(
                 if new != 0 {
                     let mut payload = Vec::new();
                     write_schemas(&mut payload, schema_catalog.iter().skip(first_schema));
-                    rewrite_frame(
-                        &mut segment,
-                        &mut file,
-                        (1, 0, new),
-                        &payload,
-                        compression,
-                    )?;
+                    rewrite_frame(&mut segment, &mut file, (1, 0, new), &payload, compression)?;
                 }
                 let mut context_refs = vec![0];
                 let context_catalog = &mut segment.contexts;
@@ -142,13 +136,7 @@ pub fn stage_rewrite(
                     for context in context_catalog.iter().skip(first_context) {
                         context.write(&mut payload);
                     }
-                    rewrite_frame(
-                        &mut segment,
-                        &mut file,
-                        (2, 0, new),
-                        &payload,
-                        compression,
-                    )?;
+                    rewrite_frame(&mut segment, &mut file, (2, 0, new), &payload, compression)?;
                 }
                 // The exchange path decodes to a fresh Raw block, so a dictionary that may contain erased text is
                 // never copied: the new one is built from the surviving records.

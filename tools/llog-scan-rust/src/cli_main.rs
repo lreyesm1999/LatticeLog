@@ -437,7 +437,9 @@ fn run(
         "index" => {
             let report = local::block_index(path, args.has("rebuild"), args.has("check"))?;
             write_json(output, &report, true)?;
-            let damaged = report["different"].as_array().is_some_and(|ids| !ids.is_empty());
+            let damaged = report["different"]
+                .as_array()
+                .is_some_and(|ids| !ids.is_empty());
             return Ok(if damaged { 3 } else { 0 });
         }
         "compact" => {

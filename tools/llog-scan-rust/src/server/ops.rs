@@ -529,9 +529,13 @@ pub async fn backup(
             now_nanos(),
             super::hex(&super::new_key().map_err(ApiError::storage)?[..8])
         );
-        let (records, bytes) =
-            super::store::copy_backup(&store, &target.join(&name), &snapshot, checkpoint.as_deref())
-                .map_err(ApiError::storage)?;
+        let (records, bytes) = super::store::copy_backup(
+            &store,
+            &target.join(&name),
+            &snapshot,
+            checkpoint.as_deref(),
+        )
+        .map_err(ApiError::storage)?;
         Ok(Json(
             json!({"namespace": ns, "backup": name, "segments": snapshot.segments.len(),
             "records": records, "bytes": bytes, "verified": true, "issues": []}),

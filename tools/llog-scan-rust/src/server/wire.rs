@@ -262,12 +262,7 @@ impl Context {
         self.depth == 64
     }
 
-    pub fn wrapper(
-        parent: usize,
-        contexts: &Contexts,
-        producer: &str,
-        first: u64,
-    ) -> Result<Self> {
+    pub fn wrapper(parent: usize, contexts: &Contexts, producer: &str, first: u64) -> Result<Self> {
         let mut fields = vec![4, 1];
         string(&mut fields, "ingest");
         var(&mut fields, 2);

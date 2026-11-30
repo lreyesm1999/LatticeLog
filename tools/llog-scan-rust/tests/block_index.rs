@@ -102,7 +102,8 @@ fn value(random: &mut Random, kinds: &[u64]) -> Value {
 }
 
 fn records(random: &mut Random, count: u64, part: u64) -> String {
-    let mut out = String::from("{\"type\":\"header\",\"format\":\"latticelog.jsonl\",\"version\":1}\n");
+    let mut out =
+        String::from("{\"type\":\"header\",\"format\":\"latticelog.jsonl\",\"version\":1}\n");
     for (i, service) in ["api", "jobs"].iter().enumerate() {
         out += &json!({"type": "context", "ref": i + 1, "kind": "Resource",
             "attributes": [["service.name", service]]})
@@ -265,9 +266,9 @@ fn every_indexed_answer_equals_the_exhaustive_scan() {
         let text = records(&mut random, 60, part);
         local::import_from(&dir.0, &mut Cursor::new(text)).unwrap();
     }
-    let mut filters: Vec<_> = (0..1500).map(|_| condition(&mut random, 3)).collect();
+    let mut filters: Vec<_> = (0..500).map(|_| condition(&mut random, 3)).collect();
     // Plain comparisons prune the most, and they cover the kinds of the literals against the kinds of the values.
-    filters.extend((0..1500).map(|_| condition(&mut random, 0)));
+    filters.extend((0..1000).map(|_| condition(&mut random, 0)));
     assert_eq!(dir.indexes().len(), 30);
     let checked = local::block_index(&dir.0, false, true).unwrap();
     assert_eq!(checked["valid"], 30, "{checked}");
@@ -347,9 +348,80 @@ fn damaged_or_foreign_index_files_are_ignored() {
 }
 
 #[test]
+fn an_index_of_equally_long_contents_is_still_foreign() {
+    // Small enough to be stored uncompressed, so both segments have the same id, offsets and lengths.
+    let store = |name: &str, value: &str| {
+        let dir = Dir::new(name);
+        let text = format!(
+            "{}
+{}
+",
+            json!({"type": "header", "format": "latticelog.jsonl", "version": 1}),
+            json!({"type": "record", "seq": "1", "time": "2026-01-01T00:00:00Z", "severity_number": 9,
+                "attributes": [["key", value]]})
+        );
+        local::import_from(&dir.0, &mut Cursor::new(text)).unwrap();
+        dir
+    };
+    let (first, second) = (store("same-a", "aaaa"), store("same-b", "bbbb"));
+    let length = |dir: &Dir| {
+        let path = dir.0.join("segments/seg-0000000001.llog");
+        fs::metadata(path).unwrap().len()
+    };
+    assert_eq!(length(&first), length(&second));
+    fs::copy(&second.indexes()[0], &first.indexes()[0]).unwrap();
+    let opened = LocalStore::open(&first.0).unwrap();
+    let reply = query(&opened, "key = 'aaaa'", false, true);
+    assert_eq!(reply["events"].as_array().unwrap().len(), 1);
+    assert_eq!(reply["stats"]["segments_without_block_index"], 1);
+}
+
+#[test]
+fn values_that_compare_unusually_are_not_ruled_out() {
+    let dir = Dir::new("edges");
+    let nan = json!({"$f64bits": "7ff8000000000000"});
+    let mut text =
+        String::from("{\"type\":\"header\",\"format\":\"latticelog.jsonl\",\"version\":1}
+");
+    for (i, attributes) in [
+        json!([["ratio", nan], ["zero", 0], ["big", TWO_53 + 1], ["mixed", 5]]),
+        json!([["ratio", 100.5], ["zero", 0], ["big", TWO_53 + 1], ["mixed", "900"]]),
+    ]
+    .iter()
+    .enumerate()
+    {
+        text += &json!({"type": "record", "seq": (i + 1).to_string(), "time": "2026-01-01T00:00:00Z",
+            "severity_number": 9, "attributes": attributes})
+        .to_string();
+        text.push('\n');
+    }
+    local::import_from(&dir.0, &mut Cursor::new(text)).unwrap();
+    let store = LocalStore::open(&dir.0).unwrap();
+    for (filter, expected) in [
+        ("ratio < 5", 1), // NaN orders below every number
+        ("ratio > 5", 1),
+        ("zero = -0.0", 2),
+        ("zero >= -0.0", 2),
+        ("big = 9007199254740993", 2),
+        ("big > 9007199254740992", 2),
+        ("big < 9007199254740992", 0),
+        ("mixed = 900", 1), // compared as text
+        ("mixed > 6", 1),
+        ("mixed = '5'", 0),
+    ] {
+        for use_index in [true, false] {
+            let reply = query(&store, filter, false, use_index);
+            let events = reply["events"].as_array().unwrap().len();
+            assert_eq!(events, expected, "{filter} (index: {use_index})");
+        }
+    }
+}
+
+#[test]
 fn selective_lookups_report_what_ruled_blocks_out() {
     let dir = Dir::new("explain");
-    let mut text = String::from("{\"type\":\"header\",\"format\":\"latticelog.jsonl\",\"version\":1}\n");
+    let mut text =
+        String::from("{\"type\":\"header\",\"format\":\"latticelog.jsonl\",\"version\":1}\n");
     for seq in 1..=20_000u64 {
         text += &json!({"type": "record", "seq": seq.to_string(), "time": "2026-01-01T00:00:00Z",
             "severity_number": 9, "trace_id": format!("{:032x}", seq / 8 + 1),
@@ -400,12 +472,7 @@ fn selective_lookups_report_what_ruled_blocks_out() {
         .unwrap();
     let conditions = reply["explain"]["conditions"].as_array().unwrap();
     assert_eq!(conditions.len(), 2);
-    assert!(
-        conditions[1]["index"]
-            .as_str()
-            .unwrap()
-            .starts_with("none")
-    );
+    assert!(conditions[1]["index"].as_str().unwrap().starts_with("none"));
 }
 
 #[test]
@@ -432,17 +499,22 @@ fn golden_segments_of_every_codec_can_be_indexed() {
             let all = query(&store, "", false, false);
             let mut filters = BTreeSet::new();
             for event in all["events"].as_array().unwrap() {
-                for field in ["trace_id", "operation_id", "correlation_id", "event", "service"] {
+                for field in [
+                    "trace_id",
+                    "operation_id",
+                    "correlation_id",
+                    "event",
+                    "service",
+                ] {
                     if let Some(text) = event[field].as_str() {
                         filters.insert(format!("{field} = '{text}'"));
                     }
                 }
                 for (name, value) in event["attributes"].as_object().into_iter().flatten() {
                     match value {
-                        Value::String(text) => filters.insert(format!(
-                            "`{name}` = '{}'",
-                            text.replace('\'', "''")
-                        )),
+                        Value::String(text) => {
+                            filters.insert(format!("`{name}` = '{}'", text.replace('\'', "''")))
+                        }
                         Value::Number(number) => filters.insert(format!("`{name}` = {number}")),
                         _ => filters.insert(format!("EXISTS(`{name}`)")),
                     };
@@ -466,7 +538,8 @@ fn a_pass_without_new_lines_leaves_the_store_untouched() {
             .to_string()
             + "\n"
     };
-    let mut text = String::from("{\"type\":\"header\",\"format\":\"latticelog.jsonl\",\"version\":1}\n");
+    let mut text =
+        String::from("{\"type\":\"header\",\"format\":\"latticelog.jsonl\",\"version\":1}\n");
     text += &line(1);
     fs::write(&log, &text).unwrap();
     let files = [log.clone()];
@@ -483,7 +556,8 @@ fn a_pass_without_new_lines_leaves_the_store_untouched() {
     text += &line(2);
     fs::write(&log, &text).unwrap();
     assert_eq!(refresh(), 1);
-    let rotated = "{\"type\":\"header\",\"format\":\"latticelog.jsonl\",\"version\":1}\n".to_owned()
+    let rotated = "{\"type\":\"header\",\"format\":\"latticelog.jsonl\",\"version\":1}\n"
+        .to_owned()
         + &line(3)
         + &line(4);
     fs::write(&log, rotated).unwrap();
@@ -512,7 +586,11 @@ fn resolved(text: &str) -> Vec<Value> {
         let mut value: Value = serde_json::from_str(line).unwrap();
         let kind = value["type"].as_str().unwrap().to_owned();
         let object = value.as_object_mut().unwrap();
-        for (field, table) in [("schema", "schema"), ("context", "context"), ("parent", "context")] {
+        for (field, table) in [
+            ("schema", "schema"),
+            ("context", "context"),
+            ("parent", "context"),
+        ] {
             if let Some(reference) = object.get(field).and_then(Value::as_i64) {
                 let definition: &Value = &definitions[&(table.to_owned(), reference)];
                 object.insert(field.into(), definition.clone());

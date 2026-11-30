@@ -10,7 +10,7 @@ use std::ops::Range;
 
 const MAGIC: &[u8; 8] = b"LLIX\r\n\x1a\n";
 const VERSION: u16 = 1;
-const HEADER: usize = 44;
+const HEADER: usize = 52;
 const MAX_FILE: u64 = 64 * 1024 * 1024;
 /// Attributes one block may list; a block with more has no attribute directory.
 const MAX_NAMES: usize = 256;
@@ -290,6 +290,7 @@ impl Builder {
         file.extend([HASHES, 0]);
         file.extend(segment.id.to_le_bytes());
         file.extend(segment.length.to_le_bytes());
+        file.extend(segment.created.to_le_bytes());
         file.extend(segment.footer_crc.to_le_bytes());
         file.extend((body.len() as u32).to_le_bytes());
         file.extend(crc32fast::hash(&body).to_le_bytes());
@@ -391,7 +392,9 @@ pub(super) fn remove_orphans(store: &Path, live: &HashSet<u64>) {
             .and_then(|text| text.to_str())
             .and_then(|text| text.strip_prefix("seg-"))
             .and_then(|text| text.strip_suffix(".lidx").unwrap_or(text).parse().ok());
-        if extension == Some("tmp") || extension == Some("lidx") && id.is_some_and(|id| !live.contains(&id)) {
+        if extension == Some("tmp")
+            || extension == Some("lidx") && id.is_some_and(|id| !live.contains(&id))
+        {
             let _ = fs::remove_file(path);
         }
     }
@@ -460,9 +463,10 @@ impl BlockIndex {
             || !(1..=16).contains(&data[10])
             || data[12..20] != segment.id.to_le_bytes()
             || data[20..28] != segment.length.to_le_bytes()
-            || data[28..32] != segment.footer_crc.to_le_bytes()
-            || crate::le32(&data[32..36]) as usize != data.len() - HEADER
-            || crate::le32(&data[36..40]) != crc32fast::hash(&data[HEADER..])
+            || data[28..36] != segment.created.to_le_bytes()
+            || data[36..40] != segment.footer_crc.to_le_bytes()
+            || crate::le32(&data[40..44]) as usize != data.len() - HEADER
+            || crate::le32(&data[44..48]) != crc32fast::hash(&data[HEADER..])
         {
             return Err(stale());
         }
@@ -670,8 +674,10 @@ pub fn build_missing(snapshot: &Snapshot, rebuild: bool) -> Result<Value> {
             }
         }
     }
-    Ok(json!({"format": "latticelog.index.v1", "segments_built": built, "segments_kept": kept,
-        "segments_skipped_unsealed": skipped, "index_bytes": bytes}))
+    Ok(
+        json!({"format": "latticelog.index.v1", "segments_built": built, "segments_kept": kept,
+        "segments_skipped_unsealed": skipped, "index_bytes": bytes}),
+    )
 }
 
 /// Compares every index file with the one its segment produces now.
@@ -685,5 +691,7 @@ pub fn check(snapshot: &Snapshot) -> Result<Value> {
             Ok(_) => different.push(segment.id),
         }
     }
-    Ok(json!({"format": "latticelog.index.v1", "valid": valid, "missing": missing, "different": different}))
+    Ok(
+        json!({"format": "latticelog.index.v1", "valid": valid, "missing": missing, "different": different}),
+    )
 }
