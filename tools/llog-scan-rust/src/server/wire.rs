@@ -12,7 +12,7 @@ pub type Contexts = Log<Context>;
 
 pub const MAX_REQUEST: usize = 8 * 1024 * 1024;
 pub const MAX_BATCH: u32 = 50_000;
-const OBSERVED: u64 = 1;
+pub const OBSERVED: u64 = 1;
 const MONOTONIC: u64 = 1 << 1;
 const SCHEMA: u64 = 1 << 2;
 const EVENT_ID: u64 = 1 << 3;
@@ -25,12 +25,12 @@ const OPERATION: u64 = 1 << 9;
 const PARENT: u64 = 1 << 10;
 const CORRELATION: u64 = 1 << 11;
 const EXCEPTION: u64 = 1 << 12;
-const CONTEXT: u64 = 1 << 13;
+pub const CONTEXT: u64 = 1 << 13;
 const FLAGS: u64 = 1 << 14;
-const SHAPED: u64 = 1 << 15;
-const INHERIT: u64 = 1 << 16;
-const LINK_FIELDS: u64 = TRACE | SPAN | TRACE_FLAGS | OPERATION | PARENT | CORRELATION;
-const CONTEXT_FIELDS: u64 = LINK_FIELDS | CONTEXT;
+pub const SHAPED: u64 = 1 << 15;
+pub const INHERIT: u64 = 1 << 16;
+pub const LINK_FIELDS: u64 = TRACE | SPAN | TRACE_FLAGS | OPERATION | PARENT | CORRELATION;
+pub const CONTEXT_FIELDS: u64 = LINK_FIELDS | CONTEXT;
 const SUPPORTED: u64 = (INHERIT << 1) - 1;
 
 pub fn var(out: &mut Vec<u8>, mut n: u64) {
@@ -183,10 +183,20 @@ pub struct Schema {
 }
 
 #[derive(Clone)]
-struct SchemaField {
+pub struct SchemaField {
     name: String,
     kind: u8,
     secret: bool,
+}
+
+impl SchemaField {
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn kind(&self) -> u8 {
+        self.kind
+    }
 }
 
 pub fn read_schemas(schemas: &mut Schemas, bytes: &mut Bytes<'_>) -> Result<()> {
@@ -411,11 +421,11 @@ pub struct Row<'a> {
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
-struct Links<'a> {
-    trace: Option<[u8; 16]>,
-    span: Option<u64>,
-    flags: Option<u8>,
-    operations: [Option<&'a str>; 3],
+pub struct Links<'a> {
+    pub trace: Option<[u8; 16]>,
+    pub span: Option<u64>,
+    pub flags: Option<u8>,
+    pub operations: [Option<&'a str>; 3],
 }
 
 impl<'a> Links<'a> {
@@ -474,7 +484,7 @@ impl<'a> Links<'a> {
         })
     }
 
-    fn presence(&self) -> u64 {
+    pub fn presence(&self) -> u64 {
         let initial = u64::from(self.trace.is_some()) * TRACE
             + u64::from(self.span.is_some()) * SPAN
             + u64::from(self.flags.is_some()) * TRACE_FLAGS;
@@ -505,6 +515,52 @@ impl<'a> Links<'a> {
             }
             string(output, value);
         }
+    }
+}
+
+impl<'a> Row<'a> {
+    pub fn presence(&self) -> u64 {
+        self.presence
+    }
+
+    /// The observed time to store: the record's own unless it is zero and the writer assigns one.
+    pub fn observed_field(&self, assigned: Option<i64>) -> Option<i64> {
+        (self.presence & OBSERVED != 0)
+            .then_some(self.observed)
+            .filter(|&n| n != 0 || assigned.is_none())
+            .or(assigned)
+    }
+
+    pub fn monotonic(&self) -> Option<i64> {
+        self.monotonic
+    }
+
+    pub fn own_event_id(&self) -> Option<u32> {
+        self.event_id
+    }
+
+    pub fn own_event(&self) -> Option<&'a str> {
+        self.event
+    }
+
+    pub fn raw_body(&self) -> Option<&'a [u8]> {
+        self.body
+    }
+
+    pub fn raw_exception(&self) -> Option<&'a [u8]> {
+        self.exception
+    }
+
+    pub fn raw_attributes(&self) -> &'a [u8] {
+        self.attrs
+    }
+
+    pub fn flags_field(&self) -> Option<u8> {
+        (self.presence & FLAGS != 0).then_some(self.flags)
+    }
+
+    pub fn fields<'s>(&self, schemas: &'s Schemas) -> Option<&'s [SchemaField]> {
+        self.schema(schemas).map(|schema| schema.fields.as_slice())
     }
 }
 
@@ -710,27 +766,25 @@ impl<'a> Block<'a> {
         })
     }
 
-    pub fn encode(
+    fn encode(
         &self,
         rows: &[Row<'a>],
-        first: u64,
+        first: Option<u64>,
         contexts: &[usize],
         schemas: &[usize],
         observed: Option<i64>,
     ) -> Vec<u8> {
+        debug_assert!(self.codec != 0 || rows.len() < super::contextual::MIN_RECORDS);
         let mut out = Vec::with_capacity(self.dictionary_bytes.len() + rows.len() * 64);
         out.extend_from_slice(self.dictionary_bytes);
         let raw = self.codec == 0;
         let mut previous = (0u64, 0i64, None);
         for (i, row) in rows.iter().enumerate() {
-            let sequence = first + i as u64;
+            let sequence = first.map_or(row.sequence, |first| first + i as u64);
             let context = contexts[row.context];
             let links = row.links.map(|i| &self.links[i]);
             let inherit = !raw && previous.2 == Some((context, links));
-            let observed = (row.presence & OBSERVED != 0)
-                .then_some(row.observed)
-                .filter(|&n| n != 0 || observed.is_none())
-                .or(observed);
+            let observed = row.observed_field(observed);
             let presence = (row.presence & !(CONTEXT_FIELDS | INHERIT))
                 | if observed.is_some() { OBSERVED } else { 0 }
                 | if inherit {
@@ -779,44 +833,29 @@ impl<'a> Block<'a> {
         (self.codec != 0).then_some(&self.dictionary)
     }
 
-    pub fn output_codec(&self) -> u8 {
-        if self.codec == 0 { 0 } else { 2 }
+    pub fn links_of(&self, row: &Row<'a>) -> Option<&Links<'a>> {
+        row.links.map(|index| &self.links[index])
     }
 
-    // The exchange path builds a fresh Raw block. It does not copy a dictionary that may contain erased text.
-    pub fn rewrite_raw(&self, schemas: &[usize], contexts: &[usize]) -> Vec<u8> {
-        debug_assert_eq!(self.codec, 0);
-        let mut output = Vec::new();
-        for row in &self.rows {
-            var(&mut output, row.presence);
-            var(&mut output, row.sequence);
-            signed(&mut output, row.timestamp);
-            output.push(row.severity);
-            if row.presence & OBSERVED != 0 {
-                signed(&mut output, row.observed);
-            }
-            if let Some(monotonic) = row.monotonic {
-                signed(&mut output, monotonic);
-            }
-            if row.schema != 0 {
-                var(&mut output, schemas[row.schema] as u64);
-            }
-            output.extend_from_slice(row.name_body);
-            if let Some(links) = row.links.map(|index| &self.links[index]) {
-                links.encode(&mut output, true);
-            }
-            if let Some(exception) = row.exception {
-                output.extend_from_slice(exception);
-            }
-            if row.context != 0 {
-                var(&mut output, contexts[row.context] as u64);
-            }
-            if row.presence & FLAGS != 0 {
-                output.push(row.flags);
-            }
-            output.extend_from_slice(row.attrs);
+    /// The codec and payload of these records in their new segment.
+    pub fn place(
+        &self,
+        rows: &[Row<'a>],
+        schemas: &Schemas,
+        place: &super::contextual::Placement<'_>,
+    ) -> Result<(u8, Vec<u8>)> {
+        if self.codec == 0 && rows.len() >= super::contextual::MIN_RECORDS {
+            return Ok((2, super::contextual::encode(self, rows, schemas, place)?));
         }
-        output
+        let codec = if self.codec == 0 { 0 } else { 2 };
+        let data = self.encode(
+            rows,
+            place.first,
+            place.contexts,
+            place.schemas,
+            place.observed,
+        );
+        Ok((codec, data))
     }
 
     pub fn body<'s>(&'s self, row: &Row<'a>) -> Option<WireValue<'s>> {

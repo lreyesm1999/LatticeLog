@@ -150,9 +150,20 @@ pub fn stage_rewrite(
                         compression,
                     )?;
                 }
-                let data = decoded.block.rewrite_raw(&schema_refs, &context_refs);
+                // The exchange path decodes to a fresh Raw block, so a dictionary that may contain erased text is
+                // never copied: the new one is built from the surviving records.
+                let (codec, data) = decoded.block.place(
+                    &decoded.block.rows,
+                    &decoded.schemas,
+                    &Placement {
+                        contexts: &context_refs,
+                        schemas: &schema_refs,
+                        observed: None,
+                        first: None,
+                    },
+                )?;
                 let mut entry =
-                    write_frame(&segment, &mut file, (3, 0, count), &data, compression)?;
+                    write_frame(&segment, &mut file, (3, codec, count), &data, compression)?;
                 entry.records(
                     &decoded.block.rows,
                     decoded.block.rows[0].sequence,

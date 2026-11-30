@@ -93,21 +93,12 @@ fn bit(hash: u64, i: u32, bits: u32) -> u32 {
     first.wrapping_add(i.wrapping_mul(step)) % bits
 }
 
-/// A number no greater (`below`) or no smaller than every integer that rounds to it.
-fn widen(value: f64, below: bool) -> f64 {
-    if value.abs() < 9_007_199_254_740_992.0 {
-        value
-    } else if below {
-        value.next_down()
-    } else {
-        value.next_up()
-    }
-}
-
 struct Attribute {
     name: String,
     kinds: u8,
     keys: KeySet,
+    /// Bounds as f64. Rounding keeps order, so comparing a rounded bound with a rounded literal, bounds included, never
+    /// rules out a value that the exact comparison accepts.
     min: f64,
     max: f64,
 }
@@ -278,8 +269,8 @@ impl Builder {
                 wire::var(out, reference as u64);
                 out.push(attribute.kinds);
                 if attribute.kinds & RANGED != 0 {
-                    out.extend(widen(attribute.min, true).to_le_bytes());
-                    out.extend(widen(attribute.max, false).to_le_bytes());
+                    out.extend(attribute.min.to_le_bytes());
+                    out.extend(attribute.max.to_le_bytes());
                 }
             }
         }
@@ -619,7 +610,7 @@ impl Probe<'_> {
             Literal::Null | Literal::Bool => kinds & PLAIN != 0,
             Literal::Text(value) => text(value),
             Literal::Number(value, written) => {
-                let inside = attribute.min <= widen(value, false) && widen(value, true) <= attribute.max;
+                let inside = (attribute.min..=attribute.max).contains(&value);
                 let number = inside
                     && (kinds & FLOAT != 0
                         || kinds & INTEGER != 0
@@ -634,8 +625,8 @@ impl Probe<'_> {
         match self.attribute(name) {
             Ok(None) => false,
             Ok(Some(attribute)) if attribute.kinds & RANGED != 0 => match side {
-                Side::Below => attribute.min <= widen(value, false),
-                Side::Above => attribute.max >= widen(value, true),
+                Side::Below => attribute.min <= value,
+                Side::Above => attribute.max >= value,
             },
             _ => true,
         }

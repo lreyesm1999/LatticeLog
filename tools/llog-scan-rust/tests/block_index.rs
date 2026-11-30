@@ -70,8 +70,8 @@ fn uuid(n: u64) -> String {
 }
 
 /// A value of one of the stored kinds, from a small domain so that equal values and near misses are common.
-fn value(random: &mut Random) -> Value {
-    match random.below(20) {
+fn value(random: &mut Random, kinds: &[u64]) -> Value {
+    match *random.pick(kinds) {
         0 => Value::Null,
         1 => json!(random.below(2) == 0),
         2..=5 => json!(random.below(9) as i64 - 4),
@@ -95,7 +95,7 @@ fn value(random: &mut Random) -> Value {
         14 => json!({"$uuid": uuid(random.below(4))}),
         15 => json!(uuid(random.below(4))),
         16 => json!({"$dec": *random.pick(&["3", "3.0", "-1.50"])}),
-        17 => json!({"$ts": "2026-01-01T00:00:00Z"}),
+        17 => json!({"$ts": "2026-01-01T00:00:00.000000000Z"}),
         18 => json!({"$dur_ns": "3"}),
         _ => json!([1, "alpha"]),
     }
@@ -109,6 +109,10 @@ fn records(random: &mut Random, count: u64, part: u64) -> String {
         .to_string();
         out.push('\n');
     }
+    let kinds: Vec<Vec<u64>> = NAMES
+        .iter()
+        .map(|_| (0..1 + random.below(3)).map(|_| random.below(20)).collect())
+        .collect();
     for seq in 1..=count {
         let mut record = json!({"type": "record", "seq": seq.to_string(), "severity_number": random.below(25),
             "time": format!("2026-01-01T00:{part:02}:{:02}Z", random.below(60))});
@@ -130,7 +134,7 @@ fn records(random: &mut Random, count: u64, part: u64) -> String {
         if random.below(6) == 0 {
             record["exception"] = json!({"type": format!("Error{}", part % 5), "message": "boom"});
         }
-        // Parts differ in the attributes they hold, so that some blocks can be ruled out.
+        // Parts differ in the attributes they hold and in the kinds of their values, so that blocks can be ruled out.
         let mut attributes = Vec::new();
         for (i, name) in NAMES.iter().enumerate() {
             if (part + i as u64).is_multiple_of(3) || random.below(5) != 0 {
@@ -140,7 +144,7 @@ fn records(random: &mut Random, count: u64, part: u64) -> String {
                 "id" => json!((part * 100 + random.below(50)) as i64),
                 "key" => json!(format!("key-{}", part * 10 + random.below(9))),
                 "ratio" => json!(part as f64 + random.below(10) as f64 / 10.0),
-                _ => value(random),
+                _ => value(random, &kinds[i]),
             };
             attributes.push(json!([name, value]));
         }
@@ -261,7 +265,9 @@ fn every_indexed_answer_equals_the_exhaustive_scan() {
         let text = records(&mut random, 60, part);
         local::import_from(&dir.0, &mut Cursor::new(text)).unwrap();
     }
-    let filters: Vec<_> = (0..1500).map(|_| condition(&mut random, 3)).collect();
+    let mut filters: Vec<_> = (0..1500).map(|_| condition(&mut random, 3)).collect();
+    // Plain comparisons prune the most, and they cover the kinds of the literals against the kinds of the values.
+    filters.extend((0..1500).map(|_| condition(&mut random, 0)));
     assert_eq!(dir.indexes().len(), 30);
     let checked = local::block_index(&dir.0, false, true).unwrap();
     assert_eq!(checked["valid"], 30, "{checked}");
@@ -485,4 +491,129 @@ fn a_pass_without_new_lines_leaves_the_store_untouched() {
     assert_eq!(refresh(), 0);
     let opened = LocalStore::open(&store).unwrap();
     assert_eq!(opened.last_sequence(), 4);
+}
+
+/// Exported records with their schema and context definitions in place of segment-local references.
+fn exported(store: &Path) -> Vec<Value> {
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_latticelog"))
+        .arg("export")
+        .arg(store)
+        .args(["--format", "llog-jsonl", "--stdout"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    resolved(&String::from_utf8(output.stdout).unwrap())
+}
+
+fn resolved(text: &str) -> Vec<Value> {
+    let mut definitions = std::collections::HashMap::new();
+    let mut records = Vec::new();
+    for line in text.lines() {
+        let mut value: Value = serde_json::from_str(line).unwrap();
+        let kind = value["type"].as_str().unwrap().to_owned();
+        let object = value.as_object_mut().unwrap();
+        for (field, table) in [("schema", "schema"), ("context", "context"), ("parent", "context")] {
+            if let Some(reference) = object.get(field).and_then(Value::as_i64) {
+                let definition: &Value = &definitions[&(table.to_owned(), reference)];
+                object.insert(field.into(), definition.clone());
+            }
+        }
+        match kind.as_str() {
+            "header" => {}
+            "record" => records.push(value),
+            _ => {
+                let reference = object.remove("ref").unwrap().as_i64().unwrap();
+                definitions.insert((kind, reference), value);
+            }
+        }
+    }
+    records
+}
+
+/// Codecs of the records blocks in a store's segments.
+fn codecs(store: &Path) -> BTreeSet<u8> {
+    let mut found = BTreeSet::new();
+    for item in fs::read_dir(store.join("segments")).unwrap() {
+        let bytes = fs::read(item.unwrap().path()).unwrap();
+        let mut at = 40;
+        while at + 24 < bytes.len() - 20 {
+            if bytes[at] == 3 {
+                found.insert(bytes[at + 1]);
+            }
+            at += 24 + u32::from_le_bytes(bytes[at + 4..at + 8].try_into().unwrap()) as usize;
+        }
+    }
+    found
+}
+
+#[test]
+fn records_written_in_the_contextual_codec_read_back_exactly() {
+    let golden = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/GoldenFiles/v0.3");
+    let raw = Dir::new("codec-raw");
+    local::initialize(&raw.0).unwrap();
+    let bytes = fs::read(golden.join("raw.llog")).unwrap();
+    let id = u64::from_le_bytes(bytes[20..28].try_into().unwrap());
+    fs::write(
+        raw.0.join("segments").join(format!("seg-{id:010}.llog")),
+        bytes,
+    )
+    .unwrap();
+    let reference = exported(&raw.0);
+    // Enough copies of the golden records for the codec to apply. Between them they hold every value kind, nested
+    // values, exceptions, shaped attributes, a UTF-16 string and all link fields.
+    let expected = fs::read_to_string(golden.join("expected.llog.jsonl")).unwrap();
+    let (heads, rows): (Vec<_>, Vec<_>) = expected
+        .lines()
+        .partition(|line| !line.contains("\"type\":\"record\""));
+    let mut text = heads.join("\n") + "\n";
+    for _ in 0..3 {
+        text += &(rows.join("\n") + "\n");
+    }
+    let dir = Dir::new("codec");
+    local::import_from(&dir.0, &mut Cursor::new(text)).unwrap();
+    assert_eq!(codecs(&dir.0), BTreeSet::from([2]));
+    let check = |store: &Path, reference: &[Value], times: usize| {
+        let mut actual = exported(store);
+        assert_eq!(actual.len(), reference.len() * times);
+        for (i, record) in actual.iter_mut().enumerate() {
+            assert_eq!(record["seq"], (i + 1).to_string());
+            record["seq"] = reference[i % reference.len()]["seq"].clone();
+            assert_eq!(*record, reference[i % reference.len()], "record {i}");
+        }
+    };
+    check(&dir.0, &reference, 3);
+
+    // Random values of every kind, then compaction, which decodes and encodes everything again.
+    let mut random = Random(99);
+    let store = Dir::new("codec-random");
+    let mut written = Vec::new();
+    for part in 0..12 {
+        let text = records(&mut random, 500, part);
+        written.extend(resolved(&text));
+        local::import_from(&store.0, &mut Cursor::new(text)).unwrap();
+    }
+    let before = exported(&store.0);
+    for (record, original) in before.iter().zip(&written) {
+        for field in [
+            "severity_number",
+            "event",
+            "trace_id",
+            "operation_id",
+            "correlation_id",
+            "exception",
+            "context",
+        ] {
+            assert_eq!(record[field], original[field]);
+        }
+        let empty = json!([]);
+        assert_eq!(
+            record.get("attributes").unwrap_or(&empty),
+            &original["attributes"]
+        );
+    }
+    assert_eq!(local::compact(&store.0, "balanced", 256).unwrap().len(), 1);
+    assert_eq!(codecs(&store.0), BTreeSet::from([2]));
+    assert_eq!(exported(&store.0), before);
+    let verified = local::verify(&store.0).unwrap();
+    assert_eq!(verified["ok"], true, "{verified}");
 }

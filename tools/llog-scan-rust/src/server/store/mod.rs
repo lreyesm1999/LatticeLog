@@ -1,4 +1,5 @@
 use super::{
+    contextual::Placement,
     hex,
     log::Log,
     now_nanos, time_text,
@@ -920,8 +921,17 @@ impl Store {
         let mut first = first_sequence;
         let mut frames = Vec::with_capacity((block.rows.len() - skip).div_ceil(4096));
         for rows in block.rows[skip..].chunks(4096) {
-            let records = block.encode(rows, first, &remap, &schema_remap, observed);
-            let data = frame(3, block.output_codec(), rows.len() as u32, &records)?;
+            let (codec, records) = block.place(
+                rows,
+                &schemas,
+                &Placement {
+                    contexts: &remap,
+                    schemas: &schema_remap,
+                    observed,
+                    first: Some(first),
+                },
+            )?;
+            let data = frame(3, codec, rows.len() as u32, &records)?;
             let mut entry = Entry::new(offset, data.len() as u64, 3, rows.len() as u32);
             entry.records(rows, first, &schemas, catalog, &remap);
             active
@@ -1158,7 +1168,7 @@ impl Store {
         Ok(json!({
             "inputs": inputs.iter().map(u64::to_string).collect::<Vec<_>>(), "output": rewrite.output.to_string(),
             "records": stage.records, "input_bytes": stage.input_bytes, "output_bytes": stage.output_bytes,
-            "codec": "Raw+Deflate", "elapsed_ms": stage.elapsed.as_secs_f64() * 1000.0,
+            "codec": "Contextual+Deflate", "elapsed_ms": stage.elapsed.as_secs_f64() * 1000.0,
         }))
     }
 

@@ -1,5 +1,6 @@
 //! Native LatticeLog server under migration.
 mod auth;
+mod contextual;
 mod evidence;
 mod exchange;
 mod formats;
