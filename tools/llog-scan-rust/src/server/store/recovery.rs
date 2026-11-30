@@ -15,7 +15,10 @@ pub(super) enum SegmentAccess {
     Sealed,
     Recover,
     Read,
+    /// The footer when there is one, else the records.
     Indexed,
+    /// The footer; a segment without one is an error.
+    Footer,
 }
 
 pub(super) type RelayCursors = HashMap<String, (u64, u64)>;
@@ -63,9 +66,11 @@ pub(super) fn scan_segment(
         path: path.into(),
         lease: SegmentLease::new(path),
         sealed: false,
-        schemas: Arc::default(),
-        blocks: Vec::new(),
-        contexts: Arc::default(),
+        schemas: Schemas::default(),
+        blocks: Log::default(),
+        contexts: Contexts::default(),
+        totals: None,
+        footer_crc: 0,
         length: 40,
         created: i64::from_le_bytes(header[28..36].try_into().unwrap()),
     };
@@ -78,20 +83,24 @@ pub(super) fn scan_segment(
     } else {
         None
     };
-    if footer.is_none() && access == SegmentAccess::Sealed {
+    if footer.is_none() && matches!(access, SegmentAccess::Sealed | SegmentAccess::Footer) {
         return Err(invalid("only the newest segment may need tail recovery"));
     }
     if footer.is_some_and(|offset| !(40..=length - 44).contains(&offset)) {
         return Err(invalid("invalid footer bounds"));
     }
-    if access == SegmentAccess::Indexed
+    if matches!(access, SegmentAccess::Indexed | SegmentAccess::Footer)
         && let Some(offset) = footer
     {
-        let index = read_index(&mut input, scanner, offset, length)?;
-        let schemas = Arc::get_mut(&mut segment.schemas).unwrap();
-        let contexts = Arc::get_mut(&mut segment.contexts).unwrap();
+        let (index, footer_crc) = read_index(&mut input, scanner, offset, length)?;
+        segment.footer_crc = footer_crc;
+        let schemas = &mut segment.schemas;
+        let contexts = &mut segment.contexts;
+        // Records of a sealed segment are decoded with the footer's catalog copy (format 3.6); without one the
+        // catalog comes from its blocks.
+        let copied = read_catalog_copy(&index.totals, schemas, contexts)?;
         for entry in &index.entries {
-            if entry.kind != 3 {
+            if entry.kind != 3 && !copied {
                 input.seek(SeekFrom::Start(entry.offset))?;
                 let frame = Frame::read(&mut input)?;
                 if frame.kind != entry.kind || 24 + frame.stored as u64 != entry.length {
@@ -105,8 +114,14 @@ pub(super) fn scan_segment(
                 }
                 bytes.end()?;
             }
-            segment.blocks.push(Entry::from_index(entry));
+            segment
+                .blocks
+                .push(Entry::from_index(entry, &index.totals.names));
         }
+        segment.totals = Some(Arc::new(Totals {
+            catalog: None,
+            ..index.totals
+        }));
         segment.length = offset;
         segment.sealed = true;
         return Ok(segment);
@@ -114,8 +129,9 @@ pub(super) fn scan_segment(
     let mut last_sequence = 0;
     let mut received = HashMap::new();
     let mut link_keys = HashSet::new();
-    let schemas = Arc::get_mut(&mut segment.schemas).unwrap();
-    let contexts = Arc::get_mut(&mut segment.contexts).unwrap();
+    let mut block_index = sidecar::Builder::default();
+    let schemas = &mut segment.schemas;
+    let contexts = &mut segment.contexts;
     let end = footer.unwrap_or(length);
     input.seek(SeekFrom::Start(40))?;
     while end - segment.length >= 24 {
@@ -156,6 +172,7 @@ pub(super) fn scan_segment(
                 entry.last = block.rows.last().unwrap().sequence;
                 if footer.is_none() && access == SegmentAccess::Recover {
                     block.collect_link_keys(&block.rows, &mut link_keys);
+                    block_index.add(entry.offset, entry.length, &block, &block.rows, schemas)?;
                 }
                 last_sequence = entry.last;
                 if let Some((_, upstream)) = &mut recovery {
@@ -198,12 +215,13 @@ pub(super) fn scan_segment(
         if offset != segment.length {
             return Err(invalid("footer missing record frames"));
         }
-        let index = read_index(&mut input, scanner, offset, length)?;
+        let (index, footer_crc) = read_index(&mut input, scanner, offset, length)?;
+        segment.footer_crc = footer_crc;
         if index.entries.len() != segment.blocks.len()
             || index
                 .entries
                 .iter()
-                .zip(&segment.blocks)
+                .zip(segment.blocks.iter())
                 .any(|(index, block)| {
                     index.offset != block.offset
                         || index.length != block.length
@@ -246,8 +264,38 @@ pub(super) fn scan_segment(
         file.set_len(segment.length)?;
         file.seek(SeekFrom::Start(segment.length))?;
         append_footer(&mut file, &mut segment, &link_keys)?;
+        if let Err(error) = block_index.write(&segment) {
+            eprintln!("block index of segment {id}: {error}");
+        }
     }
     Ok(segment)
+}
+
+fn read_catalog_copy(
+    totals: &Totals,
+    schemas: &mut Schemas,
+    contexts: &mut Contexts,
+) -> Result<bool> {
+    let Some((compression, decoded, stored)) = &totals.catalog else {
+        return Ok(false);
+    };
+    let mut plain = Vec::new();
+    let data = if *compression == 0 {
+        stored
+    } else {
+        flate2::read::DeflateDecoder::new(&stored[..])
+            .take(*decoded as u64 + 1)
+            .read_to_end(&mut plain)?;
+        &plain
+    };
+    if data.len() != *decoded {
+        return Err(invalid("footer catalog size mismatch"));
+    }
+    let mut bytes = Bytes(data);
+    read_schemas(schemas, &mut bytes)?;
+    read_contexts(contexts, &mut bytes)?;
+    bytes.end()?;
+    Ok(true)
 }
 
 pub(super) fn read_index(
@@ -255,11 +303,31 @@ pub(super) fn read_index(
     scanner: &mut Scanner,
     offset: u64,
     length: u64,
-) -> Result<Index> {
+) -> Result<(Index, u32)> {
     input.seek(SeekFrom::Start(offset))?;
     let frame = Frame::read(input)?;
     if frame.kind != 15 || offset + 24 + frame.stored as u64 != length - 20 {
         return Err(invalid("invalid footer frame"));
     }
-    Index::read(scanner.payload(input, &frame)?, offset)
+    Ok((
+        Index::read(scanner.payload(input, &frame)?, offset)?,
+        frame.crc,
+    ))
+}
+
+/// Opens a sealed segment from its footer when its records have nothing to add: none came through the ingest protocol,
+/// or the checkpoint already covers them. Block contents are verified when they are read (and by `verify`).
+pub(super) fn open_indexed(path: &Path, scanner: &mut Scanner, checkpoint: u64) -> Option<Segment> {
+    let segment = scan_segment(path, SegmentAccess::Footer, scanner, None).ok()?;
+    let covered = segment
+        .blocks
+        .iter()
+        .rev()
+        .find(|entry| entry.kind == 3)
+        .is_none_or(|entry| entry.last <= checkpoint)
+        || segment
+            .contexts
+            .iter()
+            .all(|context| context.provenance.is_none());
+    covered.then_some(segment)
 }

@@ -1,0 +1,123 @@
+{
+ "experiment": "append",
+ "records_per_batch": 50,
+ "ack": "fsync",
+ "environment": {
+  "platform": "Linux-6.18.58.1-microsoft-standard-WSL2-x86_64-with-glibc2.36",
+  "python": "3.11.2",
+  "cpus": 32,
+  "affinity": 4,
+  "time": "2026-11-30T15:41:13Z",
+  "cpu": "Intel(R) Core(TM) i9-14900KF"
+ },
+ "builds": {
+  "base": {
+   "producers": 8,
+   "batches": 40,
+   "seconds": 15.01,
+   "events_per_s": 1066,
+   "flushes": 110,
+   "cpu_s": 0.15,
+   "rss_bytes": 16257024,
+   "latency_ms": {
+    "n": 320,
+    "min": 75.661,
+    "p50": 324.561,
+    "p95": 734.449,
+    "p99": 974.032,
+    "max": 1032.759,
+    "mean": 360.029
+   },
+   "first_tenth_ms": {
+    "n": 32,
+    "min": 199.239,
+    "p50": 497.683,
+    "p95": 1032.233,
+    "p99": 1032.759,
+    "max": 1032.759,
+    "mean": 648.464
+   },
+   "last_tenth_ms": {
+    "n": 32,
+    "min": 75.661,
+    "p50": 208.508,
+    "p95": 442.277,
+    "p99": 540.631,
+    "max": 540.631,
+    "mean": 254.185
+   }
+  },
+  "nolock": {
+   "producers": 8,
+   "batches": 40,
+   "seconds": 23.78,
+   "events_per_s": 673,
+   "flushes": 117,
+   "cpu_s": 0.13,
+   "rss_bytes": 14594048,
+   "latency_ms": {
+    "n": 320,
+    "min": 97.49,
+    "p50": 406.532,
+    "p95": 1141.774,
+    "p99": 3711.55,
+    "max": 3901.935,
+    "mean": 561.978
+   },
+   "first_tenth_ms": {
+    "n": 32,
+    "min": 97.49,
+    "p50": 319.835,
+    "p95": 975.011,
+    "p99": 1301.713,
+    "max": 1301.713,
+    "mean": 386.768
+   },
+   "last_tenth_ms": {
+    "n": 32,
+    "min": 199.541,
+    "p50": 357.68,
+    "p95": 676.987,
+    "p99": 733.073,
+    "max": 733.073,
+    "mean": 378.265
+   }
+  },
+  "final": {
+   "producers": 8,
+   "batches": 40,
+   "seconds": 10.21,
+   "events_per_s": 1568,
+   "flushes": 79,
+   "cpu_s": 0.13,
+   "rss_bytes": 14606336,
+   "latency_ms": {
+    "n": 320,
+    "min": 104.704,
+    "p50": 226.141,
+    "p95": 461.967,
+    "p99": 907.285,
+    "max": 908.833,
+    "mean": 254.243
+   },
+   "first_tenth_ms": {
+    "n": 32,
+    "min": 213.383,
+    "p50": 461.967,
+    "p95": 907.852,
+    "p99": 908.833,
+    "max": 908.833,
+    "mean": 515.139
+   },
+   "last_tenth_ms": {
+    "n": 32,
+    "min": 155.674,
+    "p50": 247.533,
+    "p95": 322.515,
+    "p99": 323.391,
+    "max": 323.391,
+    "mean": 244.78
+   }
+  }
+ }
+}

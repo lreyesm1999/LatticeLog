@@ -26,7 +26,7 @@
 |---|---|
 | [`.llog` format](../specs/llog-format-v0.md) | Normative binary format, with an [independent reader](../tools/pyllog) |
 | [Event model](../specs/event-model.md) · [context model](../specs/context-model.md) | What a record is |
-| [Query language](../specs/query-language.md) | `--where` filters |
+| [Query language](../specs/query-language.md) · [block index](../specs/block-index-v1.md) | `--where` filters, and how they skip blocks |
 | [Evidence protocol](../specs/evidence-protocol.md) | Coverage, refs, untrusted-content marking |
 | [Local sources](../specs/local-sources.md) | Sources by name, `latticelog.toml`, migration, the background service |
 | [Ingest protocol](../specs/ingest-protocol.md) · [server API](../specs/server-api.md) | Remote ingestion and the HTTP API |

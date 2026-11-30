@@ -1,0 +1,47 @@
+{
+ "experiment": "open",
+ "environment": {
+  "platform": "Linux-6.18.58.1-microsoft-standard-WSL2-x86_64-with-glibc2.36",
+  "python": "3.11.2",
+  "cpus": 32,
+  "affinity": 4,
+  "time": "2026-11-30T15:42:08Z",
+  "cpu": "Intel(R) Core(TM) i9-14900KF"
+ },
+ "builds": {
+  "base": {
+   "records": 1000000,
+   "ingest_s": 47.77,
+   "ingest_cpu_s": 3.8,
+   "events_per_s": 20935,
+   "first_query_ms": {
+    "n": 9,
+    "min": 426.254,
+    "p50": 452.097,
+    "p95": 472.901,
+    "p99": 472.901,
+    "max": 472.901,
+    "mean": 448.18
+   },
+   "rss_bytes": 11108352,
+   "store_bytes": 55490418
+  },
+  "final": {
+   "records": 1000000,
+   "ingest_s": 35.74,
+   "ingest_cpu_s": 4.37,
+   "events_per_s": 27979,
+   "first_query_ms": {
+    "n": 9,
+    "min": 1.395,
+    "p50": 1.503,
+    "p95": 1.746,
+    "p99": 1.746,
+    "max": 1.746,
+    "mean": 1.516
+   },
+   "rss_bytes": 10219520,
+   "store_bytes": 41849683
+  }
+ }
+}

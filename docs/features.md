@@ -44,7 +44,7 @@ latticelog mcp install --client claude-desktop  # merge LatticeLog into an MCP c
 latticelog demo    ./demo-store                 # deterministic demo store with one injected incident
 ```
 
-- A small [query language](../specs/query-language.md) with fields, attributes (`attr.name`), time ranges and traces. `--explain` shows which indexes pruned the scan.
+- A small [query language](../specs/query-language.md) with fields, attributes (`attr.name`), time ranges and traces. `--explain` lists the index of each condition, and `stats.pruned_by` how many blocks each one skipped. Ids, exception types and attribute values use an optional [block index](../specs/block-index-v1.md) (`latticelog index <dir>` builds it for older segments).
 - **Context Packs**: error groups, traces and samples within a byte budget, each with an `llog://` reference to the original record.
 - **Untrusted-content marking**: evidence lists which fields contain text copied from logs, so downstream tools treat it as data.
 - Run `latticelog --help` for every command, including `inspect`, `repair`, `compact`, `backup`, `retention` and `import`.

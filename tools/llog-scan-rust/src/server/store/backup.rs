@@ -36,16 +36,7 @@ pub fn verify_snapshot(snapshot: &Snapshot) -> (u64, Vec<Value>) {
     (count, issues)
 }
 
-pub fn backup_snapshot(
-    source: &Path,
-    destination: &Path,
-    snapshot: &Snapshot,
-) -> Result<(u64, u64)> {
-    let checkpoint = checkpoint_file(source)?;
-    copy_backup(source, destination, snapshot, checkpoint.as_deref())
-}
-
-pub(super) fn checkpoint_file(source: &Path) -> Result<Option<Vec<u8>>> {
+pub fn checkpoint_file(source: &Path) -> Result<Option<Vec<u8>>> {
     match fs::read(source.join("INGEST-CHECKPOINT.json")) {
         Ok(bytes) => Ok(Some(bytes)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -75,7 +66,7 @@ pub fn backup_local(source: &Path, destination: &Path) -> Result<Value> {
     ))
 }
 
-pub(super) fn copy_backup(
+pub fn copy_backup(
     source: &Path,
     destination: &Path,
     snapshot: &Snapshot,
@@ -165,10 +156,10 @@ pub(super) fn verify_active(segment: &Segment, scanner: &mut Scanner) -> Result<
             "active segment header disagrees with the published directory",
         ));
     }
-    let mut catalog = Vec::new();
-    let mut contexts = Vec::new();
+    let mut catalog = Schemas::default();
+    let mut contexts = Contexts::default();
     let mut count = 0;
-    for entry in &segment.blocks {
+    for entry in segment.blocks.iter() {
         let frame = Frame::read(&mut input)?;
         if frame.kind != entry.kind
             || 24 + frame.stored as u64 != entry.length

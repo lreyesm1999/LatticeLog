@@ -36,6 +36,7 @@ const HELP: &str = "latticelog — native local log tools
   backup <dir> <destination>
   repair <dir>
   compact <dir> [--policy fast|balanced|compact] [--target-mb N]
+  index <dir> [--rebuild | --check]
   retention <dir> [--max-age TIME] [--max-mb N] [--dry-run] [--format json]
   export <dir> --format llog-jsonl|otlp-json|raw (--stdout | --output FILE [--force]) [--where Q]
   import <dir> <file> --format llog-jsonl|otlp-json|jsonl|text [--service NAME] [--preserve-raw]
@@ -255,6 +256,7 @@ fn run(
         "backup" => Args::parse(tokens.into_iter(), &[], &[]),
         "repair" => Args::parse(tokens.into_iter(), &[], &[]),
         "compact" => Args::parse(tokens.into_iter(), &[], &["policy", "target-mb"]),
+        "index" => Args::parse(tokens.into_iter(), &["rebuild", "check"], &[]),
         "retention" => Args::parse(
             tokens.into_iter(),
             &["dry-run"],
@@ -431,6 +433,14 @@ fn run(
                 writeln!(output, "Recovered {count} segment(s).")?;
             }
             return Ok(0);
+        }
+        "index" => {
+            let report = local::block_index(path, args.has("rebuild"), args.has("check"))?;
+            write_json(output, &report, true)?;
+            let damaged = report["different"]
+                .as_array()
+                .is_some_and(|ids| !ids.is_empty());
+            return Ok(if damaged { 3 } else { 0 });
         }
         "compact" => {
             let groups = local::compact(

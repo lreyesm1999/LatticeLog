@@ -1,0 +1,87 @@
+{
+ "experiment": "append",
+ "records_per_batch": 50,
+ "ack": "fsync",
+ "environment": {
+  "platform": "Linux-6.18.58.1-microsoft-standard-WSL2-x86_64-with-glibc2.35",
+  "python": "3.10.12",
+  "cpus": 32,
+  "affinity": 4,
+  "time": "2026-11-30T15:47:41Z",
+  "cpu": "Intel(R) Core(TM) i9-14900KF"
+ },
+ "builds": {
+  "nolock": {
+   "producers": 8,
+   "batches": 150,
+   "seconds": 0.92,
+   "events_per_s": 65227,
+   "flushes": 302,
+   "cpu_s": 0.49,
+   "rss_bytes": 14897152,
+   "latency_ms": {
+    "n": 1200,
+    "min": 3.325,
+    "p50": 5.309,
+    "p95": 6.8,
+    "p99": 9.982,
+    "max": 15.43,
+    "mean": 5.442
+   },
+   "first_tenth_ms": {
+    "n": 120,
+    "min": 3.85,
+    "p50": 5.412,
+    "p95": 11.998,
+    "p99": 14.65,
+    "max": 15.43,
+    "mean": 6.047
+   },
+   "last_tenth_ms": {
+    "n": 120,
+    "min": 3.525,
+    "p50": 5.311,
+    "p95": 7.436,
+    "p99": 8.148,
+    "max": 8.364,
+    "mean": 5.476
+   }
+  },
+  "lock": {
+   "producers": 8,
+   "batches": 150,
+   "seconds": 1.45,
+   "events_per_s": 41288,
+   "flushes": 447,
+   "cpu_s": 0.54,
+   "rss_bytes": 15413248,
+   "latency_ms": {
+    "n": 1200,
+    "min": 2.815,
+    "p50": 7.283,
+    "p95": 16.781,
+    "p99": 23.108,
+    "max": 32.257,
+    "mean": 8.734
+   },
+   "first_tenth_ms": {
+    "n": 120,
+    "min": 2.864,
+    "p50": 8.967,
+    "p95": 17.191,
+    "p99": 22.425,
+    "max": 22.498,
+    "mean": 9.524
+   },
+   "last_tenth_ms": {
+    "n": 120,
+    "min": 2.815,
+    "p50": 6.805,
+    "p95": 14.58,
+    "p99": 17.065,
+    "max": 22.213,
+    "mean": 7.797
+   }
+  }
+ }
+}

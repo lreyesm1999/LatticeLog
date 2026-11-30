@@ -1,8 +1,17 @@
 use super::{
-    hex, now_nanos, time_text,
-    wire::{self, BatchBlock, Context, Schema, read_contexts, read_schemas},
+    contextual::Placement,
+    hex,
+    log::Log,
+    now_nanos, time_text,
+    wire::{self, BatchBlock, Context, Contexts, Schema, Schemas, read_contexts, read_schemas},
 };
-use crate::{Frame, Index, MAX_PAYLOAD, Result, Scanner, invalid, records::Bytes, valid_crc};
+use crate::{
+    Frame, Index, MAX_PAYLOAD, Result, Scanner,
+    index::{Members, Names, Totals},
+    invalid,
+    records::Bytes,
+    valid_crc,
+};
 use flate2::{Compression, write::DeflateEncoder};
 use serde_json::{Value, json};
 use std::{
@@ -21,6 +30,7 @@ mod backup;
 mod encoding;
 mod recovery;
 mod rewrite;
+pub mod sidecar;
 
 pub use backup::*;
 use encoding::*;
@@ -70,7 +80,7 @@ fn order_snapshot(snapshot: &mut Snapshot) -> Result<()> {
     for block in snapshot
         .segments
         .iter()
-        .flat_map(|segment| &segment.blocks)
+        .flat_map(|segment| segment.blocks.iter())
         .filter(|block| block.kind == 3)
     {
         if block.first <= snapshot.last {
@@ -263,10 +273,14 @@ pub struct Segment {
     pub id: u64,
     pub path: PathBuf,
     pub sealed: bool,
-    pub schemas: Arc<Vec<Schema>>,
-    pub contexts: Arc<Vec<Context>>,
-    pub blocks: Vec<Entry>,
+    pub schemas: Schemas,
+    pub contexts: Contexts,
+    pub blocks: Log<Entry>,
+    /// Footer totals, for segments opened from their index.
+    totals: Option<Arc<Totals>>,
     length: u64,
+    /// Checksum of the footer payload; identifies a sealed segment's contents to its block index.
+    footer_crc: u32,
     created: i64,
     lease: Arc<SegmentLease>,
 }
@@ -287,16 +301,22 @@ impl SegmentLease {
 
 impl Drop for SegmentLease {
     fn drop(&mut self) {
-        if *self.retired.get_mut()
-            && let Err(error) = fs::remove_file(&self.path)
-            && error.kind() != io::ErrorKind::NotFound
-        {
-            eprintln!("retired segment cleanup deferred until restart: {error}");
+        if *self.retired.get_mut() {
+            sidecar::remove(&self.path);
+            if let Err(error) = fs::remove_file(&self.path)
+                && error.kind() != io::ErrorKind::NotFound
+            {
+                eprintln!("retired segment cleanup deferred until restart: {error}");
+            }
         }
     }
 }
 
 impl Segment {
+    pub(super) fn totals(&self) -> Option<&Totals> {
+        self.totals.as_deref()
+    }
+
     pub fn records(&self) -> u64 {
         self.blocks
             .iter()
@@ -328,7 +348,10 @@ impl Segment {
         if let Some(first) = blocks.first() {
             let last = blocks.last().unwrap();
             let records: u64 = blocks.iter().map(|b| u64::from(b.count)).sum();
-            let services: BTreeSet<_> = blocks.iter().flat_map(|b| &b.services).collect();
+            let mut services = BTreeSet::new();
+            for block in &blocks {
+                block.names.collect_services(&mut services);
+            }
             value["records"] = json!(records);
             value["first_seq"] = json!(first.first.to_string());
             value["last_seq"] = json!(last.last.to_string());
@@ -350,11 +373,88 @@ pub struct Entry {
     pub max: i64,
     pub first: u64,
     pub last: u64,
+    /// Records per severity, or only 0/1 presence when the block comes from a footer (`exact` false).
     pub levels: [u32; 25],
-    pub events: BTreeMap<(u32, String), u32>,
-    pub services: BTreeSet<String>,
-    pub name_summaries: bool,
+    pub exact: bool,
     pub level_summary: bool,
+    pub names: BlockNames,
+}
+
+/// Which events and services a block holds.
+#[derive(Clone)]
+pub enum BlockNames {
+    /// Counted from the records.
+    Counted {
+        events: BTreeMap<(u32, String), u32>,
+        services: BTreeSet<String>,
+    },
+    /// The footer's summary of the block.
+    Summary {
+        names: Arc<Names>,
+        events: Members,
+        services: Members,
+    },
+    /// A footer without summaries (formats 0.1 and 0.2).
+    Unknown,
+}
+
+impl BlockNames {
+    fn counted() -> Self {
+        Self::Counted {
+            events: BTreeMap::new(),
+            services: BTreeSet::new(),
+        }
+    }
+
+    /// `None` when the block's events are not known.
+    pub fn has_event(&self, wanted: &str) -> Option<bool> {
+        match self {
+            Self::Counted { events, .. } => {
+                Some(events.keys().any(|(_, name)| name.as_str() == wanted))
+            }
+            Self::Summary { names, events, .. } => Some(
+                names
+                    .events
+                    .iter()
+                    .enumerate()
+                    .any(|(i, (_, name))| name == wanted && events.contains(i)),
+            ),
+            Self::Unknown => None,
+        }
+    }
+
+    pub fn has_service(&self, wanted: &str) -> Option<bool> {
+        match self {
+            Self::Counted { services, .. } => Some(services.contains(wanted)),
+            Self::Summary {
+                names, services, ..
+            } => Some(
+                names
+                    .services
+                    .iter()
+                    .enumerate()
+                    .any(|(i, name)| name == wanted && services.contains(i)),
+            ),
+            Self::Unknown => None,
+        }
+    }
+
+    fn collect_services<'a>(&'a self, out: &mut BTreeSet<&'a str>) {
+        match self {
+            Self::Counted { services, .. } => out.extend(services.iter().map(String::as_str)),
+            Self::Summary {
+                names, services, ..
+            } => out.extend(
+                names
+                    .services
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| services.contains(*i))
+                    .map(|(_, name)| name.as_str()),
+            ),
+            Self::Unknown => {}
+        }
+    }
 }
 
 impl Entry {
@@ -369,10 +469,9 @@ impl Entry {
             first: 0,
             last: 0,
             levels: [0; 25],
-            events: BTreeMap::new(),
-            services: BTreeSet::new(),
-            name_summaries: true,
+            exact: true,
             level_summary: true,
+            names: BlockNames::counted(),
         }
     }
 
@@ -380,8 +479,8 @@ impl Entry {
         &mut self,
         rows: &[wire::Row<'_>],
         first: u64,
-        schemas: &[Schema],
-        contexts: &[Context],
+        schemas: &Schemas,
+        contexts: &Contexts,
         remap: &[usize],
     ) {
         self.min = i64::MAX;
@@ -390,6 +489,7 @@ impl Entry {
         self.last = first + rows.len() as u64 - 1;
         // Intern borrowed names per block, then own only the distinct entries.
         let mut counts = BTreeMap::new();
+        let mut services = BTreeSet::new();
         for row in rows {
             self.min = self.min.min(row.timestamp);
             self.max = self.max.max(row.timestamp);
@@ -406,24 +506,35 @@ impl Entry {
                 remap[row.context]
             };
             if let Some(service) = service(contexts, reference)
-                && !self.services.contains(service)
+                && !services.contains(service)
             {
-                self.services.insert(service.into());
+                services.insert(service.to_owned());
             }
         }
-        self.events = counts
-            .into_iter()
-            .map(|((id, name), n)| ((id, name.into()), n))
-            .collect();
+        self.names = BlockNames::Counted {
+            events: counts
+                .into_iter()
+                .map(|((id, name), n)| ((id, name.into()), n))
+                .collect(),
+            services,
+        };
     }
 
-    fn from_index(entry: &crate::index::Entry) -> Self {
+    fn from_index(entry: &crate::index::Entry, names: &Arc<Names>) -> Self {
         let mut block = Self::new(entry.offset, entry.length, entry.kind, entry.records);
         block.min = entry.min;
         block.max = entry.max;
         block.first = entry.first;
         block.last = entry.last;
-        block.name_summaries = false;
+        block.exact = false;
+        block.names = match &entry.sets {
+            Some((events, services)) => BlockNames::Summary {
+                names: names.clone(),
+                events: events.clone(),
+                services: services.clone(),
+            },
+            None => BlockNames::Unknown,
+        };
         block.level_summary = entry.mask.is_some();
         if let Some(mask) = entry.mask {
             for (severity, count) in block.levels.iter_mut().enumerate() {
@@ -441,7 +552,7 @@ impl Entry {
     }
 }
 
-pub fn service(contexts: &[Context], reference: usize) -> Option<&str> {
+pub fn service(contexts: &Contexts, reference: usize) -> Option<&str> {
     reference
         .checked_sub(1)
         .and_then(|i| contexts[i].service.as_deref())
@@ -453,6 +564,7 @@ struct Active {
     schema_refs: HashMap<Arc<[u8]>, usize>,
     context_refs: HashMap<(usize, Vec<u8>), usize>,
     link_keys: HashSet<u64>,
+    index: sidecar::Builder,
     directory_synced: bool,
     dirty: bool,
 }
@@ -465,6 +577,24 @@ impl Active {
             self.directory_synced = true;
         }
         self.dirty = false;
+        Ok(())
+    }
+}
+
+/// A flush of the active segment that runs without the writer.
+pub struct IngestFlush {
+    file: File,
+    segment: Arc<Segment>,
+    last: u64,
+    sync_folder: bool,
+}
+
+impl IngestFlush {
+    pub fn run(&self) -> Result<()> {
+        self.file.sync_data()?;
+        if self.sync_folder {
+            sync_dir(self.segment.path.parent().unwrap())?;
+        }
         Ok(())
     }
 }
@@ -533,16 +663,23 @@ impl Store {
         let after = checkpoint.as_ref().map_or(0, |saved| saved.sequence);
         let mut scanner = Scanner::default();
         for (i, path) in paths.iter().enumerate() {
-            let segment = recover_segment(
-                path,
-                i + 1 == paths.len(),
-                &mut scanner,
-                &mut cursors,
-                Some((&mut upstream, after)),
-            )?;
+            let segment = match open_indexed(path, &mut scanner, after) {
+                Some(segment) => segment,
+                None => recover_segment(
+                    path,
+                    i + 1 == paths.len(),
+                    &mut scanner,
+                    &mut cursors,
+                    Some((&mut upstream, after)),
+                )?,
+            };
             snapshot.segments.push(Arc::new(segment));
         }
         order_snapshot(&mut snapshot)?;
+        sidecar::remove_orphans(
+            dir,
+            &snapshot.segments.iter().map(|segment| segment.id).collect(),
+        );
         if let Some(checkpoint) = checkpoint {
             snapshot.last = snapshot.last.max(checkpoint.sequence);
             for (producer, through) in checkpoint.producers {
@@ -697,9 +834,11 @@ impl Store {
                     lease: SegmentLease::new(&path),
                     path,
                     sealed: false,
-                    schemas: Arc::default(),
-                    contexts: Arc::default(),
-                    blocks: Vec::new(),
+                    schemas: Schemas::default(),
+                    contexts: Contexts::default(),
+                    blocks: Log::default(),
+                    totals: None,
+                    footer_crc: 0,
                     length: 40,
                     created,
                 }),
@@ -707,6 +846,7 @@ impl Store {
                 schema_refs: HashMap::new(),
                 context_refs: HashMap::new(),
                 link_keys: HashSet::new(),
+                index: sidecar::Builder::default(),
                 directory_synced: false,
                 dirty: false,
             });
@@ -726,31 +866,29 @@ impl Store {
         if !schemas.is_empty() {
             schema_remap.reserve(schemas.len() + 1);
             schema_remap.push(0);
-            for schema in &schemas {
+            for schema in schemas.iter() {
                 let reference = *active
                     .schema_refs
                     .entry(schema.encoded.clone())
                     .or_insert_with(|| {
-                        let catalog = Arc::make_mut(&mut seg.schemas);
-                        catalog.push(schema.clone());
-                        catalog.len()
+                        seg.schemas.push(schema.clone());
+                        seg.schemas.len()
                     });
                 schema_remap.push(reference);
             }
         }
-        let new_schemas = &seg.schemas[schema_start..];
-        let schema_count = new_schemas.len() as u32;
-        let schema_frame = if new_schemas.is_empty() {
+        let schema_count = (seg.schemas.len() - schema_start) as u32;
+        let schema_frame = if schema_count == 0 {
             Vec::new()
         } else {
             let mut bytes = Vec::new();
-            write_schemas(&mut bytes, new_schemas);
+            write_schemas(&mut bytes, seg.schemas.iter().skip(schema_start));
             frame(1, 0, schema_count, &bytes)?
         };
-        let catalog = Arc::make_mut(&mut seg.contexts);
+        let catalog = &mut seg.contexts;
         let catalog_start = catalog.len();
         let mut parents = vec![0];
-        for mut ctx in contexts {
+        for mut ctx in contexts.iter().cloned() {
             ctx.parent = parents[ctx.parent];
             let key = (ctx.parent, ctx.fields.clone());
             let reference = *active.context_refs.entry(key).or_insert_with(|| {
@@ -779,31 +917,38 @@ impl Store {
             parents
         };
         let mut ctx_bytes = Vec::new();
-        let new_contexts = &catalog[catalog_start..];
-        wire::var(&mut ctx_bytes, new_contexts.len() as u64);
-        for context in new_contexts {
+        let new_contexts = catalog.len() - catalog_start;
+        wire::var(&mut ctx_bytes, new_contexts as u64);
+        for context in catalog.iter().skip(catalog_start) {
             context.write(&mut ctx_bytes);
         }
-        let ctx = if new_contexts.is_empty() {
+        let ctx = if new_contexts == 0 {
             Vec::new()
         } else {
-            frame(2, 0, new_contexts.len() as u32, &ctx_bytes)?
+            frame(2, 0, new_contexts as u32, &ctx_bytes)?
         };
         let context_offset = seg.length + schema_frame.len() as u64;
-        let ctx_entry = Entry::new(
-            context_offset,
-            ctx.len() as u64,
-            2,
-            new_contexts.len() as u32,
-        );
+        let ctx_entry = Entry::new(context_offset, ctx.len() as u64, 2, new_contexts as u32);
         let mut offset = context_offset + ctx.len() as u64;
         let mut first = first_sequence;
         let mut frames = Vec::with_capacity((block.rows.len() - skip).div_ceil(4096));
         for rows in block.rows[skip..].chunks(4096) {
-            let records = block.encode(rows, first, &remap, &schema_remap, observed);
-            let data = frame(3, block.output_codec(), rows.len() as u32, &records)?;
+            let (codec, records) = block.place(
+                rows,
+                &schemas,
+                &Placement {
+                    contexts: &remap,
+                    schemas: &schema_remap,
+                    observed,
+                    first: Some(first),
+                },
+            )?;
+            let data = frame(3, codec, rows.len() as u32, &records)?;
             let mut entry = Entry::new(offset, data.len() as u64, 3, rows.len() as u32);
             entry.records(rows, first, &schemas, catalog, &remap);
+            active
+                .index
+                .add(entry.offset, entry.length, &block, rows, &schemas)?;
             offset += data.len() as u64;
             first = first.wrapping_add(rows.len() as u64);
             frames.push((entry, data));
@@ -843,8 +988,9 @@ impl Store {
         if !ctx.is_empty() {
             seg.blocks.push(ctx_entry);
         }
-        seg.blocks
-            .extend(frames.into_iter().map(|(entry, _)| entry));
+        for (entry, _) in frames {
+            seg.blocks.push(entry);
+        }
         Ok(())
     }
 
@@ -893,15 +1039,46 @@ impl Store {
         self.active.as_ref().is_some_and(|active| active.dirty)
     }
 
-    pub fn confirm_ingest(&mut self) -> Result<()> {
+    /// What a flush that starts now has to cover. Appends may continue while [`IngestFlush::run`] works.
+    pub fn begin_flush(&self) -> Result<Option<IngestFlush>> {
         if self.failed {
             return Err(io::Error::other("writer stopped after an I/O failure"));
         }
-        if self.ingest_sync_needed() {
-            self.sync()?;
-            self.flushes += 1;
+        let Some(active) = self.active.as_ref().filter(|active| active.dirty) else {
+            return Ok(None);
+        };
+        Ok(Some(IngestFlush {
+            file: active.file.try_clone()?,
+            segment: active.segment.clone(),
+            last: self.last,
+            sync_folder: !active.directory_synced,
+        }))
+    }
+
+    /// Records the outcome of a flush and publishes what it made durable.
+    pub fn end_flush(&mut self, flush: Option<IngestFlush>, outcome: Result<()>) -> Result<()> {
+        if let Err(error) = outcome {
+            self.failed = true;
+            return Err(error);
         }
-        self.publish_active();
+        if self.failed {
+            return Err(io::Error::other("writer stopped after an I/O failure"));
+        }
+        let Some(flush) = flush else {
+            return Ok(());
+        };
+        self.flushes += 1;
+        if let Some(active) = &mut self.active
+            && active.segment.id == flush.segment.id
+        {
+            active.directory_synced = true;
+            // Later appends wait for the next flush.
+            active.dirty = active.segment.length != flush.segment.length;
+            let published = self.catalog.read().expect("catalog lock").last;
+            if published < flush.last {
+                publish(&self.catalog, &flush.segment, flush.last);
+            }
+        }
         Ok(())
     }
 
@@ -927,6 +1104,15 @@ impl Store {
                 return Err(error);
             }
             publish(&self.catalog, &active.segment, self.last);
+            // Both files only save work later: without them queries read more blocks and the next open more records.
+            if let Err(error) = active.index.write(&active.segment) {
+                eprintln!("block index of segment {}: {error}", active.segment.id);
+            }
+            if !self.cursors.is_empty()
+                && let Err(error) = self.write_checkpoint()
+            {
+                eprintln!("ingest checkpoint: {error}");
+            }
         }
         Ok(())
     }
@@ -969,6 +1155,7 @@ impl Store {
         )?;
         for path in [
             rewrite.path.with_extension("llog.tmp"),
+            sidecar::index_path(&rewrite.path)?,
             rewrite.path.clone(),
         ] {
             if let Err(error) = fs::remove_file(path)
@@ -986,7 +1173,7 @@ impl Store {
         let input_records: u64 = rewrite
             .inputs
             .iter()
-            .flat_map(|segment| &segment.blocks)
+            .flat_map(|segment| segment.blocks.iter())
             .filter(|block| block.kind == 3)
             .map(|block| u64::from(block.count))
             .sum();
@@ -1024,7 +1211,7 @@ impl Store {
         Ok(json!({
             "inputs": inputs.iter().map(u64::to_string).collect::<Vec<_>>(), "output": rewrite.output.to_string(),
             "records": stage.records, "input_bytes": stage.input_bytes, "output_bytes": stage.output_bytes,
-            "codec": "Raw+Deflate", "elapsed_ms": stage.elapsed.as_secs_f64() * 1000.0,
+            "codec": "Contextual+Deflate", "elapsed_ms": stage.elapsed.as_secs_f64() * 1000.0,
         }))
     }
 
@@ -1034,6 +1221,11 @@ impl Store {
         }
         self.sync()?;
         self.publish_active();
+        self.write_checkpoint()
+    }
+
+    /// Saves the ingest cursors for everything stored so far, which must already be durable.
+    fn write_checkpoint(&self) -> Result<()> {
         let cursors: BTreeMap<_, _> = self
             .cursors
             .iter()

@@ -517,6 +517,10 @@ pub async fn backup(
         let _permit = permit;
         let namespace = server.open(&ns, false)?;
         let _admin = namespace.admin.lock().expect("admin operation");
+        // Read before the snapshot: sealing a segment saves the cursors, and cursors newer than the copied records
+        // would make the restored store acknowledge records it does not hold.
+        let store = server.store_path(&ns);
+        let checkpoint = super::store::checkpoint_file(&store).map_err(ApiError::storage)?;
         let snapshot = namespace.snapshot();
         let target = root.join(ns.replace('/', "~"));
         fs::create_dir_all(&target).map_err(ApiError::storage)?;
@@ -525,9 +529,13 @@ pub async fn backup(
             now_nanos(),
             super::hex(&super::new_key().map_err(ApiError::storage)?[..8])
         );
-        let (records, bytes) =
-            super::store::backup_snapshot(&server.store_path(&ns), &target.join(&name), &snapshot)
-                .map_err(ApiError::storage)?;
+        let (records, bytes) = super::store::copy_backup(
+            &store,
+            &target.join(&name),
+            &snapshot,
+            checkpoint.as_deref(),
+        )
+        .map_err(ApiError::storage)?;
         Ok(Json(
             json!({"namespace": ns, "backup": name, "segments": snapshot.segments.len(),
             "records": records, "bytes": bytes, "verified": true, "issues": []}),

@@ -728,6 +728,24 @@ pub fn compact(path: &Path, policy: &str, target_mb: u64) -> Result<Vec<Value>, 
     Ok(results)
 }
 
+/// Builds the optional block indexes of a store (`rebuild` replaces existing ones), or checks them.
+pub fn block_index(path: &Path, rebuild: bool, check: bool) -> Result<Value, Error> {
+    require_store(path)?;
+    let contents = store::ReadSnapshot::open(path, true)?;
+    if !contents.issues.is_empty() || !contents.manifest_problems.is_empty() {
+        return Err(invalid_store("cannot index a damaged store; run verify"));
+    }
+    Ok(if check {
+        store::sidecar::check(&contents.snapshot)?
+    } else {
+        store::sidecar::build_missing(&contents.snapshot, rebuild)?
+    })
+}
+
+fn invalid_store(message: &str) -> Error {
+    io::Error::new(io::ErrorKind::InvalidData, message.to_owned()).into()
+}
+
 pub fn retention(
     path: &Path,
     age: Option<&str>,
