@@ -579,14 +579,14 @@ fn a_pass_without_new_lines_leaves_the_store_untouched() {
 
 /// Exported records with their schema and context definitions in place of segment-local references.
 fn exported(store: &Path) -> Vec<Value> {
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_latticelog"))
-        .arg("export")
-        .arg(store)
-        .args(["--format", "llog-jsonl", "--stdout"])
-        .output()
+    // In this process: starting another one briefly duplicates the lock files that tests on other threads hold.
+    let mut output = Vec::new();
+    let partial = LocalStore::open(store)
+        .unwrap()
+        .export(Selection::default(), &mut output)
         .unwrap();
-    assert!(output.status.success(), "{output:?}");
-    resolved(&String::from_utf8(output.stdout).unwrap())
+    assert!(!partial);
+    resolved(&String::from_utf8(output).unwrap())
 }
 
 fn resolved(text: &str) -> Vec<Value> {

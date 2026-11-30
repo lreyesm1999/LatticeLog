@@ -26,4 +26,4 @@ Estado por tarea: [IMPLEMENTATION-STATUS.md](IMPLEMENTATION-STATUS.md). Solo una
 | Tokens MCP −80 a −95 % | no medido | necesita el banco de investigación (MCP-04) |
 | 30–60 % menos que JSONL + zstd-3 | no medido con zstd; −15 % frente a JSONL + gzip-6 en la carga sintética | el extremo alto es improbable con bloques de 4096 y DEFLATE |
 | Reconstrucción exacta | idéntica byte a byte en las pruebas | mantener |
-| Cero pérdida de confirmados | pruebas de recuperación existentes; sin matar el proceso real en el motor nativo | CORE-08 |
+| Cero pérdida de confirmados | 0 perdidos y 0 repetidos al matar el servidor y la indexación (Linux), y en cortes simulados en cada byte | falta corte de luz real y Windows |

@@ -50,6 +50,19 @@ impl StoreOptions {
         age: Duration::from_secs(3600),
         min_free_bytes: 64 * 1024 * 1024,
     };
+    /// The server's limits without the free-space reserve.
+    #[cfg(test)]
+    pub const PLAIN: Self = Self {
+        min_free_bytes: 0,
+        ..Self::SERVER
+    };
+    /// Rotates after a few small batches.
+    #[cfg(test)]
+    pub const TINY: Self = Self {
+        bytes: 900,
+        age: Duration::from_secs(3600),
+        min_free_bytes: 0,
+    };
     pub const BENCHMARK: Self = Self {
         bytes: 512 * 1024,
         age: Duration::from_secs(5),
@@ -662,6 +675,11 @@ impl Store {
             .map_or_else(HashMap::new, |saved| saved.upstream.clone());
         let after = checkpoint.as_ref().map_or(0, |saved| saved.sequence);
         let mut scanner = Scanner::default();
+        if let Some(newest) = paths.last()
+            && discard_unstarted(newest)?
+        {
+            paths.pop();
+        }
         for (i, path) in paths.iter().enumerate() {
             let segment = match open_indexed(path, &mut scanner, after) {
                 Some(segment) => segment,

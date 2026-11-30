@@ -55,8 +55,8 @@ Statuses: PASS · CONDITIONAL (gate met with explicit open items) · NOT PASSED 
 ## Current
 - Close Local v1.0 (P14) on the native build. The crash tests, ring, hot-path and fixed-rate latency results of
   2026-11-18 were measured on the .NET SDK, which is gone; the native engine and SDKs need their own:
-  - crash tests with a real process kill for local stores (a collector kill with durable acknowledgements is
-    covered in `reports/durable-ingest-group-commit.md`);
+  - ~~crash tests with a real process kill~~ done for the collector and for the local index (`tests/crash.rs`,
+    `specs/durability.md`); the SDKs' own crash tests and power cuts on real hardware are still open;
   - fixed-rate latency on another disk and on Linux;
   - signed executables and MSI (Windows shows a SmartScreen warning for unsigned ones);
   - N-1 compatibility checks and a release candidate.
