@@ -264,6 +264,95 @@ def source(work):
         LATTICELOG_NO_SERVICE="1")
 
 
+def blocks(store):
+    """Records per Records block of every segment, read from the frames."""
+    counts = []
+    for path in sorted((Path(store) / "segments").glob("*.llog")):
+        data = path.read_bytes()
+        at = 40
+        while at + 24 <= len(data) - 20:
+            kind, length, count = data[at], *struct.unpack("<I", data[at + 4:at + 8]), *struct.unpack("<I", data[at + 12:at + 16])
+            if kind == 3:
+                counts.append(count)
+            at += 24 + length
+    return counts
+
+
+def resolved_digest(text):
+    """Hash of exported records with definitions in place of references, whose numbers depend on the segments."""
+    definitions, digest = {}, hashlib.sha256()
+    for line in text.decode().splitlines():
+        value = json.loads(line)
+        kind = value["type"]
+        for field, table in (("schema", "schema"), ("context", "context"), ("parent", "context")):
+            if isinstance(value.get(field), int):
+                value[field] = definitions[table, value[field]]
+        if kind == "record":
+            digest.update(json.dumps(value).encode() + b"\n")
+        elif kind != "header":
+            definitions[kind, value.pop("ref")] = value
+    return digest.hexdigest()
+
+
+def compact(args):
+    """A store written by small ingest batches (two runs of the collector), compacted by each build on its own copy."""
+    work = Path(args.work)
+    shutil.rmtree(work, ignore_errors=True)
+    head = ['{"type":"header","format":"latticelog.jsonl","version":1}',
+            '{"type":"context","ref":1,"kind":"Resource","attributes":[["service.name","orders"]]}']
+    server = next(iter(builds(args.server).values()))
+    first = 1
+    for _ in range(2):
+        collector = Collector(server, work / "source")
+        for _ in range(args.batches):
+            lines = head + [json.dumps({
+                "type": "record", "seq": str(n), "time": "2026-01-01T09:%02d:%02d.%09dZ" % (n // 60000 % 60, n // 1000 % 60, n % 1000 * 10**6),
+                "severity_number": 17 if n % 500 == 0 else 9, "context": 1, "event": "order.%d" % (n % 7),
+                "trace_id": "%032x" % (n // 6 + 1), "body": "order %d received from cart %d" % (n, n * 7919 % 100003),
+                "attributes": [["orderId", n], ["elapsedMs", n % 97 / 4], ["endpoint", "/orders/%d" % (n % 12)]]},
+                separators=(",", ":")) for n in range(first, first + args.size)]
+            collector.post(envelope(PRODUCER, first, lines), "os")
+            first += args.size
+        collector.close()
+    origin = next((work / "source" / "data" / "ns").iterdir())
+    records = first - 1
+    result = {"experiment": "compact", "records": records, "records_per_batch": args.size, "environment": environment(),
+              "before": {"blocks": len(blocks(origin)), "bytes": folder_bytes(origin / "segments")}, "builds": {}}
+    exports = {}
+    for name, binary in builds(args.build).items():
+        store = work / name
+        shutil.copytree(origin, store)
+        (store / "LOCK").unlink(missing_ok=True)
+        done, elapsed = run([binary, "compact", store, "--policy", "balanced"])
+        need(done)
+        need(run([binary, "verify", store])[0])
+        counts = blocks(store)
+        done, _ = run([binary, "export", store, "--format", "llog-jsonl", "--stdout"])
+        exports[name] = resolved_digest(need(done).stdout)
+        queries_ms = {}
+        for label, where in (("scan", "text CONTAINS 'zzz-none'"), ("trace", "trace_id = '%032x'" % (records // 12)),
+                             ("attribute", "attr.orderId = %d" % (records // 2)), ("errors", "level >= ERROR")):
+            times = []
+            for _ in range(args.repeat + 1):
+                done, spent = run([binary, "query", store, "--where", where, "--limit", "50", "--format", "json"])
+                need(done)
+                times.append(spent)
+            queries_ms[label] = summary(times[1:])["p50"]
+        result["builds"][name] = {
+            "compact_ms": round(elapsed, 1), "blocks": len(counts), "records": sum(counts),
+            "median_records_per_block": statistics.median(counts), "min_records_per_block": min(counts),
+            "segments": len(list((store / "segments").glob("*.llog"))), "bytes": folder_bytes(store / "segments"),
+            "index_bytes": folder_bytes(store / "index"), "query_p50_ms": queries_ms}
+        print(name, json.dumps(result["builds"][name]), file=sys.stderr)
+    done, _ = run([binary, "export", origin, "--format", "llog-jsonl", "--stdout"])
+    exports["origin"] = resolved_digest(need(done).stdout)
+    if len(set(exports.values())) != 1:
+        raise SystemExit("EXPORTS DIFFER: %s" % exports)
+    result["resolved_export_sha256"] = exports["origin"]
+    print("origin", json.dumps(result["before"]), file=sys.stderr)
+    return result
+
+
 TOKEN = "lab-token"
 
 
@@ -419,7 +508,7 @@ def open_store(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("experiment", choices=["queries", "refresh", "trickle", "append", "open"])
+    parser.add_argument("experiment", choices=["queries", "refresh", "trickle", "compact", "append", "open"])
     parser.add_argument("--build", action="append")
     parser.add_argument("--server", action="append")
     parser.add_argument("--data")
@@ -433,7 +522,7 @@ if __name__ == "__main__":
     parser.add_argument("--ack", choices=["os", "fsync"], default="os")
     parser.add_argument("--output")
     options = parser.parse_args()
-    run_experiment = {"queries": queries, "refresh": refresh, "trickle": trickle, "append": append,
+    run_experiment = {"queries": queries, "refresh": refresh, "trickle": trickle, "compact": compact, "append": append,
                       "open": open_store}
     text = json.dumps(run_experiment[options.experiment](options), indent=1)
     if options.output:

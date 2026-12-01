@@ -7,7 +7,7 @@ Estado por tarea: [IMPLEMENTATION-STATUS.md](IMPLEMENTATION-STATUS.md). Solo una
 | 0 | Auditoría, línea base, investigación y plan | PASSED | — |
 | I | LatticeCore | IMPLEMENTING | CORE-06 (bloqueada), 10, 11; medidas en Windows y en máquina estable |
 | III | LatticeIndex | VALIDATING | 10 M y 100 M de eventos; texto (INDEX-05); planificador por carga (INDEX-04) |
-| IV | LatticeCompress | IMPLEMENTING | fusión de bloques al compactar; repetir Loghub-2.0 con el motor nativo |
+| IV | LatticeCompress | IMPLEMENTING | COMP-03 a 06; repetir Loghub-2.0 con el motor nativo |
 | V | LatticeQuery | NOT_STARTED | perfil; dos fases; paralelismo |
 | II | Escritura binaria nativa | RESEARCHING | perfil que demuestre que JSONL es el límite |
 | IX | MCP de nueva generación | RESEARCHING | adoptar 2026-07-28 |

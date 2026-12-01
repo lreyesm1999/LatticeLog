@@ -101,11 +101,30 @@ Referencias con los mismos datos (100.000 eventos): JSONL 420 B/evento; JSONL + 
 carga útil Contextual comprimida con zlib ocupa 35,1 (nivel 1) o 32,6 (nivel 6) B/evento frente a 40,1 con el nivel rápido de
 `miniz_oxide`: hay un 12–19 % por ganar sin tocar el formato (COMP-03).
 
+### Compactación de bloques pequeños (COMP-02)
+
+Almacén de ingesta con lotes pequeños en dos ejecuciones del servidor, `compact --policy balanced`, tmpfs, 2 CPU, Debian 12. «Antes»
+es `main` tras CORE-07. La exportación con las referencias resueltas es idéntica en el original y en los dos motores.
+
+| | lotes de 1 (8.000 ev.): antes | después | lotes de 20 (160.000): antes | después | lotes de 500 (400.000): antes | después |
+|---|---:|---:|---:|---:|---:|---:|
+| bloques | 8.000 | 2 | 8.000 | 40 | 800 | 98 |
+| B/evento en segmentos | 402,0 | 112,8 | 41,4 | 21,1 | 16,1 | 15,0 |
+| índice por bloque, bytes | 376.082 | 1.869 | 709.414 | 35.865 | 131.014 | 89.424 |
+| compactar | 378 ms | 100 ms | 1.364 ms | 1.055 ms | 2.068 ms | 2.149 ms |
+| escaneo completo (p50) | 24,6 ms | 7,5 ms | 108,7 ms | 59,6 ms | 144,1 ms | 136,4 ms |
+| búsqueda por traza (p50) | 9,7 ms | 4,8 ms | 9,9 ms | 5,0 ms | 2,7 ms | **3,3 ms** |
+| búsqueda por atributo (p50) | 9,2 ms | 4,9 ms | 9,1 ms | 4,8 ms | 2,1 ms | **2,8 ms** |
+
+El tiempo nuevo incluye releer y comparar cada registro antes de borrar los originales, que antes no se hacía. Con lotes de 500 las
+búsquedas puntuales empeoran ~0,6 ms, porque decodifican un bloque mayor. En los lotes de 1 queda el coste de un contexto `ingest`
+por lote (A-10), que la compactación conserva porque de él salen los cursores de deduplicación.
+
 ## 5. Corrección
 
 - 8 pruebas diferenciales y de daño en `tests/block_index.rs`; 4 de ingesta y flush; 3 del directorio. Total del crate:
   ver IMPLEMENTATION-STATUS.
-- Mutaciones de esta primera tanda: 16 de 16 detectadas; con las de caída y de reanudación, 31 de 31 ([`mutants.sh`](../../research/next-generation/experiments/mutants.sh)). En el camino
+- Mutaciones de esta primera tanda: 16 de 16 detectadas; las de caída y reanudación elevan el total a 31 de 31, ejecutadas juntas; las 10 de compactación se detectan sobre su propio cambio ([`mutants.sh`](../../research/next-generation/experiments/mutants.sh)). En el camino
   sobrevivieron 6: cuatro eran huecos de las pruebas (cerrados), una era código innecesario (eliminado) y una descubrió un fallo
   real — el CRC del footer no identifica a un segmento, porque dos con distinto contenido pueden tener el mismo footer.
 - Exportación JSONL idéntica byte a byte entre motores; lector independiente en Python sin incidencias sobre ficheros nuevos.

@@ -101,6 +101,7 @@ fn scan(
         lease: SegmentLease::new(path),
         sealed: false,
         torn: false,
+        compacted: false,
         schemas: Schemas::default(),
         blocks: Log::default(),
         contexts: Contexts::default(),

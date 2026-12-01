@@ -31,14 +31,6 @@ const KINDS: &[&str] = &[
 const CONTEXTS: &[&str] = &["Resource", "Scope", "Operation", "Request", "Custom"];
 const SENSITIVITY: &[&str] = &["None", "Personal", "Secret"];
 
-pub fn normalize(data: &[u8], producer: &str, first: u64, count: u32) -> Result<Vec<u8>> {
-    normalize_inner(data, producer, Some(first), count)
-}
-
-pub fn normalize_selection(data: &[u8], store: &str, count: u32) -> Result<Vec<u8>> {
-    normalize_inner(data, store, None, count)
-}
-
 pub fn import_canonical(input: &mut impl BufRead, store: &mut Store) -> Result<u64> {
     let mut import = CanonicalImport::default();
     let mut line = Vec::new();
@@ -173,7 +165,7 @@ pub fn read_line(input: &mut impl BufRead, line: &mut Vec<u8>) -> Result<bool> {
     Ok(size != 0)
 }
 
-fn normalize_inner(data: &[u8], producer: &str, first: Option<u64>, count: u32) -> Result<Vec<u8>> {
+pub fn normalize(data: &[u8], producer: &str, first: u64, count: u32) -> Result<Vec<u8>> {
     let document = std::str::from_utf8(data).map_err(|_| invalid("JSONL is not UTF-8"))?;
     let document = document.strip_prefix('\u{feff}').unwrap_or(document);
     let mut schema_refs = HashMap::new();
@@ -184,7 +176,7 @@ fn normalize_inner(data: &[u8], producer: &str, first: Option<u64>, count: u32) 
     let mut header = false;
     let mut rows = 0u32;
     for line in document.lines().filter(|line| !line.is_empty()) {
-        if first.is_some() && line.len() > 1024 * 1024 {
+        if line.len() > 1024 * 1024 {
             return Err(invalid("JSONL line exceeds 1 MiB"));
         }
         let value: Value = serde_json::from_str(line)?;
@@ -217,7 +209,7 @@ fn normalize_inner(data: &[u8], producer: &str, first: Option<u64>, count: u32) 
                     &value,
                     &schema_refs,
                     &context_refs,
-                    first.map(|first| first + u64::from(rows)),
+                    Some(first + u64::from(rows)),
                     &mut records,
                 )?;
                 rows += 1;

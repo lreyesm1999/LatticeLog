@@ -1,0 +1,52 @@
+{
+ "experiment": "compact",
+ "records": 8000,
+ "records_per_batch": 1,
+ "environment": {
+  "platform": "Linux-6.18.58.1-microsoft-standard-WSL2-x86_64-with-glibc2.36",
+  "python": "3.11.2",
+  "cpus": 32,
+  "affinity": 2,
+  "time": "2026-12-01T02:17:41Z",
+  "cpu": "Intel(R) Core(TM) i9-14900KF"
+ },
+ "before": {
+  "blocks": 8000,
+  "bytes": 3219588
+ },
+ "builds": {
+  "before": {
+   "compact_ms": 377.6,
+   "blocks": 8000,
+   "records": 8000,
+   "median_records_per_block": 1.0,
+   "min_records_per_block": 1,
+   "segments": 1,
+   "bytes": 3215822,
+   "index_bytes": 376082,
+   "query_p50_ms": {
+    "scan": 24.636,
+    "trace": 9.71,
+    "attribute": 9.164,
+    "errors": 7.98
+   }
+  },
+  "after": {
+   "compact_ms": 99.9,
+   "blocks": 2,
+   "records": 8000,
+   "median_records_per_block": 4000.0,
+   "min_records_per_block": 3904,
+   "segments": 1,
+   "bytes": 902112,
+   "index_bytes": 1869,
+   "query_p50_ms": {
+    "scan": 7.53,
+    "trace": 4.825,
+    "attribute": 4.923,
+    "errors": 5.777
+   }
+  }
+ },
+ "resolved_export_sha256": "8cca57d79fd378958f03c3014b1830951713ded0c85006f14a45b58a020736e4"
+}
