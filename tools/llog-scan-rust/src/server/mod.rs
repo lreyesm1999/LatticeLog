@@ -15,6 +15,8 @@ mod query;
 mod read;
 mod replica;
 mod reports;
+#[cfg(test)]
+mod rewrite_tests;
 mod store;
 mod transport;
 mod wire;

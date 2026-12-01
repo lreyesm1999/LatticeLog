@@ -1,11 +1,11 @@
 //! Staged rewrites of a segment (redaction and erasure): count, stage and publish.
 use super::*;
+use sha2::{Digest, Sha256};
 
 pub struct Rewrite {
     pub(super) output: u64,
     pub(super) inputs: Vec<Arc<Segment>>,
     pub(super) path: PathBuf,
-    pub(super) store_id: String,
 }
 
 impl Rewrite {
@@ -50,12 +50,13 @@ pub fn stage_rewrite(
         .open(&staging)?;
     let created = now_nanos();
     file.write_all(&header(rewrite.output, created))?;
-    let mut segment = Segment {
+    let segment = Segment {
         id: rewrite.output,
         path: rewrite.path.clone(),
         lease: SegmentLease::new(&rewrite.path),
         sealed: false,
         torn: false,
+        compacted: false,
         schemas: Schemas::default(),
         contexts: Contexts::default(),
         blocks: Log::default(),
@@ -64,12 +65,21 @@ pub fn stage_rewrite(
         length: 40,
         created,
     };
-    let mut keys = HashSet::new();
-    let mut block_index = sidecar::Builder::default();
-    let mut schemas = HashMap::new();
-    let mut contexts = HashMap::new();
-    let mut record_count = 0;
+    let mut output = Output {
+        segment,
+        file,
+        compression,
+        schemas: HashMap::new(),
+        contexts: HashMap::new(),
+        written: (0, 0),
+        raw: Vec::new(),
+        rows: 0,
+        records: 0,
+        keys: HashSet::new(),
+        index: sidecar::Builder::default(),
+    };
     let mut input_bytes = 0;
+    let mut expected = Sha256::new();
     for source in &rewrite.inputs {
         input_bytes += fs::metadata(&source.path)?.len();
         recover_segment(
@@ -79,104 +89,30 @@ pub fn stage_rewrite(
             &mut HashMap::new(),
             None,
         )?;
+        let mut moved = Moved::default();
+        let mut content = Content::default();
         visit_blocks(source, |block| {
-            for rows in block.rows.chunks(4096) {
-                let mut exchange = super::super::exchange::Export::new(&rewrite.store_id)?;
-                let mut count = 0;
-                for row in rows {
-                    if let Some(filter) = erase
-                        && filter.matches(block, row, &source.schemas, &source.contexts)?
-                    {
-                        continue;
-                    }
-                    exchange.write(block, row, source)?;
-                    count += 1;
-                }
-                if count == 0 {
+            for row in &block.rows {
+                if let Some(filter) = erase
+                    && filter.matches(block, row, &source.schemas, &source.contexts)?
+                {
                     continue;
                 }
-                let payload = super::super::exchange::normalize_selection(
-                    &exchange.content,
-                    &rewrite.store_id,
-                    count,
-                )?;
-                let decoded = wire::decode_block(&payload, count)?;
-                let mut schema_refs = vec![0];
-                let schema_catalog = &mut segment.schemas;
-                let first_schema = schema_catalog.len();
-                for schema in decoded.schemas.iter() {
-                    let reference = *schemas.entry(schema.encoded.clone()).or_insert_with(|| {
-                        schema_catalog.push(schema.clone());
-                        schema_catalog.len()
-                    });
-                    schema_refs.push(reference);
-                }
-                let new = (schema_catalog.len() - first_schema) as u32;
-                if new != 0 {
-                    let mut payload = Vec::new();
-                    write_schemas(&mut payload, schema_catalog.iter().skip(first_schema));
-                    rewrite_frame(&mut segment, &mut file, (1, 0, new), &payload, compression)?;
-                }
-                let mut context_refs = vec![0];
-                let context_catalog = &mut segment.contexts;
-                let first_context = context_catalog.len();
-                for mut context in decoded.contexts.iter().cloned() {
-                    context.parent = context_refs[context.parent];
-                    let reference = *contexts
-                        .entry((context.parent, context.fields.clone()))
-                        .or_insert_with(|| {
-                            context_catalog.push(context);
-                            context_catalog.len()
-                        });
-                    context_refs.push(reference);
-                }
-                let new = (context_catalog.len() - first_context) as u32;
-                if new != 0 {
-                    let mut payload = Vec::new();
-                    wire::var(&mut payload, u64::from(new));
-                    for context in context_catalog.iter().skip(first_context) {
-                        context.write(&mut payload);
-                    }
-                    rewrite_frame(&mut segment, &mut file, (2, 0, new), &payload, compression)?;
-                }
-                // The exchange path decodes to a fresh Raw block, so a dictionary that may contain erased text is
-                // never copied: the new one is built from the surviving records.
-                let (codec, data) = decoded.block.place(
-                    &decoded.block.rows,
-                    &decoded.schemas,
-                    &Placement {
-                        contexts: &context_refs,
-                        schemas: &schema_refs,
-                        observed: None,
-                        first: None,
-                    },
-                )?;
-                let mut entry =
-                    write_frame(&segment, &mut file, (3, codec, count), &data, compression)?;
-                entry.records(
-                    &decoded.block.rows,
-                    decoded.block.rows[0].sequence,
-                    &decoded.schemas,
-                    &segment.contexts,
-                    &context_refs,
-                );
-                entry.last = decoded.block.rows.last().unwrap().sequence;
-                block_index.add(
-                    entry.offset,
-                    entry.length,
-                    &decoded.block,
-                    &decoded.block.rows,
-                    &decoded.schemas,
-                )?;
-                push_frame(&mut segment, entry);
-                decoded
-                    .block
-                    .collect_link_keys(&decoded.block.rows, &mut keys);
-                record_count += u64::from(count);
+                content.add(block, row, source, &mut expected)?;
+                output.push(block, row, source, &mut moved)?;
             }
             Ok(())
         })?;
     }
+    output.flush()?;
+    let Output {
+        mut segment,
+        mut file,
+        records,
+        keys,
+        index,
+        ..
+    } = output;
     append_footer(&mut file, &mut segment, &keys)?;
     let output_bytes = file.metadata()?.len();
     drop(file);
@@ -189,19 +125,263 @@ pub fn stage_rewrite(
         &mut HashMap::new(),
         None,
     )?;
-    if let Err(error) = block_index.write(&segment) {
+    // The inputs are deleted once this is committed, so every record is read back and compared first.
+    let mut actual = Sha256::new();
+    let mut content = Content::default();
+    visit_blocks(&segment, |block| {
+        for row in &block.rows {
+            content.add(block, row, &segment, &mut actual)?;
+        }
+        Ok(())
+    })?;
+    if actual.finalize() != expected.finalize() {
+        return Err(invalid("rewritten records differ from their source"));
+    }
+    if let Err(error) = index.write(&segment) {
         eprintln!("block index of segment {}: {error}", segment.id);
     }
+    segment.compacted = true;
     Ok(StagedRewrite {
         segment,
-        records: record_count,
+        records,
         input_bytes,
         output_bytes,
         elapsed: started.elapsed(),
     })
 }
 
-pub(super) fn visit_blocks(
+// Makes the next copy skip one record, to test that the comparison notices.
+#[cfg(test)]
+thread_local!(pub static LOSE_A_RECORD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+
+/// Records per output block, unless their bytes reach the limit first.
+const MERGED_ROWS: u32 = 4096;
+const MERGED_BYTES: usize = 4 * 1024 * 1024;
+
+/// References of one source segment in the output.
+#[derive(Default)]
+struct Moved {
+    schemas: HashMap<usize, usize>,
+    contexts: HashMap<usize, usize>,
+}
+
+/// The segment being written. Records are gathered across the blocks and segments they come from.
+struct Output {
+    segment: Segment,
+    file: File,
+    compression: Compression,
+    schemas: HashMap<Arc<[u8]>, usize>,
+    contexts: HashMap<(usize, Vec<u8>), usize>,
+    /// Schemas and contexts already in the file.
+    written: (usize, usize),
+    raw: Vec<u8>,
+    rows: u32,
+    records: u64,
+    keys: HashSet<u64>,
+    index: sidecar::Builder,
+}
+
+impl Output {
+    fn push<'a>(
+        &mut self,
+        block: &wire::Block<'a>,
+        row: &wire::Row<'a>,
+        source: &Segment,
+        moved: &mut Moved,
+    ) -> Result<()> {
+        #[cfg(test)]
+        if LOSE_A_RECORD.take() {
+            return Ok(());
+        }
+        let schema = self.schema(row.schema_reference(), source, moved);
+        let context = self.context(row.context, source, moved);
+        block.append_raw(row, &source.schemas, schema, context, &mut self.raw)?;
+        self.rows += 1;
+        if self.rows == MERGED_ROWS || self.raw.len() >= MERGED_BYTES {
+            self.flush()?;
+        }
+        Ok(())
+    }
+
+    fn schema(&mut self, reference: usize, source: &Segment, moved: &mut Moved) -> usize {
+        if reference == 0 {
+            return 0;
+        }
+        *moved.schemas.entry(reference).or_insert_with(|| {
+            let schema = &source.schemas[reference - 1];
+            *self
+                .schemas
+                .entry(schema.encoded.clone())
+                .or_insert_with(|| {
+                    self.segment.schemas.push(schema.clone());
+                    self.segment.schemas.len()
+                })
+        })
+    }
+
+    /// Only contexts of surviving records are copied, so an erased value does not stay in the catalog.
+    fn context(&mut self, reference: usize, source: &Segment, moved: &mut Moved) -> usize {
+        if reference == 0 {
+            return 0;
+        }
+        if let Some(&known) = moved.contexts.get(&reference) {
+            return known;
+        }
+        let mut context = source.contexts[reference - 1].clone();
+        context.parent = self.context(context.parent, source, moved);
+        let key = (context.parent, context.fields.clone());
+        let new = *self.contexts.entry(key).or_insert_with(|| {
+            self.segment.contexts.push(context);
+            self.segment.contexts.len()
+        });
+        moved.contexts.insert(reference, new);
+        new
+    }
+
+    fn flush(&mut self) -> Result<()> {
+        if self.rows == 0 {
+            return Ok(());
+        }
+        let (schemas, contexts) = self.written;
+        self.written = (self.segment.schemas.len(), self.segment.contexts.len());
+        let new = self.written.0 - schemas;
+        if new != 0 {
+            let mut payload = Vec::new();
+            write_schemas(&mut payload, self.segment.schemas.iter().skip(schemas));
+            self.frame((1, 0, new as u32), &payload)?;
+        }
+        let new = self.written.1 - contexts;
+        if new != 0 {
+            let mut payload = Vec::new();
+            wire::var(&mut payload, new as u64);
+            for context in self.segment.contexts.iter().skip(contexts) {
+                context.write(&mut payload);
+            }
+            self.frame((2, 0, new as u32), &payload)?;
+        }
+        let raw = std::mem::take(&mut self.raw);
+        let block = wire::Block::read(
+            &raw,
+            0,
+            self.rows,
+            &self.segment.schemas,
+            self.segment.contexts.len(),
+        )?;
+        // A fresh Raw block: a source dictionary, which may hold erased text, is never copied.
+        let schema_refs: Vec<_> = (0..=self.written.0).collect();
+        let context_refs: Vec<_> = (0..=self.written.1).collect();
+        let (codec, data) = block.place(
+            &block.rows,
+            &self.segment.schemas,
+            &Placement {
+                contexts: &context_refs,
+                schemas: &schema_refs,
+                observed: None,
+                first: None,
+            },
+        )?;
+        let mut entry = self.frame_entry((3, codec, self.rows), &data)?;
+        entry.records(
+            &block.rows,
+            block.rows[0].sequence,
+            &self.segment.schemas,
+            &self.segment.contexts,
+            &[],
+        );
+        entry.last = block.rows.last().unwrap().sequence;
+        self.index.add(
+            entry.offset,
+            entry.length,
+            &block,
+            &block.rows,
+            &self.segment.schemas,
+        )?;
+        block.collect_link_keys(&block.rows, &mut self.keys);
+        self.push_entry(entry);
+        self.records += u64::from(self.rows);
+        self.rows = 0;
+        self.raw = raw;
+        self.raw.clear();
+        Ok(())
+    }
+
+    fn frame(&mut self, fields: (u8, u8, u32), payload: &[u8]) -> Result<()> {
+        let entry = self.frame_entry(fields, payload)?;
+        self.push_entry(entry);
+        Ok(())
+    }
+
+    fn frame_entry(
+        &mut self,
+        (kind, codec, count): (u8, u8, u32),
+        payload: &[u8],
+    ) -> Result<Entry> {
+        let data = frame_with_level(kind, codec, count, payload, self.compression)?;
+        self.file.write_all(&data)?;
+        Ok(Entry::new(
+            self.segment.length,
+            data.len() as u64,
+            kind,
+            count,
+        ))
+    }
+
+    fn push_entry(&mut self, entry: Entry) {
+        self.segment.length += entry.length;
+        self.segment.blocks.push(entry);
+    }
+}
+
+/// Feeds what a record says to a digest. It goes through the lossless export, which shares no code with the copy that
+/// it checks.
+#[derive(Default)]
+struct Content {
+    /// Digest of each context with its ancestors.
+    contexts: HashMap<usize, [u8; 32]>,
+    bytes: Vec<u8>,
+}
+
+impl Content {
+    fn add<'a>(
+        &mut self,
+        block: &wire::Block<'a>,
+        row: &wire::Row<'a>,
+        segment: &Segment,
+        digest: &mut Sha256,
+    ) -> Result<()> {
+        self.bytes.clear();
+        serde_json::to_writer(
+            &mut self.bytes,
+            &block.lossless(row, 0, 0, &segment.schemas)?,
+        )?;
+        digest.update((self.bytes.len() as u64).to_le_bytes());
+        digest.update(&self.bytes);
+        if let Some(index) = row.schema_reference().checked_sub(1) {
+            digest.update(&segment.schemas[index].encoded);
+        }
+        digest.update(self.context(row.context, segment));
+        Ok(())
+    }
+
+    fn context(&mut self, reference: usize, segment: &Segment) -> [u8; 32] {
+        if reference == 0 {
+            return [0; 32];
+        }
+        if let Some(known) = self.contexts.get(&reference) {
+            return *known;
+        }
+        let context = &segment.contexts[reference - 1];
+        let parent = self.context(context.parent, segment);
+        let mut digest = Sha256::new();
+        digest.update(parent);
+        digest.update(&context.fields);
+        let value: [u8; 32] = digest.finalize().into();
+        self.contexts.insert(reference, value);
+        value
+    }
+}
+
+pub fn visit_blocks(
     segment: &Segment,
     mut visit: impl FnMut(&wire::Block<'_>) -> Result<()>,
 ) -> Result<()> {
@@ -227,33 +407,4 @@ pub(super) fn visit_blocks(
         visit(&block)?;
     }
     Ok(())
-}
-
-fn rewrite_frame(
-    segment: &mut Segment,
-    file: &mut File,
-    fields: (u8, u8, u32),
-    payload: &[u8],
-    compression: Compression,
-) -> Result<()> {
-    let entry = write_frame(segment, file, fields, payload, compression)?;
-    push_frame(segment, entry);
-    Ok(())
-}
-
-fn write_frame(
-    segment: &Segment,
-    file: &mut File,
-    (kind, codec, count): (u8, u8, u32),
-    payload: &[u8],
-    compression: Compression,
-) -> Result<Entry> {
-    let data = frame_with_level(kind, codec, count, payload, compression)?;
-    file.write_all(&data)?;
-    Ok(Entry::new(segment.length, data.len() as u64, kind, count))
-}
-
-fn push_frame(segment: &mut Segment, entry: Entry) {
-    segment.length += entry.length;
-    segment.blocks.push(entry);
 }

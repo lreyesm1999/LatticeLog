@@ -853,6 +853,70 @@ impl<'a> Block<'a> {
         Ok((codec, data))
     }
 
+    /// Appends the record in the Raw codec: the same values without a dictionary, with the given references.
+    pub fn append_raw(
+        &self,
+        row: &Row<'a>,
+        schemas: &Schemas,
+        schema: usize,
+        context: usize,
+        out: &mut Vec<u8>,
+    ) -> Result<()> {
+        let dict = self.dict();
+        let links = self.links_of(row);
+        const KEPT: u64 = OBSERVED | MONOTONIC | EVENT_ID | EVENT_NAME | BODY | EXCEPTION | FLAGS;
+        let presence = row.presence & KEPT
+            | if schema == 0 { 0 } else { SCHEMA }
+            | if context == 0 { 0 } else { CONTEXT }
+            | links.map_or(0, Links::presence);
+        var(out, presence);
+        var(out, row.sequence);
+        signed(out, row.timestamp);
+        out.push(row.severity);
+        if presence & OBSERVED != 0 {
+            signed(out, row.observed);
+        }
+        if let Some(monotonic) = row.monotonic {
+            signed(out, monotonic);
+        }
+        if schema != 0 {
+            var(out, schema as u64);
+        }
+        if let Some(id) = row.event_id {
+            var(out, u64::from(id));
+        }
+        if let Some(name) = row.event {
+            string(out, name);
+        }
+        if let Some(body) = row.body {
+            expand(&mut Bytes(body), dict, out)?;
+        }
+        if let Some(links) = links {
+            links.encode(out, true);
+        }
+        if let Some(exception) = row.exception {
+            expand_exception(&mut Bytes(exception), dict, out)?;
+        }
+        if context != 0 {
+            var(out, context as u64);
+        }
+        if presence & FLAGS != 0 {
+            out.push(row.flags);
+        }
+        let count = if row.presence & SHAPED != 0 {
+            row.fields(schemas)
+                .ok_or_else(|| invalid("shaped attributes without schema"))?
+                .len()
+        } else {
+            Bytes(row.attrs).count(2, 4096)?
+        };
+        var(out, count as u64);
+        self.attributes(row, schemas, |name, value| {
+            string(out, name);
+            expand_payload(value.tag, &mut Bytes(value.payload), dict, out)
+        })
+    }
+
     pub fn body<'s>(&'s self, row: &Row<'a>) -> Option<WireValue<'s>> {
         row.body.map(|value| WireValue {
             tag: value[0],
@@ -1222,6 +1286,66 @@ impl<'a> Block<'a> {
             .transpose()?;
         Ok((attribute_json(entries), message))
     }
+}
+
+/// Copies a value without references to the block dictionary.
+fn expand<'a>(bytes: &mut Bytes<'a>, dict: Option<&[&'a str]>, out: &mut Vec<u8>) -> Result<()> {
+    let tag = bytes.byte()?;
+    expand_payload(tag, bytes, dict, out)
+}
+
+fn expand_payload<'a>(
+    tag: u8,
+    bytes: &mut Bytes<'a>,
+    dict: Option<&[&'a str]>,
+    out: &mut Vec<u8>,
+) -> Result<()> {
+    match tag {
+        15 => {
+            let text = dict
+                .and_then(|dict| dict.get(bytes.var().ok()? as usize))
+                .ok_or_else(|| invalid("invalid text reference"))?;
+            out.push(6);
+            string(out, text);
+        }
+        8 | 9 => {
+            let count = bytes.count(if tag == 9 { 2 } else { 1 }, usize::MAX)?;
+            out.push(tag);
+            var(out, count as u64);
+            for _ in 0..count {
+                if tag == 9 {
+                    string(out, text(bytes, dict)?);
+                }
+                expand(bytes, dict, out)?;
+            }
+        }
+        _ => {
+            let start = bytes.0;
+            bytes.value_payload(tag, None, 0)?;
+            out.push(tag);
+            out.extend_from_slice(&start[..start.len() - bytes.0.len()]);
+        }
+    }
+    Ok(())
+}
+
+fn expand_exception<'a>(
+    bytes: &mut Bytes<'a>,
+    dict: Option<&[&'a str]>,
+    out: &mut Vec<u8>,
+) -> Result<()> {
+    string(out, text(bytes, dict)?);
+    let presence = bytes.byte()?;
+    out.push(presence);
+    for _ in 0..presence.count_ones() {
+        expand(bytes, dict, out)?;
+    }
+    let inner = bytes.count(2, 64)?;
+    var(out, inner as u64);
+    for _ in 0..inner {
+        expand_exception(bytes, dict, out)?;
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy)]

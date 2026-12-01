@@ -173,14 +173,18 @@ impl ReadSnapshot {
     }
 }
 
+/// Adjacent sealed segments that fit the target together, and single ones whose blocks are small.
 pub fn plan_compaction(snapshot: &Snapshot, target: u64) -> Result<Vec<Vec<Arc<Segment>>>> {
+    let worthwhile = |group: &[Arc<Segment>]| {
+        group.len() > 1 || group.first().is_some_and(|segment| segment.fragmented())
+    };
     let mut groups = Vec::new();
     let mut current = Vec::new();
     let mut size = 0u64;
     for segment in snapshot.segments.iter().filter(|segment| segment.sealed) {
         let bytes = fs::metadata(&segment.path)?.len();
         if size.saturating_add(bytes) > target {
-            if current.len() > 1 {
+            if worthwhile(&current) {
                 groups.push(std::mem::take(&mut current));
             } else {
                 current.clear();
@@ -192,7 +196,7 @@ pub fn plan_compaction(snapshot: &Snapshot, target: u64) -> Result<Vec<Vec<Arc<S
             size += bytes;
         }
     }
-    if current.len() > 1 {
+    if worthwhile(&current) {
         groups.push(current);
     }
     Ok(groups)
@@ -305,6 +309,8 @@ pub struct Segment {
     pub sealed: bool,
     /// Unsealed, and the file does not end with a complete block.
     torn: bool,
+    /// Written by a compaction, which merges its blocks.
+    compacted: bool,
     pub schemas: Schemas,
     pub contexts: Contexts,
     pub blocks: Log<Entry>,
@@ -355,6 +361,12 @@ impl Segment {
             .filter(|entry| entry.kind == 3)
             .map(|entry| u64::from(entry.count))
             .sum()
+    }
+
+    /// Many small blocks that no compaction has merged yet.
+    fn fragmented(&self) -> bool {
+        let blocks = self.blocks.iter().filter(|entry| entry.kind == 3).count() as u64;
+        !self.compacted && blocks >= 8 && self.records() / blocks < 1024
     }
 
     pub fn footer_issue(&self) -> Option<Value> {
@@ -768,6 +780,8 @@ impl Store {
                     Some((&mut upstream, after)),
                 )?,
             };
+            let mut segment = segment;
+            segment.compacted = history.compacted.contains(&segment.id);
             snapshot.segments.push(Arc::new(segment));
         }
         order_snapshot(&mut snapshot)?;
@@ -930,6 +944,7 @@ impl Store {
                     path,
                     sealed: false,
                     torn: false,
+                    compacted: false,
                     schemas: Schemas::default(),
                     contexts: Contexts::default(),
                     blocks: Log::default(),
@@ -1250,7 +1265,6 @@ impl Store {
             output,
             inputs,
             path,
-            store_id: self.id.clone(),
         };
         append_history(
             &self.dir,
@@ -1413,6 +1427,7 @@ struct History {
     retired: HashSet<u64>,
     deleted: HashSet<u64>,
     sealed: HashSet<u64>,
+    compacted: HashSet<u64>,
     highest: u64,
     requires_checkpoint: bool,
     torn: bool,
@@ -1423,6 +1438,7 @@ fn read_manifest(dir: &Path, repair: bool) -> Result<History> {
         retired: HashSet::new(),
         deleted: HashSet::new(),
         sealed: HashSet::new(),
+        compacted: HashSet::new(),
         highest: 0,
         requires_checkpoint: false,
         torn: false,
@@ -1472,6 +1488,7 @@ fn read_manifest(dir: &Path, repair: bool) -> Result<History> {
                 let output = id("output")?;
                 pending.remove(&output);
                 history.highest = history.highest.max(output);
+                history.compacted.insert(output);
                 for input in event["inputs"]
                     .as_array()
                     .ok_or_else(|| invalid("compaction has no input list"))?

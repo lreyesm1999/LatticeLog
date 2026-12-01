@@ -66,3 +66,30 @@ mutant resume-writes-over-the-end $M "file.seek(SeekFrom::Start(segment.length))
 mutant resume-keeps-torn-tail $R "|| access == SegmentAccess::Resume && segment.length < length" ""
 mutant pause-never-seals $M "if active.segment.length < PAUSE_BYTES" "if active.segment.length < u64::MAX"
 mutant verify-hides-lost-footer $M "!newest.sealed && !newest.torn && !self.sealed.contains(&newest.id)" "!newest.sealed && !newest.torn"
+W=src/server/wire.rs; X=src/server/store/rewrite.rs
+mutant copy-drops-record-flags $W "OBSERVED | MONOTONIC | EVENT_ID | EVENT_NAME | BODY | EXCEPTION | FLAGS;" "OBSERVED | MONOTONIC | EVENT_ID | EVENT_NAME | BODY | EXCEPTION;"
+mutant copy-wrong-text $W "let text = dict
+                .and_then(|dict| dict.get(bytes.var().ok()? as usize))" "let text = dict
+                .and_then(|dict| dict.get(bytes.var().ok()? as usize).and(dict.first()))"
+mutant copy-drops-inner-exceptions $W "let inner = bytes.count(2, 64)?;
+    var(out, inner as u64);" "let inner = bytes.count(2, 64)?.min(0);
+    var(out, inner as u64);"
+mutant merge-mixes-contexts $X "moved.contexts.insert(reference, new);" "moved.contexts.insert(reference, 1);"
+mutant merge-stale-reference $X "let mut moved = Moved::default();" "let mut moved = Moved::default(); moved.contexts.insert(3, 2);"
+mutant merge-forgets-last-block $X "    output.flush()?;
+    let Output {" "    let Output {"
+mutant comparison-skipped $X "if actual.finalize() != expected.finalize() {" "if false {"
+mutant compacted-forgotten $M "segment.compacted = history.compacted.contains(&segment.id);" "segment.compacted = false;"
+mutant fragmented-ignored $M "!self.compacted && blocks >= 8" "false && blocks >= 8"
+mutant erased-context-kept $X "    if reference == 0 {
+            return 0;
+        }
+        if let Some(&known) = moved.contexts.get(&reference) {" "    for i in self.segment.contexts.len()..source.contexts.len() {
+            let mut context = source.contexts[i].clone();
+            context.parent = context.parent.min(i);
+            self.segment.contexts.push(context);
+        }
+        if reference == 0 {
+            return 0;
+        }
+        if let Some(&known) = moved.contexts.get(&reference) {"

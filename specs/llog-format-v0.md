@@ -297,7 +297,7 @@ Readers order live segments by `first_seq` (unsealed segments last).
 ## 10. Hot vs cold, conversion, migration
 
 - *Hot* segments are written by the logger (default codec Structural, no compression, small blocks) and may be unsealed.
-- *Cold* segments are produced by compaction (codec/compression chosen by the planner). Conversion is exact: the
+- *Cold* segments are produced by compaction, which also merges small Records blocks. Conversion is exact: the
   compactor decodes, re-encodes, re-decodes and compares every record before committing.
 - Migration to a future format version uses the same protocol (`compaction_*` journal entries) and keeps inputs until
   commit; rollback = keep reading the inputs (they are only deleted after commit).

@@ -292,7 +292,7 @@ fn every_indexed_answer_equals_the_exhaustive_scan() {
     assert_eq!(dir.indexes().len(), 1);
     assert_eq!(local::block_index(&dir.0, false, true).unwrap()["valid"], 1);
     let compacted = compare(&dir.0, &filters);
-    assert!(compacted > 1000, "{compacted}");
+    assert!(compacted > 100, "{compacted}"); // one block now, so only whole-store answers are skipped
 
     // Without the file nothing but speed changes; it can be rebuilt, and the bytes are the same.
     let path = dir.indexes().remove(0);
