@@ -30,8 +30,9 @@ latticelog migrate "D:/old-service/logs/app.log*" --name legacy-app [--follow]
   `1.50` vs `1.5` and key order inside nested objects are normalized; everything else maps to typed fields.
 - **Lines that are not JSON are kept as text**, not dropped, and counted in the report.
 - Plain text is imported **byte-exact** (`import --format text --preserve-raw`): you can query it and export the exact
-  original bytes. It is not smaller than compressed text: in our measurement it was +83 % vs zstd-3
-  ([report](../../reports/loghub2-v1.md)), so do it for queryability, not for disk space.
+  original bytes. It is not smaller than compressed text: in our measurement it was +15 % vs zstd-3 after
+  compaction, between −15 % and +82 % ([report](../../reports/loghub2-native.md)), so do it for queryability, not for
+  disk space.
 
 A real example from this repository's development machine: a 378 MB structlog file became a 7.9 MB source with
 1,762,702 records. Your ratio depends entirely on how repetitive your logs are.

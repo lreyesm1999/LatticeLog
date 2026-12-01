@@ -28,18 +28,13 @@ pub(super) fn frame_with_level(
         return Err(invalid("frame is too large"));
     }
     let compressed = if kind != 15 && payload.len() > 64 {
-        let mut encoder = DeflateEncoder::new(Vec::new(), level);
-        encoder.write_all(payload)?;
-        encoder.finish()?
+        deflate(payload, level)
     } else {
-        Vec::new()
+        None
     };
-    let compress = !compressed.is_empty()
-        && compressed.len() < payload.len()
-        && payload.len() <= compressed.len() * 1100 + 64;
-    let data = if compress { &compressed[..] } else { payload };
+    let data = compressed.as_deref().unwrap_or(payload);
     let mut out = Vec::with_capacity(24 + data.len());
-    out.extend([kind, codec, u8::from(compress), 0]);
+    out.extend([kind, codec, u8::from(compressed.is_some()), 0]);
     out.extend((data.len() as u32).to_le_bytes());
     out.extend((payload.len() as u32).to_le_bytes());
     out.extend(count.to_le_bytes());
@@ -47,6 +42,15 @@ pub(super) fn frame_with_level(
     out.extend(crc32fast::hash(&out).to_le_bytes());
     out.extend(data);
     Ok(out)
+}
+
+/// The data in raw DEFLATE, when that is smaller and within the format's expansion limit.
+fn deflate(data: &[u8], level: Compression) -> Option<Vec<u8>> {
+    let mut encoder = DeflateEncoder::new(Vec::new(), level);
+    encoder.write_all(data).ok()?;
+    let compressed = encoder.finish().ok()?;
+    (compressed.len() < data.len() && data.len() <= compressed.len() * 1100 + 64)
+        .then_some(compressed)
 }
 
 pub(super) fn append_footer(
@@ -164,8 +168,14 @@ pub(super) fn footer(segment: &Segment, keys: &HashSet<u64>) -> Vec<u8> {
     for entry in segment.contexts.iter() {
         entry.write(&mut catalog);
     }
-    let mut catalog_meta = vec![0]; // uncompressed catalog section
+    let compressed = if catalog.len() > 64 {
+        deflate(&catalog, Compression::default())
+    } else {
+        None
+    };
+    let mut catalog_meta = vec![u8::from(compressed.is_some())];
     var(&mut catalog_meta, catalog.len() as u64);
+    let catalog = compressed.unwrap_or(catalog);
     var(&mut out, (catalog_meta.len() + catalog.len()) as u64);
     out.extend(catalog_meta);
     out.extend(catalog);

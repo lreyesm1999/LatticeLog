@@ -21,6 +21,8 @@
   ones. Every reader of format 0.1 onwards reads them.
 - Opening a store reads its footers. The ingest checkpoint is saved when a segment is sealed, and a segment whose records
   add nothing to it is not decoded. Block contents are verified when they are read and by `verify`.
+- The footer's copy of the catalog is compressed, which matters in segments with many schemas or contexts (−13 % on a
+  dataset with 338 templates). Every reader since format 0.2 reads it.
 - Compaction merges small blocks (up to 4,096 records) across segments, also inside a single segment that was written in
   small batches. Records are copied without going through JSON, and every one is read back and compared before the
   originals are deleted.
