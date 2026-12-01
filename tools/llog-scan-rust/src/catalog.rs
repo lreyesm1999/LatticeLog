@@ -364,11 +364,6 @@ impl Source {
                 {
                     value["last_time"] = json!(last);
                 }
-                if segments.iter().any(|segment| segment["sealed"] == false) {
-                    value["records_note"] = json!(
-                        "active segment counts are excluded; queries include complete frames"
-                    );
-                }
             }
             Err(error) => value["status"] = json!(format!("unreadable: {error}")),
         }

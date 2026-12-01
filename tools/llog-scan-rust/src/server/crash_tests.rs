@@ -3,9 +3,9 @@
 //! record of every complete block, and producers that resend everything end up with each record exactly once.
 use super::{
     Cursor, Namespace, Scope, exchange, hex,
-    store::{Store, StoreOptions},
+    store::{ReadSnapshot, Store, StoreOptions, sidecar},
     walk,
-    wire::Batch,
+    wire::{Batch, link_hash},
 };
 use std::{
     collections::BTreeMap,
@@ -330,6 +330,82 @@ fn every_step_of_sealing_can_be_interrupted() {
     fs::write(copy.0.join("index/seg-0000000002.lidx"), b"LLIX").unwrap();
     fs::write(copy.0.join("segments/seg-0000000003.llog.tmp"), b"LLOG").unwrap();
     check(&copy, StoreOptions::PLAIN, kept, 6, "leftovers");
+}
+
+#[test]
+fn a_segment_left_open_is_continued_or_recovered() {
+    let dir = Dir::new();
+    let mut complete = Vec::new();
+    for number in 0..6u64 {
+        let mut store = Store::resume(&dir.0, StoreOptions::PLAIN).unwrap();
+        for producer in 0..PRODUCERS {
+            append(&mut store, producer, number);
+        }
+        store.pause().unwrap();
+        drop(store);
+        let length = fs::metadata(dir.newest()).unwrap().len();
+        complete.push((length, [number + 1; PRODUCERS]));
+    }
+    assert_eq!(fs::read_dir(dir.0.join("segments")).unwrap().count(), 1);
+    complete.insert(0, (40, [0; PRODUCERS]));
+    let bytes = fs::read(dir.newest()).unwrap();
+    for cut in interesting(&complete, bytes.len()) {
+        for tail in [&[][..], &[0u8; 70], &[0xa5; 70]] {
+            let copy = dir.snapshot();
+            let mut damaged = bytes[..cut].to_vec();
+            damaged.extend_from_slice(tail);
+            fs::write(copy.newest(), damaged).unwrap();
+            // Continue it as the next pass would, then check it as any other crash.
+            let mut store = Store::resume(&copy.0, StoreOptions::PLAIN)
+                .unwrap_or_else(|error| panic!("resume at {cut}: {error}"));
+            for producer in 0..PRODUCERS {
+                append(&mut store, producer, 0);
+            }
+            store.pause().unwrap();
+            drop(store);
+            // What did not end in a complete block was kept aside before anything was appended over it.
+            if cut >= 40 && !tail.is_empty() {
+                let mut aside = fs::read_dir(copy.0.join("recovered")).unwrap();
+                let kept = fs::read(aside.next().unwrap().unwrap().path()).unwrap();
+                // The fill can happen to complete the block that was cut.
+                let whole = kept.ends_with(tail);
+                assert!(
+                    whole || !kept.is_empty() && tail.ends_with(&kept),
+                    "resumed at {cut}"
+                );
+            }
+            let kept = kept_at(&complete, cut as u64);
+            check(
+                &copy,
+                StoreOptions::PLAIN,
+                kept,
+                6,
+                &format!("resumed at {cut}, tail {}", tail.len()),
+            );
+        }
+    }
+    // The writer that continued the segment seals it with the ids and the index of every pass.
+    let copy = dir.snapshot();
+    let mut store = Store::resume(&copy.0, StoreOptions::PLAIN).unwrap();
+    append(&mut store, 0, 6);
+    store.finish().unwrap();
+    drop(store);
+    let reader = ReadSnapshot::open(&copy.0, true).unwrap();
+    let checked = sidecar::check(&reader.snapshot).unwrap();
+    assert_eq!(checked["valid"], 1, "{checked}");
+    let bloom = reader.snapshot.segments[0].totals().unwrap();
+    let bloom = bloom.bloom.as_ref().unwrap();
+    for seq in 1..=7 * PER_BATCH {
+        let key = link_hash(b't', &format!("{seq:032x}"));
+        assert!(bloom.may_contain(key), "trace {seq}");
+    }
+    // Other uses of the store seal the segment.
+    drop(Store::open(&dir.0, StoreOptions::PLAIN).unwrap());
+    let found = stored(&dir.0, StoreOptions::PLAIN);
+    assert_eq!(found.len() as u64, 6 * PER_BATCH * PRODUCERS as u64);
+    assert!(found.values().all(|count| *count == 1));
+    let sealed = fs::read(dir.newest()).unwrap();
+    assert_eq!(&sealed[sealed.len() - 8..sealed.len() - 4], b"LFLT");
 }
 
 #[test]

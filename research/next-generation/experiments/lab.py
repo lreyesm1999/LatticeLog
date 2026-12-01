@@ -177,17 +177,8 @@ def refresh(args):
     for name, binary in builds(args.build).items():
         work = Path(args.work) / name
         shutil.rmtree(work, ignore_errors=True)
-        folder = work / "logs" / "orders" / "p-1"
-        folder.mkdir(parents=True)
-        (folder.parent / "latticelog.source.json").write_text(json.dumps(
-            {"format": "latticelog.source", "version": 1, "service": "orders", "environment": None,
-             "data_format": "latticelog.jsonl", "data_version": 1, "producer_id": "df5f02e9dec0463e9dda050237d3325e",
-             "layout": "process-folders", "created": "2026-01-01T00:00:00Z"}))
-        (folder / "process.json").write_text('{"producer_id": "cd94758d894d42938ade22cd1931b679"}')
-        log = folder / "latticelog-00000000000000000001.jsonl"
+        log, env = source(work)
         shutil.copyfile(args.data, log)
-        env = dict(os.environ, LATTICELOG_CONFIG_DIR=str(work / "config"), LATTICELOG_DATA_DIR=str(work / "data"),
-                   LATTICELOG_NO_SERVICE="1")
         need(run([binary, "roots", "add", work / "logs"], env=env)[0])
         listing = [binary, "sources", "--format", "json"]
         done, first = run(listing, env=env)
@@ -210,6 +201,67 @@ def refresh(args):
                                   "segments": len(list((work / "data").rglob("*.llog")))}
         print(name, json.dumps(result["builds"][name]), file=sys.stderr)
     return result
+
+
+def trickle(args):
+    """A live SDK folder: `batches` passes that each find `size` new records (what the service does every few seconds)."""
+    result = {"experiment": "trickle", "passes": args.batches, "records_per_pass": args.size,
+              "environment": environment(), "builds": {}}
+    for name, binary in builds(args.build).items():
+        work = Path(args.work) / name
+        shutil.rmtree(work, ignore_errors=True)
+        log, env = source(work)
+        with open(log, "w", newline="\n") as out:
+            out.write('{"type":"header","format":"latticelog.jsonl","version":1}\n'
+                      '{"type":"context","ref":1,"kind":"Resource","attributes":[["service.name","orders"]]}\n')
+        need(run([binary, "roots", "add", work / "logs"], env=env)[0])
+        samples, written = [], 0
+        for _ in range(args.batches):
+            with open(log, "a", newline="\n") as out:
+                for _ in range(args.size):
+                    written += 1
+                    out.write(json.dumps({"type": "record", "seq": str(written), "severity_number": 9, "context": 1,
+                                          "time": "2026-01-01T09:00:00.%09dZ" % (written % 10**9),
+                                          "event": "order.received", "trace_id": "%032x" % (written // 4 + 1),
+                                          "body": "order %d received" % written,
+                                          "attributes": [["orderId", written], ["elapsedMs", written % 97 / 4]]}) + "\n")
+            done, elapsed = run([binary, "sources", "--format", "json"], env=env)
+            need(done)
+            samples.append(elapsed)
+        segments = list((work / "data").rglob("*.llog"))
+        store = segments[0].parent.parent
+        queries_ms = {}
+        for label, where in (("all", "seq >= 1"), ("point", "attr.orderId = %d" % (written // 2))):
+            times = []
+            for _ in range(args.repeat + 1):
+                done, elapsed = run([binary, "query", store, "--where", where, "--limit", "5", "--format", "json"])
+                need(done)
+                times.append(elapsed)
+            queries_ms[label] = summary(times[1:])
+        done, _ = run([binary, "stats", store, "--by", "level", "--format", "json"])
+        if json.loads(need(done).stdout)["total"] != written:
+            raise SystemExit("%s: records lost or repeated" % name)
+        tenth = max(1, len(samples) // 10)
+        result["builds"][name] = {
+            "records": written, "segments": len(segments), "segment_bytes": sum(path.stat().st_size for path in segments),
+            "pass_ms": summary(samples), "first_tenth_ms": summary(samples[:tenth]),
+            "last_tenth_ms": summary(samples[-tenth:]), "query_ms": queries_ms}
+        print(name, json.dumps(result["builds"][name]), file=sys.stderr)
+    return result
+
+
+def source(work):
+    """An SDK folder that the catalog of `env` finds by name: its log file and the environment."""
+    folder = work / "logs" / "orders" / "p-1"
+    folder.mkdir(parents=True)
+    (folder.parent / "latticelog.source.json").write_text(json.dumps(
+        {"format": "latticelog.source", "version": 1, "service": "orders", "environment": None,
+         "data_format": "latticelog.jsonl", "data_version": 1, "producer_id": "df5f02e9dec0463e9dda050237d3325e",
+         "layout": "process-folders", "created": "2026-01-01T00:00:00Z"}))
+    (folder / "process.json").write_text('{"producer_id": "cd94758d894d42938ade22cd1931b679"}')
+    return folder / "latticelog-00000000000000000001.jsonl", dict(
+        os.environ, LATTICELOG_CONFIG_DIR=str(work / "config"), LATTICELOG_DATA_DIR=str(work / "data"),
+        LATTICELOG_NO_SERVICE="1")
 
 
 TOKEN = "lab-token"
@@ -367,7 +419,7 @@ def open_store(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("experiment", choices=["queries", "refresh", "append", "open"])
+    parser.add_argument("experiment", choices=["queries", "refresh", "trickle", "append", "open"])
     parser.add_argument("--build", action="append")
     parser.add_argument("--server", action="append")
     parser.add_argument("--data")
@@ -381,7 +433,8 @@ if __name__ == "__main__":
     parser.add_argument("--ack", choices=["os", "fsync"], default="os")
     parser.add_argument("--output")
     options = parser.parse_args()
-    run_experiment = {"queries": queries, "refresh": refresh, "append": append, "open": open_store}
+    run_experiment = {"queries": queries, "refresh": refresh, "trickle": trickle, "append": append,
+                      "open": open_store}
     text = json.dumps(run_experiment[options.experiment](options), indent=1)
     if options.output:
         Path(options.output).write_text(text + "\n", encoding="utf-8")

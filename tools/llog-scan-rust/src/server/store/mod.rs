@@ -70,6 +70,10 @@ impl StoreOptions {
     };
 }
 
+/// Largest segment left open between passes: every pass reads it again, and so does every reader. With 1 and 4 MiB
+/// both cost more than the segments they save (docs/next-generation/BENCHMARKS.md).
+const PAUSE_BYTES: u64 = 256 * 1024;
+
 pub type Catalog = Arc<RwLock<Arc<Snapshot>>>;
 
 #[derive(Clone, Default)]
@@ -109,9 +113,21 @@ pub struct ReadSnapshot {
     pub snapshot: Snapshot,
     pub issues: Vec<Value>,
     pub manifest_problems: Vec<String>,
+    /// Segments recorded as sealed. One of them without a footer has lost data.
+    sealed: HashSet<u64>,
 }
 
 impl ReadSnapshot {
+    /// The segment a writer left open between appends, which is not a problem.
+    pub fn open_segment(&self) -> Option<&Segment> {
+        self.snapshot
+            .segments
+            .iter()
+            .max_by_key(|segment| segment.id)
+            .filter(|newest| !newest.sealed && !newest.torn && !self.sealed.contains(&newest.id))
+            .map(Arc::as_ref)
+    }
+
     pub fn open(dir: &Path, indexed: bool) -> Result<Self> {
         let store_id = read_store_id(&dir.join("STORE.json"))?;
         let access = if indexed {
@@ -148,6 +164,7 @@ impl ReadSnapshot {
                 snapshot,
                 issues,
                 manifest_problems,
+                sealed: history.sealed,
             });
         }
         Err(io::Error::other(
@@ -286,6 +303,8 @@ pub struct Segment {
     pub id: u64,
     pub path: PathBuf,
     pub sealed: bool,
+    /// Unsealed, and the file does not end with a complete block.
+    torn: bool,
     pub schemas: Schemas,
     pub contexts: Contexts,
     pub blocks: Log<Entry>,
@@ -353,9 +372,6 @@ impl Segment {
         let mut value = json!({ "id": self.id.to_string(), "sealed": self.sealed });
         if let Ok(metadata) = fs::metadata(&self.path) {
             value["bytes"] = json!(metadata.len());
-        }
-        if !self.sealed {
-            return value;
         }
         let blocks: Vec<_> = self.blocks.iter().filter(|b| b.kind == 3).collect();
         if let Some(first) = blocks.first() {
@@ -583,6 +599,36 @@ struct Active {
 }
 
 impl Active {
+    fn resume(scanned: Scanned) -> Result<Self> {
+        let segment = scanned.segment;
+        let mut file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&segment.path)?;
+        file.seek(SeekFrom::Start(segment.length))?;
+        let mut schema_refs = HashMap::new();
+        for (i, schema) in segment.schemas.iter().enumerate() {
+            schema_refs.entry(schema.encoded.clone()).or_insert(i + 1);
+        }
+        let mut context_refs = HashMap::new();
+        for (i, context) in segment.contexts.iter().enumerate() {
+            context_refs
+                .entry((context.parent, context.fields.clone()))
+                .or_insert(i + 1);
+        }
+        Ok(Self {
+            segment: Arc::new(segment),
+            file,
+            schema_refs,
+            context_refs,
+            link_keys: scanned.link_keys,
+            index: scanned.index,
+            // The process that wrote the blocks may have died before synchronizing them.
+            directory_synced: false,
+            dirty: true,
+        })
+    }
+
     fn sync(&mut self) -> Result<()> {
         self.file.sync_all()?;
         if !self.directory_synced {
@@ -645,7 +691,17 @@ struct IngestMetadata<'a> {
 }
 
 impl Store {
+    /// Opens a store for writing. An unsealed segment is recovered and sealed.
     pub fn open(dir: &Path, options: StoreOptions) -> Result<Self> {
+        Self::open_with(dir, options, false)
+    }
+
+    /// Opens a store to continue the segment that [`Store::pause`] left open, when it is undamaged.
+    pub fn resume(dir: &Path, options: StoreOptions) -> Result<Self> {
+        Self::open_with(dir, options, true)
+    }
+
+    fn open_with(dir: &Path, options: StoreOptions, resume: bool) -> Result<Self> {
         let segments = dir.join("segments");
         fs::create_dir_all(&segments)?;
         let lock = lock_store(dir)?;
@@ -680,12 +736,33 @@ impl Store {
         {
             paths.pop();
         }
+        let mut active = None;
         for (i, path) in paths.iter().enumerate() {
+            let newest = i + 1 == paths.len();
             let segment = match open_indexed(path, &mut scanner, after) {
                 Some(segment) => segment,
+                None if resume
+                    && newest
+                    && !history.sealed.contains(&segment_id(path).unwrap()) =>
+                {
+                    let scanned = resume_segment(
+                        path,
+                        &mut scanner,
+                        &mut cursors,
+                        Some((&mut upstream, after)),
+                    )?;
+                    if scanned.segment.sealed {
+                        scanned.segment
+                    } else {
+                        let resumed = Active::resume(scanned)?;
+                        snapshot.segments.push(resumed.segment.clone());
+                        active = Some(resumed);
+                        continue;
+                    }
+                }
                 None => recover_segment(
                     path,
-                    i + 1 == paths.len(),
+                    newest,
                     &mut scanner,
                     &mut cursors,
                     Some((&mut upstream, after)),
@@ -727,7 +804,7 @@ impl Store {
             _lock: lock,
             id,
             catalog: Arc::new(RwLock::new(Arc::new(snapshot))),
-            active: None,
+            active,
             next_id,
             last,
             cursors,
@@ -852,6 +929,7 @@ impl Store {
                     lease: SegmentLease::new(&path),
                     path,
                     sealed: false,
+                    torn: false,
                     schemas: Schemas::default(),
                     contexts: Contexts::default(),
                     blocks: Log::default(),
@@ -1104,6 +1182,23 @@ impl Store {
         self.last
     }
 
+    /// Ends a pass of appends without sealing a small, young segment, so that the next pass continues it.
+    pub fn pause(&mut self) -> Result<()> {
+        if self.failed {
+            return Err(io::Error::other("writer stopped after an I/O failure"));
+        }
+        match &self.active {
+            Some(active)
+                if active.segment.length < PAUSE_BYTES
+                    && now_nanos().saturating_sub(active.segment.created)
+                        < self.options.age.as_nanos() as i64 =>
+            {
+                self.sync()
+            }
+            _ => self.finish(),
+        }
+    }
+
     pub fn finish(&mut self) -> Result<()> {
         if self.failed {
             return Err(io::Error::other("writer stopped after an I/O failure"));
@@ -1317,6 +1412,7 @@ impl Store {
 struct History {
     retired: HashSet<u64>,
     deleted: HashSet<u64>,
+    sealed: HashSet<u64>,
     highest: u64,
     requires_checkpoint: bool,
     torn: bool,
@@ -1326,6 +1422,7 @@ fn read_manifest(dir: &Path, repair: bool) -> Result<History> {
     let mut history = History {
         retired: HashSet::new(),
         deleted: HashSet::new(),
+        sealed: HashSet::new(),
         highest: 0,
         requires_checkpoint: false,
         torn: false,
@@ -1394,8 +1491,12 @@ fn read_manifest(dir: &Path, repair: bool) -> Result<History> {
                 history.highest = history.highest.max(output);
                 history.retired.insert(output);
             }
-            Some("segment_sealed" | "segment_recovered" | "segment_quarantined") => {
-                history.highest = history.highest.max(id("id")?);
+            Some(op @ ("segment_sealed" | "segment_recovered" | "segment_quarantined")) => {
+                let id = id("id")?;
+                history.highest = history.highest.max(id);
+                if op != "segment_quarantined" {
+                    history.sealed.insert(id);
+                }
             }
             _ => return Err(invalid("unknown manifest operation")),
         }

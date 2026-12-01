@@ -554,14 +554,21 @@ fn a_pass_without_new_lines_leaves_the_store_untouched() {
     fs::write(&log, &text).unwrap();
     let files = [log.clone()];
     let refresh = || local::index_sdk_files(&store, &checkpoint, &files).unwrap();
-    let manifest = || fs::read(store.join("MANIFEST.jsonl")).unwrap();
+    let segments = || -> Vec<Vec<u8>> {
+        let mut paths: Vec<_> = fs::read_dir(store.join("segments"))
+            .unwrap()
+            .map(|item| item.unwrap().path())
+            .collect();
+        paths.sort();
+        paths.iter().map(|path| fs::read(path).unwrap()).collect()
+    };
     assert_eq!(refresh(), 1);
-    let before = manifest();
+    let before = segments();
     assert_eq!(refresh(), 0);
     // An incomplete last line is not new data.
     fs::write(&log, text.clone() + "{\"type\":\"rec").unwrap();
     assert_eq!(refresh(), 0);
-    assert_eq!(manifest(), before);
+    assert_eq!(segments(), before);
     // Complete lines are, and so is a file that replaced the indexed one.
     text += &line(2);
     fs::write(&log, &text).unwrap();
@@ -575,6 +582,113 @@ fn a_pass_without_new_lines_leaves_the_store_untouched() {
     assert_eq!(refresh(), 0);
     let opened = LocalStore::open(&store).unwrap();
     assert_eq!(opened.last_sequence(), 4);
+    assert_eq!(segments().len(), 1);
+}
+
+#[test]
+fn small_passes_continue_one_segment_and_its_index_is_the_same() {
+    let dir = Dir::new("passes");
+    let store = dir.0.join("store");
+    let checkpoint = dir.0.join("checkpoint.json");
+    let log = dir.0.join("latticelog-00000000000000000001.jsonl");
+    let mut random = Random(5);
+    // The same records in many passes and in one.
+    let text = records(&mut random, 400, 2);
+    let lines: Vec<_> = text.lines().collect();
+    let (head, rows) = lines.split_at(3);
+    fs::write(&log, head.join("\n") + "\n").unwrap();
+    for pass in rows.chunks(9) {
+        let mut log = fs::OpenOptions::new().append(true).open(&log).unwrap();
+        std::io::Write::write_all(&mut log, (pass.join("\n") + "\n").as_bytes()).unwrap();
+        drop(log);
+        let indexed = local::index_sdk_files(
+            &store,
+            &checkpoint,
+            std::slice::from_ref(&dir.0.join("latticelog-00000000000000000001.jsonl")),
+        );
+        assert_eq!(indexed.unwrap(), pass.len() as u64);
+        // A store with a segment left open is whole: it is counted, verified and queried.
+        let verified = local::verify(&store).unwrap();
+        assert_eq!(verified["ok"], true, "{verified}");
+        assert_eq!(verified["open_segments"], 1);
+    }
+    let catalog = LocalStore::open(&store).unwrap().catalog();
+    assert_eq!(catalog["segments"].as_array().unwrap().len(), 1);
+    assert_eq!(catalog["segments"][0]["records"], 400);
+    assert!(catalog["segments"][0]["max_time"].is_string());
+    let once = Dir::new("once");
+    local::import_from(&once.0, &mut Cursor::new(&text)).unwrap();
+    let open = exported(&store);
+    assert_eq!(open, exported(&once.0));
+    // Sealing it later writes the footer and the index of all the passes.
+    local::repair(&store).unwrap();
+    assert_eq!(exported(&store), open);
+    assert_eq!(local::block_index(&store, false, true).unwrap()["valid"], 1);
+    assert_eq!(local::verify(&store).unwrap()["open_segments"], 0);
+    let filters: Vec<_> = (0..300).map(|_| condition(&mut random, 2)).collect();
+    compare(&store, &filters);
+    let contexts = |store: &Path| {
+        let mut output = Vec::new();
+        let opened = LocalStore::open(store).unwrap();
+        opened.export(Selection::default(), &mut output).unwrap();
+        String::from_utf8(output)
+            .unwrap()
+            .matches("\"type\":\"context\"")
+            .count()
+    };
+    assert_eq!(contexts(&store), contexts(&once.0));
+
+    // A segment recorded as sealed that has no footer lost data: it is reported, and it is not continued.
+    let path = store.join("segments/seg-0000000001.llog");
+    let bytes = fs::read(&path).unwrap();
+    let footer = u64::from_le_bytes(
+        bytes[bytes.len() - 20..bytes.len() - 12]
+            .try_into()
+            .unwrap(),
+    );
+    let manifest = fs::read_to_string(store.join("MANIFEST.jsonl")).unwrap_or_default();
+    let entry = json!({"op": "segment_sealed", "id": 1, "at": "2026-01-01T00:00:00Z"}).to_string();
+    let line = format!("{:08x} {entry}\n", crc32fast::hash(entry.as_bytes()));
+    fs::write(store.join("MANIFEST.jsonl"), manifest + &line).unwrap();
+    fs::write(&path, &bytes[..footer as usize]).unwrap();
+    let verified = local::verify(&store).unwrap();
+    assert_eq!(verified["issues"][0]["kind"], "MissingFooter");
+    assert_eq!(verified["open_segments"], 0);
+    let mut log = fs::OpenOptions::new().append(true).open(&log).unwrap();
+    std::io::Write::write_all(
+        &mut log,
+        (rows[0].replacen("\"seq\":\"1\"", "\"seq\":\"401\"", 1) + "\n").as_bytes(),
+    )
+    .unwrap();
+    drop(log);
+    let files = [dir.0.join("latticelog-00000000000000000001.jsonl")];
+    assert_eq!(
+        local::index_sdk_files(&store, &checkpoint, &files).unwrap(),
+        1
+    );
+    assert_eq!(fs::read_dir(store.join("segments")).unwrap().count(), 2);
+    assert_eq!(exported(&store).len(), 401);
+}
+
+#[test]
+fn a_large_pass_seals_its_segment() {
+    let dir = Dir::new("large-pass");
+    let store = dir.0.join("store");
+    let log = dir.0.join("latticelog-00000000000000000001.jsonl");
+    let mut random = Random(6);
+    let mut text =
+        String::from("{\"type\":\"header\",\"format\":\"latticelog.jsonl\",\"version\":1}\n");
+    for seq in 1..=60_000u64 {
+        text += &json!({"type": "record", "seq": seq.to_string(), "time": "2026-01-01T00:00:00Z",
+            "severity_number": 9, "body": format!("{:016x}{:016x}{:016x}", random.next(), random.next(), random.next())})
+        .to_string();
+        text.push('\n');
+    }
+    fs::write(&log, text).unwrap();
+    let files = [log];
+    let checkpoint = dir.0.join("checkpoint.json");
+    local::index_sdk_files(&store, &checkpoint, &files).unwrap();
+    assert_eq!(local::verify(&store).unwrap()["open_segments"], 0);
 }
 
 /// Exported records with their schema and context definitions in place of segment-local references.

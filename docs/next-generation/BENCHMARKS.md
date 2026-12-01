@@ -69,6 +69,24 @@ La mejora viene del flush fuera del mutex, no del resto de la rama. En el volume
 menos flushes (79–80 frente a 99–114), pero el rendimiento (1.066 frente a 878 de mediana) y el p99 **no son concluyentes**: el
 disco varía más que el efecto. Falta Windows.
 
+### Pasadas de indexación con pocos datos (CORE-07)
+
+Lo que hace el servicio cada pocos segundos con un registro que crece. Mediana de cada pasada, 300 pasadas, Ubuntu WSL2 (ext4,
+`fsync` de milisegundos). «Antes» sella un segmento por pasada; «después» continúa el anterior mientras no llegue a 256 KiB o 1 h.
+
+| | 1 evento por pasada: antes | después | 500 eventos por pasada: antes | después |
+|---|---:|---:|---:|---:|
+| segmentos tras 300 pasadas | 300 | 1 | 300 | 6 |
+| bytes en segmentos | 115.354 | 34.952 | 1.619.191 | 1.543.390 |
+| pasada (p50) | 24,7 ms | 17,4 ms | 27,7 ms | 23,0 ms |
+| pasada, último 10 % (p50) | 26,4 ms | 18,3 ms | 31,9 ms | 22,6 ms |
+| consulta que lee el principio | 2,5 ms | 1,8 ms | 3,6 ms | 3,1 ms |
+| consulta puntual por atributo | 3,0 ms | 2,8 ms | 4,1 ms | **5,7 ms** |
+
+La consulta puntual empeora 1,6 ms con 500 eventos por pasada, porque el segmento abierto no tiene índice. Umbral elegido midiendo
+(tmpfs, 500 eventos por pasada): 256 KiB, pasada de 6,9 ms y consulta de 5,5 ms; 1 MiB, 14,2 y 11,5 ms; 4 MiB, 25,4 y 35,1 ms. Los
+bloques de una pasada siguen siendo pequeños hasta que la compactación los fusione (COMP-02).
+
 ## 4. Tamaño e índice
 
 | | base | final |
@@ -87,7 +105,7 @@ carga útil Contextual comprimida con zlib ocupa 35,1 (nivel 1) o 32,6 (nivel 6)
 
 - 8 pruebas diferenciales y de daño en `tests/block_index.rs`; 4 de ingesta y flush; 3 del directorio. Total del crate:
   ver IMPLEMENTATION-STATUS.
-- Mutaciones: 16 de 16 detectadas ([`mutants.sh`](../../research/next-generation/experiments/mutants.sh)). En el camino
+- Mutaciones de esta primera tanda: 16 de 16 detectadas; con las de caída y de reanudación, 31 de 31 ([`mutants.sh`](../../research/next-generation/experiments/mutants.sh)). En el camino
   sobrevivieron 6: cuatro eran huecos de las pruebas (cerrados), una era código innecesario (eliminado) y una descubrió un fallo
   real — el CRC del footer no identifica a un segmento, porque dos con distinto contenido pueden tener el mismo footer.
 - Exportación JSONL idéntica byte a byte entre motores; lector independiente en Python sin incidencias sobre ficheros nuevos.

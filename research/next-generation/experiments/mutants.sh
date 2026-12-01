@@ -51,6 +51,18 @@ mutant index-repeats-after-kill $L ".checked_add(extra)" ".checked_add(0)"
 mutant cursors-ignored-at-open $R "covered.then_some(segment)" "Some(segment)"
 mutant corruption-taken-for-torn-tail $R "is_some_and(|payload| crc32fast::hash(payload) == frame.crc)" "is_some_and(|_| false)"
 mutant torn-header-stops-the-store $M "&& discard_unstarted(newest)?" "&& false"
-mutant torn-frame-stops-the-store $R "Err(error) if access == SegmentAccess::Recover && footer.is_none() => {" "Err(error) if false && footer.is_none() => {"
+mutant torn-frame-stops-the-store $R "Err(error) if recovering && footer.is_none() => {" "Err(error) if false && recovering && footer.is_none() => {"
 mutant checkpoint-cursors-dropped $M "*cursor = (*cursor).max(through);" "let _ = (cursor, through);"
 mutant tail-not-preserved $R "set_aside(path, &mut input, segment.length, length)?;" ""
+mutant resume-forgets-schemas-and-contexts $M "context_refs
+                .entry((context.parent, context.fields.clone()))
+                .or_insert(i + 1);" "let _ = (&mut context_refs, i, context);"
+mutant resume-forgets-ids $M "link_keys: scanned.link_keys," "link_keys: HashSet::new(),"
+mutant resume-forgets-index $M "index: scanned.index," "index: sidecar::Builder::default(),"
+mutant resume-continues-lost-footer $M "&& !history.sealed.contains(&segment_id(path).unwrap()) =>" "=>"
+mutant resume-writes-over-the-end $M "file.seek(SeekFrom::Start(segment.length))?;
+        let mut schema_refs" "file.seek(SeekFrom::Start(segment.length - 1))?;
+        let mut schema_refs"
+mutant resume-keeps-torn-tail $R "|| access == SegmentAccess::Resume && segment.length < length" ""
+mutant pause-never-seals $M "if active.segment.length < PAUSE_BYTES" "if active.segment.length < u64::MAX"
+mutant verify-hides-lost-footer $M "!newest.sealed && !newest.torn && !self.sealed.contains(&newest.id)" "!newest.sealed && !newest.torn"

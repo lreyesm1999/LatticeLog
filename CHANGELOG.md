@@ -21,6 +21,8 @@
   ones. Every reader of format 0.1 onwards reads them.
 - Opening a store reads its footers. The ingest checkpoint is saved when a segment is sealed, and a segment whose records
   add nothing to it is not decoded. Block contents are verified when they are read and by `verify`.
+- Indexing a source that grows slowly continues one segment instead of sealing a new one in every pass. `verify` reports
+  it as `open_segments`, and the list of sources counts its events.
 - The background service no longer opens the index of a source whose files have not grown.
 
 ### Fixes

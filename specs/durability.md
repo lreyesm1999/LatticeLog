@@ -7,6 +7,7 @@
 | `FsyncConfirmed` | the records were synchronized before the reply; they are published to readers only then | `server/mod.rs` (`ingest_commit_tests`) |
 | The process is killed | every confirmed batch is there, nothing is stored twice, and a producer that resends gets `duplicate` | `tests/crash.rs` (real kills, with segment rotation) |
 | The indexing of SDK files is killed | the next pass continues: no line is lost or repeated | `tests/crash.rs` |
+| An indexing pass ends | its records are synchronized; a segment under 256 KiB and 1 h old stays open, and the next pass continues it. `verify` counts it in `open_segments`. A segment recorded as sealed that has no footer is an issue and is never continued | `server/crash_tests.rs`, `tests/block_index.rs` |
 | The active segment is cut at any byte | its complete blocks are kept; the rest is copied to `recovered/` and reported on standard error | `server/crash_tests.rs` |
 | The tail is zeros or garbage, or the newest segment has no header (power cut) | the same; a file that holds no complete block is moved to `recovered/` | `server/crash_tests.rs` |
 | Sealing is interrupted (footer, journal, checkpoint, block index) | the next open completes it | `server/crash_tests.rs` |
