@@ -56,17 +56,18 @@ are a weak signal.
   prebuilt executable (Windows x64, Linux x64) or build from source; the SDKs are used from a clone of the repository.
   This is the biggest adoption barrier for library users and blocks the integration strategy entirely.
 - **P14 (local v1.0) is NOT PASSED** in [`ROADMAP.md`](../../../ROADMAP.md). Its earlier evidence was measured on the
-  removed .NET SDK, so the native build still needs crash tests with a real process kill for local stores,
-  fixed-rate latency on another disk and on Linux, signed executables and MSI, N-1 compatibility checks and a release
-  candidate.
+  removed .NET SDK. Crash tests with real process kills now run for the collector and for local indexing; the native
+  build still needs fixed-rate latency on another disk, signed executables and MSI, N-1 compatibility checks and a
+  release candidate.
 - **The executables and the MSI are not signed**, so Windows SmartScreen may warn. The installers check `SHA256SUMS`.
 - **Prebuilt executables only for Windows x64 and Linux x64.** macOS and Linux ARM64 are tested in CI but need a build
   from source.
 - **All measurements come from one machine**, whose CPU is unstable under all-core load. Runs were pinned to 4 or 8
-  logical CPUs. The size results in `docs/benchmarks.md` were measured with the former .NET build (the format is
-  unchanged); the native measurements are in `reports/ingest-native-alpha4.md`, `reports/durable-ingest-group-commit.md`,
-  `reports/rust-sdk-v1.md` and `reports/typescript-sdk-v1.md`. On Linux (Docker and WSL2 on the same machine) the
-  durable ingest results were much slower or more variable than on Windows, and the cause is still open.
+  logical CPUs. The Loghub-2.0 sizes are the native engine's (`reports/loghub2-native.md`); the synthetic sizes in
+  `docs/benchmarks.md` are still the former .NET build's. Native timings are in `reports/ingest-native-alpha4.md`,
+  `reports/durable-ingest-group-commit.md`, `reports/rust-sdk-v1.md`, `reports/typescript-sdk-v1.md` and
+  `docs/next-generation/BENCHMARKS.md`. Durable ingest depends mostly on the disk: on Docker's slow volume the results
+  stay inconclusive, and Windows has not been re-measured since the flush moved outside the writer lock.
 - **Single maintainer.** Be clear about response expectations; don't promise support levels that aren't established.
 - **No encryption at rest, no external security review**, no cluster.
 - **No structured evaluation with external AI models** yet, so no claim that MCP access improves agent debugging.

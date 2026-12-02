@@ -33,12 +33,11 @@ production readiness, never imply LatticeLog runs AI, and never quote a timing m
 
 > Benchmarks usually show where a project wins. The LatticeLog reports also show where it loses:
 >
-> • Typed events from 14 public Loghub-2.0 datasets: 25 % smaller than the same content as CSV + zstd-3, but 17 %
->   larger than CSV + zstd-19.
-> • Storing raw log lines byte-exact: 83 % larger than zstd-3 on the same text.
+> • Typed events from 14 public Loghub-2.0 datasets, compacted: 11 % smaller than the same events as JSON + zstd-3,
+>   but 46 % larger than JSON + zstd-19, and 11 % larger before compaction.
+> • Storing raw log lines byte-exact: 15 % larger than zstd-3 on the same text, even after compaction.
 > • A predictive codec was estimated before being built; the best case was 0.6 %, so it wasn't built.
-> • Durable server ingest in a Linux container on the same machine was more than ten times slower than on Windows,
->   and the cause is still open.
+> • The size target I set myself (30 % below JSON + zstd-3) was not met: 11 %.
 > • All numbers come from one machine, and that machine's CPU is unstable under all-core load, so runs were pinned to
 >   a few cores.
 >
@@ -82,9 +81,9 @@ production readiness, never imply LatticeLog runs AI, and never quote a timing m
 
 4. Negative result (≈245 chars)
 
-   > Negative result, kept in the repo: storing raw log lines byte-exact in .llog is 83 % larger than zstd-3. Typed
-   > events from the same 14 Loghub-2.0 datasets are 25 % smaller than CSV+zstd-3, 17 % larger than CSV+zstd-19.
-   > https://github.com/lreyesm1999/LatticeLog/blob/main/reports/loghub2-v1.md
+   > Negative result, kept in the repo: raw log lines stored byte-exact in .llog are 15 % larger than zstd-3. Typed
+   > events from 14 Loghub-2.0 datasets: 11 % smaller than JSON+zstd-3, 46 % larger than JSON+zstd-19.
+   > https://github.com/lreyesm1999/LatticeLog/blob/main/reports/loghub2-native.md
 
 5. Open format (≈230 chars)
 

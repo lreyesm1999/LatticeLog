@@ -5,8 +5,8 @@ Estado por tarea: [IMPLEMENTATION-STATUS.md](IMPLEMENTATION-STATUS.md). Solo una
 | fase | título | estado | qué falta para pasar |
 |---|---|---|---|
 | 0 | Auditoría, línea base, investigación y plan | PASSED | — |
-| I | LatticeCore | IMPLEMENTING | CORE-06 (bloqueada), 10, 11; medidas en Windows y en máquina estable |
-| III | LatticeIndex | VALIDATING | 10 M y 100 M de eventos; texto (INDEX-05); planificador por carga (INDEX-04) |
+| I | LatticeCore | IMPLEMENTING | CORE-06 (bloqueada), 10, 11; medidas en Windows y en máquina estable. Hechas: CORE-01 a 05, 07 a 09 |
+| III | LatticeIndex | VALIDATING | 100 M de eventos (10 M ya medido); texto (INDEX-05); planificador por carga (INDEX-04) |
 | IV | LatticeCompress | IMPLEMENTING | COMP-03, 05, 06 y 08 |
 | V | LatticeQuery | NOT_STARTED | perfil; dos fases; paralelismo |
 | II | Escritura binaria nativa | RESEARCHING | perfil que demuestre que JSONL es el límite |

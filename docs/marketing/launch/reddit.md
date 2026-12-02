@@ -97,8 +97,8 @@ negative results.
 > including the ones that went against me.
 >
 > **Layout.** Append-only segments made of blocks. Each block has a 24-byte header and a CRC. Keys, event names and
-> message templates go into a catalog; record values are grouped by field and then DEFLATE-compressed (the codec is
-> called Lattice-S). A sealed segment ends with a footer: a block directory, a bloom filter for trace ids, a copy of
+> message templates go into a catalog; each block has a dictionary of repeated text, time and sequence deltas and
+> inherited ids, then DEFLATE (the codec is called Lattice-C). A sealed segment ends with a footer: a block directory, a bloom filter for trace ids, a copy of
 > the catalog (added in 0.2 so that one flipped bit in a schema block no longer makes 27/27 records unreadable in the
 > golden test), and, since 0.3, per-block summaries so severity/event/service filters can skip whole blocks.
 >
@@ -111,28 +111,24 @@ negative results.
 > only. The golden files written by the .NET build are still decoded on every CI run, by the Python reader and by the
 > Rust engine's own tests, and stores written by the old build still open.
 >
-> **Size results, on one machine** (measured with the former .NET build; the format is unchanged, so they describe
-> today's files):
+> **Size results, on one machine** (the native engine on Linux):
 >
-> - Typed events from 14 Loghub-2.0 datasets: 25 % smaller in total than the same content as CSV + zstd-3, smaller on
->   all 14. But 17 % *larger* than CSV + zstd-19. And these start from Loghub's own annotated templates, which is the
->   best case.
-> - Synthetic workloads: smaller than JSONL + zstd-3 on 7 of 8, larger on adversarial random data. zstd-19 is smaller
->   on every one, but it is a slow offline compressor (9–16 s per 100,000 records in those runs).
+> - Typed events from 14 Loghub-2.0 datasets, compacted: 11 % smaller in total than the same events as JSON lines +
+>   zstd-3, smaller on 11 of 14. Before compaction, 11 % *larger*. JSONL + zstd-19, a slow offline compressor, is 46 %
+>   smaller still. And these start from Loghub's own annotated templates, which is the best case.
 >
-> I'm not quoting the query-speed comparisons from those reports: they timed the .NET code, and the Rust engine hasn't
-> been measured against JSONL + zstd on stable hardware yet.
+> Query timings so far are from one synthetic workload on one machine, so I'm not leading with them.
 >
 > **Negative results I kept:**
 >
-> - **Byte-exact raw text compresses badly.** Importing raw log lines so they can be exported byte for byte costs 83 %
->   more than the same text under zstd-3. Line bodies are opaque to the codec, and DEFLATE's 32 KiB window can't
->   compete. It's useful for keeping the exact original, not for saving space.
+> - **Byte-exact raw text compresses worse than zstd.** Importing raw log lines so they can be exported byte for byte
+>   costs 15 % more than the same text under zstd-3 after compaction (72 % before). It's useful for keeping the exact
+>   original, not for saving space.
 > - **A predictive codec (Lattice-P) wasn't built.** Before writing it, I estimated an optimistic bound with adaptive
 >   code lengths (order-0 vs order-1 event identity, Δt vs ΔΔt timestamps). The best case was 0.6 % of the compressed
 >   size, so the gate said no.
-> - **Context inheritance (Lattice-C)** saves 3–21 % before general compression but only 0–3.5 % after DEFLATE. It's
->   an option, not the default.
+> - **Context inheritance** saved 3–21 % before general compression but only 0–3.5 % after DEFLATE in the .NET
+>   measurements. Most of what the codec saves comes from its block dictionary.
 > - The aspirational target of 30 % below the best baseline was not met.
 >
 > I'd like criticism of the format itself: anything underspecified, alignment or endianness choices, whether zstd as a

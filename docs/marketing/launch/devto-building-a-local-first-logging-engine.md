@@ -114,15 +114,17 @@ it is sealed and never modified again. Stores are what `latticelog demo`, migrat
   its CRC is skipped and its record count reported as lost; records are never returned from a partially decoded block.
 - **Catalog.** Keys, event names and message templates are written once to schema and context blocks and referenced by
   number afterwards. Millions of repetitions of `"orderId"` become a small integer.
-- **Lattice-S codec.** Inside a records block, values are grouped by field and then compressed with DEFLATE. DEFLATE is
+- **Codec.** Inside a records block, repeated text goes to a block dictionary, times and sequences are stored as deltas,
+  and a record that keeps the previous one's trace and operation ids says so in one bit; then DEFLATE. DEFLATE is
   skipped automatically when it doesn't shrink the block.
 - **Footer.** A sealed segment ends with a footer: time range, sequence range, counts per event and severity, the
   services present, a directory of every block with its time and sequence range, a bloom filter over trace, operation
   and correlation ids, and a copy of the catalog so any block can be decoded on its own.
 - **Block summaries (format 0.3).** The footer can also carry per-block summaries, so severity, event and service
   filters skip individual blocks, not only whole segments.
-- **Recovery.** After a power cut, every block that verifies is kept and the torn segment is sealed. `latticelog
-  verify` exits with code 3 when it finds integrity problems.
+- **Recovery.** After a crash, every block that verifies is kept, the rest of the file is set aside in `recovered/`,
+  and the segment is sealed. Damage followed by complete blocks stops the store instead, because it may be data that was
+  already confirmed. `latticelog verify` exits with code 3 when it finds integrity problems.
 
 The format is specified in [`specs/llog-format-v0.md`](../../../specs/llog-format-v0.md). To keep the spec honest
 there's a second reader, [`tools/pyllog`](../../../tools/pyllog), written in Python with no shared code. On every CI
@@ -148,19 +150,14 @@ latticelog query demo-store --where "event = 'inventory.stock.timeout' AND attr.
 latticelog query demo-store --where "level >= ERROR" --limit 3 --explain
 ```
 
-The planner reads footers first. A segment whose time range, severity counts or service list can't match is skipped
-without being opened. Inside a segment, block ranges and summaries skip blocks. `--explain` prints how the scan was
-pruned:
+The planner reads footers first. A segment whose time range, severity counts, service list or id filter can't match
+is skipped without being opened. Inside a segment, block ranges and summaries skip blocks, and an optional block index
+skips blocks by trace id, exception type and attribute value or range. `--explain` lists the index each condition can
+use, and the reply counts the blocks each one skipped.
 
-```text
-Prune by time and sequence ranges. Use sealed block severity, event, and service summaries when the predicate permits. Evaluate the complete predicate on candidate records.
-```
-
-The trace-id bloom filter prunes segments, but a matching block is still decoded; there's no per-block trace index.
-
-I'm not quoting query-speed numbers here. The comparisons in the repository (index pruning against a full scan, and
-`.llog` against JSONL + zstd) were measured on the earlier .NET implementation, and the Rust engine hasn't been
-measured the same way on stable hardware yet.
+On a synthetic workload of 10 million events on Linux, a trace lookup went from about 4 s (a full scan) to 12 ms
+([`docs/next-generation/BENCHMARKS.md`](../../next-generation/BENCHMARKS.md)). That is one machine, one workload and
+the case where the index helps most; text search (`CONTAINS`) still reads every candidate block.
 
 ## Evidence: answers that say what they covered
 
@@ -243,32 +240,31 @@ on restart.
 All numbers come from one machine: an i9-14900KF on Windows 11. That CPU is unstable under all-core load (likely the
 known Raptor Lake microcode issue), so runs were pinned to 4 or 8 logical CPUs. They are not a sizing guide.
 
-The size results below were measured with the former .NET implementation. The `.llog` format is unchanged, so they
-still describe today's files ([`docs/benchmarks.md`](../../benchmarks.md)).
-
 **Size, on public data.** On 14 Loghub-2.0 datasets, events stored typed (template as the event, wildcard values as
-typed attributes) were **25 % smaller** in total than the same content as CSV + zstd-3, smaller on all 14. Against
-CSV + zstd-19, a slow offline compressor, they were **17 % larger** in total and won on only 4 of 14. These runs start
-from Loghub's own annotated templates, which is the best case
-([`reports/loghub2-v1.md`](../../../reports/loghub2-v1.md)).
+typed attributes) and compacted were **11 % smaller** in total than the same events as JSON lines + zstd-3, smaller on
+11 of 14, and 48 % smaller than the same content as CSV + zstd-3. Before compaction they were 11 % *larger* than JSONL +
+zstd-3, and JSONL + zstd-19, a slow offline compressor, was 46 % smaller than the compacted store. These runs start from
+Loghub's own annotated templates, which is the best case, and they measure the native engine on Linux
+([`reports/loghub2-native.md`](../../../reports/loghub2-native.md)).
 
-**Size, on synthetic workloads.** Lattice-S + DEFLATE was smaller than JSONL + zstd-3 on 7 of 8 workloads (−1.4 % to
-−23.4 %) and larger on adversarial random data (+9.2 %). zstd-19 was smaller on every workload, at 9–16 seconds per
-100,000 records ([`reports/baseline-v1.md`](../../../reports/baseline-v1.md)).
+**Size, on synthetic workloads.** Measured with the former .NET implementation and not repeated: Lattice-S + DEFLATE
+was smaller than JSONL + zstd-3 on 7 of 8 workloads (−1.4 % to −23.4 %) and larger on adversarial random data (+9.2 %);
+zstd-19 was smaller on every workload ([`reports/baseline-v1.md`](../../../reports/baseline-v1.md)).
 
 **Negative results I kept in the reports:**
 
-- **Raw text compresses badly.** Importing raw log lines byte-exact, so they can be exported identically, costs 83 %
-  more than the same text under zstd-3. Line bodies are opaque to the codec and DEFLATE's 32 KiB window can't compete.
-  That import is for keeping the original and making it queryable, not for saving space.
+- **Raw text compresses worse than zstd.** Importing raw log lines byte-exact, so they can be exported identically,
+  costs 15 % more than the same text under zstd-3 after compaction, and 72 % more before. That import is for keeping
+  the original and making it queryable, not for saving space.
 - **No predictive codec.** Before building "Lattice-P", I computed an optimistic bound with adaptive code lengths
   (previous-event context for event identity, second-order deltas for timestamps). The best case was 0.6 % of the
   compressed size, so it wasn't built.
-- **Context inheritance is marginal.** "Lattice-C" saves 3–21 % before general compression but only 0–3.5 % after
-  DEFLATE. It's an option, not the default.
-- **The target wasn't met.** I set out for 30 % below the best applicable baseline and didn't get there.
-- **Durable ingest on Linux** was far slower in a container than on Windows on the same machine, and group commit made
-  the WSL2 tail worse. Both are open.
+- **Context inheritance is marginal.** It saved 3–21 % before general compression but only 0–3.5 % after DEFLATE in
+  the .NET measurements. The native engine writes it anyway, together with the dictionary, which is what saves most.
+- **The target wasn't met.** I set out for 30 % below JSONL + zstd-3 and got 11 %.
+- **Durable ingest** depends on the disk far more than on the engine. Flushing outside the writer lock raised durable
+  throughput by 61 % on WSL2 (12 trials), but on a slow disk the same change was inconclusive, and Windows has not been
+  re-measured.
 
 ## Decisions and trade-offs
 
@@ -289,8 +285,9 @@ from Loghub's own annotated templates, which is the best case
 ## Limitations
 
 - **Alpha** (`0.2.0-alpha`). The local v1.0 gate is marked NOT PASSED in the roadmap. Its earlier evidence was measured
-  on the removed .NET SDK; the native build still needs crash tests with a real process kill for local stores,
-  latency on another disk and on Linux, signed executables, N-1 compatibility checks and a release candidate.
+  on the removed .NET SDK. Crash tests with real process kills now run for the collector and for local indexing; the
+  native build still needs latency on another disk, signed executables, N-1 compatibility checks and a release
+  candidate.
 - **No packages** on PyPI, npm, crates.io or Packagist yet. The executable is prebuilt for Windows x64 and Linux x64
   (checksummed, not yet signed); other platforms build from source, and the SDKs are used from a clone.
 - **No encryption at rest** and no external security review.
