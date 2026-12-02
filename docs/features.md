@@ -18,7 +18,7 @@ See the [Python](../sdks/python), [Rust](../sdks/rust), [TypeScript](../sdks/typ
 ## Storage: the `.llog` format
 
 - Append-only **segments** of **blocks**; a segment is sealed when it grows and is immutable afterwards.
-- **Lattice-S** codec: keys, names and templates go to a catalog; values are grouped by field, then compressed.
+- **Contextual** codec (Lattice-C, the one written): keys, names and templates go to a catalog; each block has a dictionary of repeated text, time and sequence deltas, a table of trace ids and inherited ids; then DEFLATE.
 - **Integrity**: CRC per block; after a power cut, everything valid is recovered and the torn segment is sealed.
 - **Open**: normative spec in [`specs/llog-format-v0.md`](../specs/llog-format-v0.md) and an [independent Python reader](../tools/pyllog) that verifies frozen golden files on every CI run.
 - Online **compaction**, **retention** by age or size, verified **hot backup**.

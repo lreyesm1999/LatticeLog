@@ -60,8 +60,10 @@ Statuses: PASS · CONDITIONAL (gate met with explicit open items) · NOT PASSED 
   - fixed-rate latency on another disk and on Linux;
   - signed executables and MSI (Windows shows a SmartScreen warning for unsigned ones);
   - N-1 compatibility checks and a release candidate.
-- Durable ingest group commit (0.2.0-alpha.5): on Ubuntu WSL2 the paced p99 grew and stayed variable; find out why
-  before a stable release (`reports/durable-ingest-group-commit.md`).
+- Durable ingest group commit (0.2.0-alpha.5): on Ubuntu WSL2 the paced p99 grew and stayed variable. Since the
+  flush moved outside the writer lock, WSL2 durable bursts have 61 % more throughput and a p99 of 10 ms instead of 24
+  (12 alternating trials); the paced case and Windows are still to re-measure
+  (`docs/next-generation/BENCHMARKS.md`, `reports/durable-ingest-group-commit.md`).
 - ~~Mitigate P04-R1~~ done in format 0.2 (compressed catalog copy in the footer).
 
 ## Next
@@ -73,7 +75,9 @@ Statuses: PASS · CONDITIONAL (gate met with explicit open items) · NOT PASSED 
 - Prebuilt executables for macOS ARM64 and Linux ARM64: CI already tests both, but releases ship Windows x64 and Linux
   x64 only.
 - External AI-friendly evaluation (P12-T17..T19) with an external model and human review.
-- Real datasets of our own in the lab (Loghub-2.0 already measured: `reports/loghub2-v1.md`).
+- Real datasets of our own in the lab (Loghub-2.0 measured with the native engine: `reports/loghub2-native.md`).
+- The next-generation program (block index, crash tests, compaction, Loghub on the native build) keeps its own task
+  list: `docs/next-generation/IMPLEMENTATION-STATUS.md`.
 
 ## Later
 - P19 cluster (after measuring single-node limits on stable hardware), P20 tiers/object storage, Java/Go SDKs,

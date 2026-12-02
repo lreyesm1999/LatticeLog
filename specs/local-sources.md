@@ -151,8 +151,10 @@ Each Python source gets an incremental `.llog` store in `<data>/index/<service>-
 `checkpoint.json` (section 4). The CLI (`latticelog sources`) and the MCP server (before tool calls, at most every 2 s)
 bring it up to date: only complete new lines are read (a line being written waits for its `\n`), records whose
 producer `seq` was already indexed from that file are skipped, and a crash or a concurrent indexer never produces a
-duplicate. An idle source costs a size comparison per file. A writer lock on the index makes a second MCP server read
-what is indexed instead of indexing in parallel. When an index has more than 32 segments it is compacted (`balanced`).
+duplicate. An idle source costs reading the checkpoint and the ends of its files; the index is not opened. A pass with
+new lines continues the index's last segment while it is under 256 KiB and 1 h old, instead of sealing a new one. A writer
+lock on the index makes a second MCP server read what is indexed instead of indexing in parallel. Indexes with more
+than 8 segments are compacted by the service's maintenance (`balanced`, section 6).
 
 .NET stores are read directly, also while their writer runs (the reader sees sealed segments and the complete blocks
 of the active one).

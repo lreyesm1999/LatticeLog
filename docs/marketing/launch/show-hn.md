@@ -29,10 +29,11 @@ URL field: `https://github.com/lreyesm1999/LatticeLog`
 >   local folder, with no server. Attribute types are kept: integers, floats, decimals with their scale, UUIDs,
 >   timestamps, bytes, maps. So `attr.elapsedMs > 8000` compares numbers, not strings. Existing text and JSON log
 >   files can be converted on request; the originals are never touched.
-> - Stores use `.llog`, an append-only segment format with a key/template catalog, values grouped by field, a CRC per
+> - Stores use `.llog`, an append-only segment format with a key/template catalog, a dictionary per block, a CRC per
 >   block, crash recovery, and a footer index (time, severity, event, service, bloom filter for trace ids). The spec is
 >   in the repo, and an independent Python reader verifies frozen golden files in CI.
-> - Queries use the footer to skip segments and, since format 0.3, individual blocks. Every answer carries a
+> - Queries use the footer to skip segments and, since format 0.3, individual blocks; an optional block index also
+>   skips blocks by trace id or attribute value. Every answer carries a
 >   `coverage` section (matched, returned, truncated, partial, exhaustive yes/no) and `llog://` references back to the
 >   exact records.
 > - An MCP server exposes read-only tools (`list_sources`, `search_events`, `get_error_groups`, `get_trace`,
@@ -61,8 +62,8 @@ URL field: `https://github.com/lreyesm1999/LatticeLog`
 > **What it is not.** It is not a hosted observability platform, not a cluster (single node plus an async replica),
 > and not production-hardened: there is no encryption at rest, no external security review, and the executables are
 > not signed yet. All measurements come from one Windows machine whose CPU is unstable under all-core load. The
-> reports in `reports/` include where it loses: zstd-19 beats `.llog` on size on every dataset, and storing raw text
-> lines byte-exact is 83 % larger than the same text with zstd-3.
+> reports in `reports/` include where it loses: JSON lines + zstd-19 beat `.llog` on size on every dataset, and storing
+> raw text lines byte-exact is 15 % larger than the same text with zstd-3, even after compaction.
 >
 > **Feedback I'm looking for:** whether the typed model fits how you log today, whether the coverage/evidence output
 > is useful to you or your tools, and anything in the format spec that looks wrong or underspecified.
@@ -88,9 +89,8 @@ it is not trying to be a cluster.
 The format is append-only with per-block CRCs: after a crash every valid block is recovered and the torn segment is
 sealed. The footer index lets reads skip what cannot match; JSONL + zstd has no index and has to be decompressed and
 parsed to filter. The format is documented (`specs/llog-format-v0.md`) and has a second, independent reader to keep
-it honest. Parquet was not benchmarked. The query-speed comparisons in `reports/baseline-v1.md` were measured on the
-earlier .NET implementation, so I don't quote them for the current build; measuring the native engine on stable
-hardware is on the roadmap.
+it honest. Parquet was not benchmarked. The native engine's query timings are from one synthetic workload on one
+machine (`docs/next-generation/BENCHMARKS.md`), so treat them as a direction, not a result.
 
 **Do I have to declare event schemas?**
 No. The event name is a field (`event="order.failed"` in Python, `.event("payment_failed")` in Rust), and every other
@@ -98,8 +98,9 @@ key stays a typed attribute. Error grouping and queries work on that.
 
 **Is it production ready?**
 No. It is `0.2.0-alpha`. The local-v1.0 gate (P14 in `ROADMAP.md`) is marked NOT PASSED: its earlier evidence was
-measured on the removed .NET SDK, and the native build still needs crash tests with a real process kill for local
-stores, latency on another disk and on Linux, signed executables, N-1 compatibility checks and a release candidate.
+measured on the removed .NET SDK. Crash tests with real process kills now run for the collector and for local
+indexing; the native build still needs latency on another disk, signed executables, N-1 compatibility checks and a
+release candidate.
 CI runs the cargo tests on Windows x64, Linux x64, Linux ARM64 and macOS ARM64, plus the SDK suites, the golden files,
 the documented examples and cross-language checks against a real server.
 
@@ -118,10 +119,9 @@ No. LatticeLog structures, filters, groups and retrieves. It performs no inferen
 the result is up to the reader.
 
 **How does compression compare?**
-On 14 Loghub-2.0 datasets the typed model was 25 % smaller in total than the same content as CSV + zstd-3, but 17 %
-larger than CSV + zstd-19 (`reports/loghub2-v1.md`). Those runs start from Loghub's own templates, which is a best
-case for templating. They were measured with the former .NET build; the format is the same, so the sizes still
-describe today's files.
+On 14 Loghub-2.0 datasets, typed and compacted, 11 % smaller in total than the same events as JSON lines + zstd-3,
+but 46 % larger than JSONL + zstd-19 (`reports/loghub2-native.md`). Before compaction it is 11 % larger than
+JSONL + zstd-3. Those runs start from Loghub's own templates, which is a best case for templating.
 
 **How fast is it?**
 Only one-machine numbers so far, and that machine is unstable under all-core load. Over loopback on Windows, four

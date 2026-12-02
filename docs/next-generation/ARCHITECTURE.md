@@ -34,6 +34,10 @@ SDK ─► lote ─► Store::write ─► bloque Contextual ─┬─► segmen
 - **El checkpoint de ingesta se escribe al sellar**, de modo que abrir un almacén cuesta lo que sus footers. Los datos siguen
   mandando: sin checkpoint se recalcula todo. El backup lee el checkpoint **antes** de tomar la instantánea.
 - **Abrir no verifica los bloques sellados.** El CRC se comprueba al leerlos y `verify` los recorre todos.
+- **Las pasadas de indexación continúan un segmento abierto** de menos de 256 KiB y 1 h; cualquier otro uso del almacén lo sella.
+- **Compactar fusiona bloques y compara cada registro** con su origen, por la exportación sin pérdidas, antes de borrar nada.
+- **Tras un corte de luz**, lo que no es un bloque completo se aparta en `recovered/`; un daño seguido de bloques completos
+  detiene el almacén sin tocarlo (`specs/durability.md`).
 
 ## Diseño previsto
 

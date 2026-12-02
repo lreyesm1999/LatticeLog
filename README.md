@@ -219,7 +219,7 @@ Not production-hardened: the per-phase truth, including what did **not** pass, i
 |---|---|---|---|
 | Native engine: `.llog` 0.3 format, recovery, compaction, retention, backup | Async replication with manual failover | No PyPI / Packagist / crates.io / npm packages | Published packages, stable release (later) |
 | CLI, MCP server, per-user service | Web console (browser tests cover its main flows; no user testing yet) | No encryption at rest, no external security review | Encryption at rest, external pentest (next) |
-| Python, Rust and Node.js (local + server) and PHP (server) SDKs | Migration of text/JSON logs | Benchmarks from one unstable machine; the size results were measured on the former .NET build | Measurements of the native build on stable hardware (next) |
+| Python, Rust and Node.js (local + server) and PHP (server) SDKs | Migration of text/JSON logs | Benchmarks from one unstable machine; the synthetic size results are still the former .NET build's | Measurements of the native build on stable hardware (next) |
 | Single-node server: namespaces, tokens, audit, metrics | | No cluster or object storage; prebuilt executables for Windows x64 and Linux x64 only | Cluster, object-storage tiers (later) |
 
 Changes: [`CHANGELOG.md`](CHANGELOG.md).
