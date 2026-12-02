@@ -202,6 +202,9 @@ fn small_blocks_of_several_segments_become_one_with_the_same_records() {
     assert_eq!(block_rows(&after.segments[0]), [next as u32 - 1]);
     assert_eq!(exported(&after), before);
     assert_eq!(sidecar::check(&after).unwrap()["valid"], 1);
+    // Frames and the footer's catalog copy are compressed: no text of a context is in the clear.
+    let file = fs::read(&after.segments[0].path).unwrap();
+    assert!(!contains(&file, "user-17-private"));
     drop(after);
     drop(store);
     // The same from the files, and nothing is left to compact.

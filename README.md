@@ -134,14 +134,15 @@ spool to `latticelog-server`.
 | If you need… | LatticeLog gives you | Evidence |
 |---|---|---|
 | To find the slice you need without decompressing everything | Each segment's footer indexes time, severity, event and service, and a block index covers ids and attribute values, so a query reads only the blocks that can match | [format](specs/llog-format-v0.md), [block index](specs/block-index-v1.md), [measurements](docs/next-generation/BENCHMARKS.md) |
-| Smaller logs than compressed text, for typed events | **−25 %** vs. the same content as CSV + zstd-3 on 14 public Loghub-2.0 datasets (but **+17 %** vs. zstd-19) | [Loghub-2.0 report](reports/loghub2-v1.md) |
+| Small logs, for typed events | Compacted: **−11 %** vs. the same events as JSONL + zstd-3 on 14 public Loghub-2.0 datasets (smaller on 11 of them), and −48 % vs. CSV + zstd-3. Before compaction: **+11 %** vs. JSONL + zstd-3 | [Loghub-2.0 report](reports/loghub2-native.md) |
 | Answers you can trust | Every response states its coverage (truncated? partial? sampled?) and links each item to its source record | [evidence protocol](specs/evidence-protocol.md) |
 | Your coding agent to read logs safely | Read-only MCP server, sources by service name, log text marked as untrusted | [MCP guide](docs/guides/mcp.md) |
 | No lock-in | Documented format, an independent Python reader that verifies golden files in CI, lossless export to JSONL or OTLP/JSON | [format spec](specs/llog-format-v0.md) · [`tools/pyllog`](tools/pyllog) |
 | No infrastructure to start | Files in a folder; an optional per-user service and an optional single-node server | [install](docs/guides/install.md) · [server](docs/deploy/single-node.md) |
 
-Where it does **not** win: storing raw, unstructured text is **+83 %** larger than zstd-3 (it keeps the exact bytes
-and makes them queryable, not smaller), and zstd-19 beats it on size everywhere. Both are in the reports.
+Where it does **not** win: raw, unstructured text is **+15 %** larger than zstd-3 even after compaction (it keeps the exact
+bytes and makes them queryable, not smaller). Compacted typed events are **+46 %** larger than the same events as JSONL +
+zstd-19, and with hundreds of event templates they can lose to JSONL + zstd-3. All of it is in the report.
 
 ## How it compares
 
@@ -166,14 +167,14 @@ replace it. A longer, sourced comparison is in [docs/comparison.md](docs/compari
 ## Benchmarks
 
 All numbers come from **one machine** (Intel i9-14900KF, Windows 11) and the reports say so. That machine is unstable
-under all-core load, so concurrency runs were pinned to 4 CPUs. They are not a sizing guide. The two size rows were
-measured with the .NET implementation that preceded the native one and have not been repeated: 0.2.0-alpha.1 to alpha.5
-wrote larger (Raw) blocks, and later builds write Contextual blocks again. The ingest row was measured with the native
-build (0.2.0-alpha.4).
+under all-core load, so concurrency runs were pinned to 4 CPUs. They are not a sizing guide. The Loghub
+row is the native engine on Linux, after 0.2.0-alpha.5 (alpha.1 to alpha.5 wrote larger blocks). The synthetic row was
+measured with the .NET implementation that preceded it and has not been repeated. The ingest row was measured with the
+native build (0.2.0-alpha.4).
 
 | What | Result | Method | Reproduce |
 |---|---|---|---|
-| Typed events vs CSV+zstd-3 (Loghub-2.0) | −25 % total (−5 % to −58 %) | first 200k lines of 14 datasets | [report](reports/loghub2-v1.md) |
+| Typed events, compacted, vs JSONL+zstd-3 (Loghub-2.0) | −11 % total (−34 % to +32 %) | first 200k lines of 14 datasets | [report](reports/loghub2-native.md) |
 | `.llog` vs JSONL+zstd-3 (synthetic) | smaller on 7 of 8 workloads (−1.4 % to −23.4 %) | 100k records × 8 workloads | [report](reports/baseline-v1.md) |
 | Native ingest with a concurrent MCP reader | 444–473k events/s on Windows; 30–32k in a Debian 12 container | Rust SDK, 4 producers, burst, durable acknowledgements, loopback; two trials each | [report](reports/ingest-native-alpha4.md) |
 

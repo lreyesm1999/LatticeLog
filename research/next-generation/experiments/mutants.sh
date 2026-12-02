@@ -93,3 +93,6 @@ mutant erased-context-kept $X "    if reference == 0 {
             return 0;
         }
         if let Some(&known) = moved.contexts.get(&reference) {"
+E=src/server/store/encoding.rs
+mutant catalog-copy-uncompressed $E "let compressed = if catalog.len() > 64 {" "let compressed = if false {"
+mutant catalog-copy-wrong-marker $E "let mut catalog_meta = vec![u8::from(compressed.is_some())];" "let mut catalog_meta = vec![0];"

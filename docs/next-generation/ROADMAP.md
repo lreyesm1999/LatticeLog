@@ -7,7 +7,7 @@ Estado por tarea: [IMPLEMENTATION-STATUS.md](IMPLEMENTATION-STATUS.md). Solo una
 | 0 | Auditoría, línea base, investigación y plan | PASSED | — |
 | I | LatticeCore | IMPLEMENTING | CORE-06 (bloqueada), 10, 11; medidas en Windows y en máquina estable |
 | III | LatticeIndex | VALIDATING | 10 M y 100 M de eventos; texto (INDEX-05); planificador por carga (INDEX-04) |
-| IV | LatticeCompress | IMPLEMENTING | COMP-03 a 06; repetir Loghub-2.0 con el motor nativo |
+| IV | LatticeCompress | IMPLEMENTING | COMP-03, 05, 06 y 08 |
 | V | LatticeQuery | NOT_STARTED | perfil; dos fases; paralelismo |
 | II | Escritura binaria nativa | RESEARCHING | perfil que demuestre que JSONL es el límite |
 | IX | MCP de nueva generación | RESEARCHING | adoptar 2026-07-28 |
@@ -24,6 +24,6 @@ Estado por tarea: [IMPLEMENTATION-STATUS.md](IMPLEMENTATION-STATUS.md). Solo una
 | Selectiva sobre 100 M < 100 ms | no medida | plausible: coste dominado por leer ~0,7 MB de índice por millón |
 | 1 M eventos/s por nodo | ~260 k/s por núcleo de CPU de servidor (JSONL) | exige cambiar la entrada (fase II) y más de un núcleo |
 | Tokens MCP −80 a −95 % | no medido | necesita el banco de investigación (MCP-04) |
-| 30–60 % menos que JSONL + zstd-3 | no medido con zstd; −15 % frente a JSONL + gzip-6 en la carga sintética | el extremo alto es improbable con bloques de 4096 y DEFLATE |
+| 30–60 % menos que JSONL + zstd-3 | Loghub-2.0, compactado: **−11 %** en total, menor en 11 de 14 (de −34 % a +32 %); recién escrito, +11 % | **no se alcanza**: solo HPC pasa del 30 %. Objetivo realista con DEFLATE y bloques de 4096: −15 a −20 % en total. Ver COMP-03 y COMP-08 |
 | Reconstrucción exacta | idéntica byte a byte en las pruebas | mantener |
 | Cero pérdida de confirmados | 0 perdidos y 0 repetidos al matar el servidor y la indexación (Linux), y en cortes simulados en cada byte | falta corte de luz real y Windows |

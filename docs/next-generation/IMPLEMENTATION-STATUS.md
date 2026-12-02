@@ -17,7 +17,9 @@ Prioridad P0–P3; complejidad S/M/L. Las cifras y sus condiciones están en [BE
 | INDEX-03 | `pruned_by`, bytes leídos y `--explain` por condición | P1 · S | INDEX-02 | — | pruebas de motivos | PASSED | en la respuesta JSON |
 | QUERY-01 | `stats` por evento y nivel desde metadatos | P1 · S | INDEX-01 | cuentas distintas | igual que el escaneo | PASSED | 394 → 1,9 ms |
 | COMP-01 | Escritor Contextual nativo | P0 · M | — | pérdida de datos | exportación idéntica, golden, compactación, lector Python, 3 mutaciones | PASSED | −25 % (−29 % demo); lecturas completas ~27–37 % más rápidas; **+15 % de CPU de ingesta** (NG-0003) |
-| COMP-02 | La compactación fusiona bloques y compara cada registro antes de confirmar | P1 · M | COMP-01 | copia infiel; rastro de lo borrado; recompactar sin fin | todos los tipos y códecs, varios segmentos, borrado sin rastro, deduplicación; 10 mutaciones | PASSED (Linux) | lotes de 1: 402 → 113 B/evento; sin pasar por JSON |
+| COMP-02 | La compactación fusiona bloques y compara cada registro antes de confirmar | P1 · M | COMP-01 | copia infiel; rastro de lo borrado; recompactar sin fin | todos los tipos y códecs, varios segmentos, borrado sin rastro, deduplicación; 10 mutaciones | PASSED | lotes de 1: 402 → 113 B/evento; sin pasar por JSON |
+| COMP-04 | Loghub-2.0 con el motor nativo | P0 · M | COMP-02 | comparar contenidos distintos | entrada idéntica al informe .NET, reconstrucción exacta 14/14 | PASSED | compactado: −11 % frente a JSONL + zstd-3, −48 % frente a CSV + zstd-3. Las 8 cargas sintéticas **no** se repiten: su generador se fue con .NET |
+| COMP-07 | Copia del catálogo del pie comprimida | P1 · S | COMP-04 | lectores antiguos | el formato 0.2 ya la define; mutación | PASSED (Linux) | hasta −15 % con muchas plantillas |
 | LAB-01 | Laboratorio de caja negra y carga determinista | P0 · M | — | — | compara resultados antes que tiempos | PASSED | `lab.py`, `workload.py`, `flush_trials.sh`, `mutants.sh` |
 | CORE-07 | Las pasadas de indexación continúan un segmento en vez de sellar uno cada vez | P1 · M | CORE-03, 08 | ocultar eventos al sellar; leer un segmento a medias | continuar, cortar en cada byte, sellar después, footer perdido; 8 mutaciones | PASSED | 300 pasadas: 300 → 1 segmentos (6 con 500 eventos por pasada) |
 | CORE-08 | Caídas: procesos muertos de verdad y cortes simulados | P0 · M | CORE-02, 05 | datos confirmados que no vuelven | 0 confirmados perdidos, 0 duplicados; cortes en cada byte, ceros, basura, sellado interrumpido; mutaciones | PASSED | encontró y corrigió CORE-09 |
@@ -34,7 +36,7 @@ Prioridad P0–P3; complejidad S/M/L. Las cifras y sus condiciones están en [BE
 | COMP-05 | Compactación por niveles: hoy el mantenimiento reescribe hasta 256 MB para absorber segmentos pequeños | P1 · M | COMP-02 | amplificación de escritura medida y acotada | NOT_STARTED |
 | COMP-06 | Contextos `ingest`: uno por lote, también tras compactar | P1 · M | COMP-02 | ≤ 10 B por lote en el catálogo; cursores idénticos | NOT_STARTED |
 | COMP-03 | Nivel o implementación de DEFLATE por temperatura | P1 · S | COMP-01 | curva CPU/tamaño; sin dependencia `unsafe` nueva | RESEARCHING |
-| COMP-04 | Repetir Loghub-2.0 y las 8 cargas con el motor nativo | P0 · M | COMP-01 | informe nuevo; README con cifras nativas | NOT_STARTED |
+| COMP-08 | Tamaño recién escrito: +11 % frente a JSONL + zstd-3 | P1 · M | COMP-04, COMP-03 | ≤ 0 % sin más de un 10 % de CPU | NOT_STARTED |
 | QUERY-02 | Perfil de lectura y dos fases (campos fijos, después materializar) | P1 · L | — | ≥ 1,5× en escaneos densos, oráculo | NOT_STARTED |
 | QUERY-03 | Escaneo paralelo con presupuesto de CPU | P1 · M | — | orden y cursores idénticos; ingesta p99 sin regresión | NOT_STARTED |
 | INDEX-04 | Planificador con historial de consultas | P2 · L | INDEX-02 | gana al presupuesto fijo en una carga real | NOT_STARTED |
