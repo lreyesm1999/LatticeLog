@@ -252,7 +252,12 @@ fn a_tail_of_zeros_or_garbage_is_set_aside() {
             // Everything from the first incomplete block on is kept, byte for byte.
             assert_eq!(kept.len(), 1, "{name} from {cut}");
             assert!(damaged.ends_with(&kept[0]), "{name} from {cut}");
-            assert!(damaged.len() - kept[0].len() <= cut, "{name} from {cut}");
+            // The fill itself can complete what was cut (a header whose last CRC byte is 0, say); nothing else is kept.
+            let start = damaged.len() - kept[0].len();
+            assert!(
+                start <= cut || damaged[cut..start].iter().all(|&byte| byte == fill),
+                "{name} from {cut}"
+            );
             check(
                 &copy,
                 StoreOptions::PLAIN,
