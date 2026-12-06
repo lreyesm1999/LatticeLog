@@ -143,5 +143,5 @@ sh mutants.sh <repositorio> <temporal>
 
 ## 7. Lo que falta medir
 
-Windows; caché fría; 100 M; Loghub-2.0 y datos reales con el motor nativo; zstd; memoria bajo carga sostenida; comparación con
-otros sistemas (ninguna hecha); tokens y calidad por MCP.
+Windows; caché fría; 100 M; datos reales propios (Loghub-2.0 ya está: `reports/loghub2-native.md`); tiempos con zstd; memoria bajo
+carga sostenida; comparación con otros sistemas (ninguna hecha); tokens y calidad por MCP.

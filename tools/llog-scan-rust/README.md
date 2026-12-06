@@ -86,10 +86,11 @@ latticelog setup --clients claude-desktop
 latticelog demo ./demo-store --orders 2000
 ~~~
 
-Local queries read sealed footer directories and open only candidate record blocks. They can also read
-complete frames from an active segment through a read-only file handle. `verify` reads all frames.
+Local queries read sealed footer directories and the optional block index (`specs/block-index-v1.md`), and open
+only candidate record blocks. They can also read complete frames from an active segment through a read-only file
+handle. `verify` reads all frames.
 The native CLI also provides `init`, `inspect`, `stats`, `event`, `schema`, `related`, `trace`, `overview`,
-`errors`, `context`, `repair`, `compact`, and `retention`. `demo <dir> [--orders N]` writes a deterministic
+`errors`, `context`, `repair`, `compact`, `retention` and `index`. `demo <dir> [--orders N]` writes a deterministic
 demo store (a simulated `orders-api` service with one injected incident) and prints the incident's trace ID.
 Use an empty destination for import if you
 want a copy of a store's events in a new store.

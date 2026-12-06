@@ -51,11 +51,11 @@ Common parameters:
 | endpoint | answer |
 |---|---|
 | `GET /v1/namespaces` | namespaces with data that the token can read |
-| `GET /v1/search` | `latticelog.query.v1`: `coverage` (returned, truncated, partial_results, partial_reason, includes_unsealed_segments, next_cursor), `stats`, `events` (secrets redacted unless `redact=false`; `explain=true` adds the plan) |
+| `GET /v1/search` | `latticelog.query.v1`: `coverage` (returned, truncated, partial_results, partial_reason, includes_unsealed_segments, next_cursor), `stats` (records decoded, blocks scanned and pruned, `pruned_by` per index, bytes read and decompressed, block index bytes, `segments_without_block_index`), `events` (secrets redacted unless `redact=false`; `explain=true` adds the plan and, per condition, the index that can serve it) |
 | `GET /v1/events/{seq or llog-ref}` | evidence for one event (404 `event_not_found`) |
 | `GET /v1/events/{ref}/related` | explicitly related events (same trace, operation or correlation) |
 | `GET /v1/traces/{trace_id}` | trace timeline (`budget_bytes`) |
-| `GET /v1/stats` | `latticelog.stats.v1`: counts `by=event|level|service|time|<field>`, `bucket=5m`, `top` |
+| `GET /v1/stats` | `latticelog.stats.v1`: counts `by=event|level|service|time|<field>`, `bucket=5m`, `top`; `from_index_only` is true when footers answered without decoding blocks (`event` and `level` with no filter or time range) |
 | `GET /v1/overview`, `/v1/error-groups`, `/v1/context`, `/v1/schema` | evidence documents `latticelog.evidence.v1` (`budget_bytes` for context packs); headers `LatticeLog-Truncated`, `LatticeLog-Partial` |
 | `GET /v1/export` | one lossless page of `latticelog.jsonl` (≤ 10,000 records), with headers `LatticeLog-Next-Cursor` (signed), `LatticeLog-Truncated`, `LatticeLog-Partial` and `LatticeLog-Records` |
 | `GET /v1/catalog` | `latticelog.catalog.v1`: segments (sealed or active, records, sequence and time ranges, services, bytes) and manifest problems |
@@ -97,7 +97,7 @@ written to the audit log. Requests are serialized per namespace (one admin opera
 | endpoint | parameters | effect |
 |---|---|---|
 | `POST /v1/admin/retention` | `max_age` (`30d`, `12h`…) and/or `max_mb`; `dry_run=true` | deletes whole **sealed** segments, oldest first, entirely older than the cutoff / until under the size. The deletion is journaled (`segment_deleted`) before the file goes. Never touches the active segment. |
-| `POST /v1/admin/compact` | `policy=fast\|balanced\|compact` | rewrites sealed segments into fewer, larger ones; sequences and references stay valid. 409 `compaction_refused` when there is nothing to do or no space. |
+| `POST /v1/admin/compact` | `policy=fast\|balanced\|compact` | rewrites sealed segments into fewer, larger ones, and a single segment of small blocks once, merging blocks of up to 4,096 records; every record is compared with its source before the originals go; sequences and references stay valid. 409 `compaction_refused` when there is nothing to do or no space. |
 | `POST /v1/admin/verify` | — | full read of the namespace; returns records and issues. Uses a query slot (503 `overloaded` when none). |
 | `POST /v1/admin/erase` | `where=<filter>` (required, must not match everything); `dry_run=true` | privacy erasure (P18-T12): rewrites every segment that holds a match without those records; the active segment is sealed first. The rewritten files contain no trace of the erased values. Resends of the erased batches are answered as duplicates, so they do not come back. |
 | `POST /v1/admin/backup` | — | hot backup into the server's configured backup directory (`--backup-dir`; the client never names a path): sealed segments as they are, the active one up to its last complete block, verified by reading it back. 409 `backup_not_configured` without a directory. |
