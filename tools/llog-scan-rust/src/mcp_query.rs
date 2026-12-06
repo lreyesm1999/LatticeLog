@@ -249,7 +249,8 @@ pub fn search(
         json!({"format":"latticelog.query.v1", "filter": selection.filter, "sources": sources, "coverage": coverage,
         "events": events, "ordering": "merged by event time across sources, within each source by sequence",
         "trust": {"redaction_applied": true, "untrusted_fields": ["events[].body", "events[].message",
-            "events[].attributes", "events[].exception", "events[].event", "events[].service", "events[].context"]}}),
+            "events[].attributes", "events[].exception", "events[].event", "events[].service", "events[].context",
+            "events[].operation_id", "events[].parent_operation_id", "events[].correlation_id"]}}),
     )
 }
 
@@ -390,6 +391,8 @@ pub fn merge(mut documents: Vec<(&str, Value)>, top: usize) -> Value {
                     b["count"]
                         .as_u64()
                         .cmp(&a["count"].as_u64())
+                        // Equal counts: the group seen last first, as within one source.
+                        .then_with(|| timestamp(&b["last_time"]).cmp(&timestamp(&a["last_time"])))
                         .then_with(|| value_text(&a["source"]).cmp(value_text(&b["source"])))
                 });
                 rows.truncate(top);

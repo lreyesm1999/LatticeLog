@@ -10,6 +10,16 @@
   supported ones. An unknown tool is a protocol error (`-32602`) in that revision.
 - Clients of 2025-11-25, 2025-06-18 and 2025-03-26 keep their handshake and replies unchanged, on the same process.
 
+### Hostile log text
+
+- Evidence and search documents list every field a log writer controls in `trust.untrusted_fields`: event and service
+  names, contexts, operation and correlation ids, exception types and the summaries keyed by event or service were
+  missing.
+- Error groups with equal counts are ordered by their last occurrence instead of by fingerprint, which a log writer
+  could choose through the message to push another group out of the top ones, or to take a context pack's budget
+  from another error.
+- A regression test sends a corpus of hostile log text through every MCP read tool (`tests/injection.rs`).
+
 ### Queries read only the blocks that can match
 
 - A [block index](specs/block-index-v1.md) (`index/seg-*.lidx`) is written when a segment is sealed, recovered or

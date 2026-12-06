@@ -12,6 +12,6 @@
 | R-08 | Sin medidas en Windows de estos cambios | alta | medio | las pruebas corren en CI para Windows; los benchmarks no | abierto |
 | R-09 | Ampliar el alcance a texto libre (plantillas, tokenización) diluye la ventaja de los eventos tipados | media | medio | fuera de alcance en este programa | vigente |
 | R-10 | Código sin licencia (LogLite, LogPrism, DeLog, Tracezip, Horus) | media | alto | no copiar; solo ideas publicadas | vigente |
-| R-11 | Inyección de instrucciones por el texto de los logs | alta | alto | texto marcado como no confiable; la valla Markdown impide romper el formato, no la inyección; corpus LogJack como regresión (MCP-03) | abierto |
+| R-11 | Inyección de instrucciones por el texto de los logs | alta | alto | texto marcado como no confiable; la valla Markdown impide romper el formato, no la inyección; corpus propio por los tipos de LogJack como regresión (MCP-03, `tests/injection.rs`): todo texto de log declarado, no decide la selección | mitigado; el riesgo de que un modelo siga el texto sigue abierto |
 | R-12 | Alcance excesivo: diez fases a medias | alta | alto | orden del plan maestro; una fase activa; criterios de paso | vigilado |
 | R-13 | El coste de indexar crece con atributos de cardinalidad alta | media | medio | presupuesto de 1/16 por bloque; medido en BENCHMARKS | mitigado |

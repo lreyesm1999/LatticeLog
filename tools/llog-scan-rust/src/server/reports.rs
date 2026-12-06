@@ -572,7 +572,15 @@ fn groups<'a>(records: impl Iterator<Item = &'a Item>, top: usize) -> (Vec<Value
         by_key.entry(&item.fingerprint).or_default().push(item);
     }
     let mut ranked: Vec<_> = by_key.into_iter().collect();
-    ranked.sort_unstable_by(|a, b| b.1.len().cmp(&a.1.len()).then(a.0.cmp(b.0)));
+    // Equal counts: the group seen last comes first. Not the fingerprint, which a log writer chooses through the
+    // message, and which would let one message push another out of the top groups.
+    let latest = |list: &[&Item]| list.iter().map(|row| (row.time, row.sequence)).max();
+    ranked.sort_unstable_by(|a, b| {
+        b.1.len()
+            .cmp(&a.1.len())
+            .then_with(|| latest(&b.1).cmp(&latest(&a.1)))
+            .then(a.0.cmp(b.0))
+    });
     let total = ranked.len();
     let output = ranked.into_iter().take(top).map(|(key, mut list)| {
         list.sort_unstable_by_key(|row| (row.time, row.sequence));
@@ -673,11 +681,14 @@ fn selected_by_priority(rows: &[Item]) -> Vec<usize> {
             }
         }
         let mut ranked: Vec<_> = groups.into_iter().collect();
+        // Rows are in (time, sequence) order, so the last index is the latest occurrence. Ties go to the latest group,
+        // not to the fingerprint, which a log writer could choose to take the budget from another error.
         ranked.sort_by(|a, b| {
             let max = |ids: &[usize]| ids.iter().map(|&i| rows[i].level).max();
             max(&b.1)
                 .cmp(&max(&a.1))
                 .then(b.1.len().cmp(&a.1.len()))
+                .then(b.1.last().cmp(&a.1.last()))
                 .then(a.0.cmp(b.0))
         });
         for (_, indices) in ranked {
