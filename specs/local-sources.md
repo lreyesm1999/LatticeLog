@@ -392,7 +392,8 @@ When the service cannot be reached, the shim serves in-process and logs the reas
 If the service goes away mid-session, the shim keeps the client's session:
 
 1. It reconnects, or falls back to in-process.
-2. It replays `initialize` and `notifications/initialized`, and swallows the replayed answer.
+2. It replays `initialize` and `notifications/initialized`, and swallows the replayed answer. A client of revision
+   2026-07-28 sends neither: its version and capabilities come with every request, so there is nothing to replay.
 3. It resends the requests that were in flight, once. Every tool is safe to repeat: the read tools, and
    `migrate_logs`, which is idempotent.
 

@@ -10,7 +10,7 @@ Estado por tarea: [IMPLEMENTATION-STATUS.md](IMPLEMENTATION-STATUS.md). Solo una
 | IV | LatticeCompress | IMPLEMENTING | COMP-03, 05, 06 y 08 |
 | V | LatticeQuery | NOT_STARTED | perfil; dos fases; paralelismo |
 | II | Escritura binaria nativa | RESEARCHING | perfil que demuestre que JSONL es el límite |
-| IX | MCP de nueva generación | RESEARCHING | adoptar 2026-07-28 |
+| IX | MCP de nueva generación | IMPLEMENTING | MCP-02 a 04. Hecha: MCP-01 (2026-07-28 sin sesión) |
 | VI | LatticeGraph | NOT_STARTED | |
 | VII | LatticeDiff | NOT_STARTED | |
 | VIII | LatticePattern | NOT_STARTED | solo eventos estructurados; sin plantillas de texto |

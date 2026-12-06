@@ -569,6 +569,125 @@ fn native_mcp_reads_only_its_bound_store() {
     }
 }
 
+#[test]
+fn native_mcp_serves_requests_without_a_session() {
+    let fixture = Fixture::new();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_latticelog"))
+        .arg("mcp")
+        .arg(&fixture.0)
+        .arg("--no-service")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let meta = |version: &str| {
+        json!({"io.modelcontextprotocol/protocolVersion": version,
+            "io.modelcontextprotocol/clientCapabilities": {},
+            "io.modelcontextprotocol/clientInfo": {"name": "test", "version": "1"}})
+    };
+    let request = |id: u64, method: &str, mut params: Value, meta: Value| {
+        params["_meta"] = meta;
+        json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})
+    };
+    let search = json!({"name": "search_events", "arguments": {"where": "seq >= 1", "limit": 1}});
+    let requests = [
+        request(1, "server/discover", json!({}), meta("2026-07-28")),
+        request(2, "tools/list", json!({}), meta("2026-07-28")),
+        request(3, "tools/call", search.clone(), meta("2026-07-28")),
+        request(
+            4,
+            "tools/call",
+            json!({"name": "no_such_tool"}),
+            meta("2026-07-28"),
+        ),
+        request(
+            5,
+            "tools/call",
+            json!({"name": "migrate_logs"}),
+            meta("2026-07-28"),
+        ),
+        request(6, "tools/list", json!({}), meta("1900-01-01")),
+        request(
+            7,
+            "tools/list",
+            json!({}),
+            json!({"io.modelcontextprotocol/protocolVersion": "2026-07-28"}),
+        ),
+        request(8, "ping", json!({}), meta("2026-07-28")),
+        // A client of an earlier revision on the same process still gets its handshake and plain results.
+        json!({"jsonrpc": "2.0", "id": 9, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}}),
+        json!({"jsonrpc": "2.0", "id": 10, "method": "tools/call", "params": search}),
+    ];
+    let mut input = child.stdin.take().unwrap();
+    for request in requests {
+        writeln!(input, "{request}").unwrap();
+    }
+    drop(input);
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let replies: Vec<Value> = String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(replies.len(), 10);
+    let discover = &replies[0]["result"];
+    assert_eq!(discover["resultType"], "complete");
+    assert_eq!(discover["supportedVersions"], json!(["2026-07-28"]));
+    assert!(discover["capabilities"]["tools"].is_object());
+    assert_eq!(discover["cacheScope"], "public");
+    assert!(discover["ttlMs"].as_u64().is_some());
+    assert_eq!(
+        discover["_meta"]["io.modelcontextprotocol/serverInfo"]["name"],
+        "latticelog"
+    );
+    let list = &replies[1]["result"];
+    assert_eq!(list["resultType"], "complete");
+    assert!(list["ttlMs"].as_u64().is_some());
+    assert_eq!(list["cacheScope"], "public");
+    let names: Vec<_> = list["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    assert!(names.contains(&"search_events") && !names.contains(&"migrate_logs"));
+    let call = &replies[2]["result"];
+    assert_eq!(call["resultType"], "complete");
+    assert_eq!(call["isError"], false);
+    assert_eq!(
+        call["structuredContent"]["events"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(replies[3]["error"]["code"], -32602);
+    // A known tool that cannot run here is a failed call, not a protocol error.
+    assert_eq!(replies[4]["result"]["isError"], true);
+    assert_eq!(replies[4]["result"]["resultType"], "complete");
+    assert_eq!(replies[5]["error"]["code"], -32022);
+    assert_eq!(
+        replies[5]["error"]["data"],
+        json!({"supported": ["2026-07-28"], "requested": "1900-01-01"})
+    );
+    assert_eq!(replies[6]["error"]["code"], -32602);
+    assert_eq!(replies[7]["error"]["code"], -32601);
+    assert_eq!(replies[8]["result"]["protocolVersion"], "2025-11-25");
+    let legacy = &replies[9]["result"];
+    assert!(legacy.get("resultType").is_none());
+    // The cursor holds the time of the request, so only the events are compared.
+    assert_eq!(
+        legacy["structuredContent"]["events"],
+        call["structuredContent"]["events"]
+    );
+}
+
 fn latticelog(args: &[&std::ffi::OsStr]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_latticelog"))
         .args(args)
