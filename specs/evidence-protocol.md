@@ -65,7 +65,17 @@ contributes separately to the response limit of the MCP server process.
 - All numbers are computed from data; there is no generated prose.
 - Groupings are labeled as fingerprints, never as causes; relations are explicit only (trace, operation,
   parent/child operation, correlation). Temporal proximity is never reported as a relation.
-- Log-originated text is listed in `trust.untrusted_fields`; Markdown fences it with a fence longer than any backtick
-  run it contains, so it cannot escape the code block.
+- Log-originated text is listed in `trust.untrusted_fields`: messages, bodies, attributes and exceptions, and also
+  event and service names, contexts, operation and correlation ids, and the summaries keyed by event or service.
+  Markdown fences it with a fence longer than any backtick run it contains, so it cannot escape the code block. A
+  fence keeps the format intact; it does not stop a model from following text inside it. The defence that holds is
+  that the server is read-only and has no actions.
+- Log text does not decide what is selected. Groups with equal counts are ordered by their last occurrence, not by
+  fingerprint, so a message cannot be written to push another group out of the top ones or to take the budget of a
+  context pack from another error. Strings longer than 4,096
+  UTF-16 units end with `…[truncated N chars]`; the export keeps the exact text.
+- `tests/injection.rs` checks these promises for every MCP read tool with a corpus of hostile text (overriding
+  instructions, fake roles and tool calls, forged protocol lines and references, fence breaks, false diagnoses,
+  terminal and Unicode tricks, long text).
 - Redaction applies to every output (secret schema fields and sensitive keys), in addition to producer redaction.
 - MCP v2 estimates tokens from UTF-8 bytes. Model-specific counts depend on the consumer's tokenizer.
