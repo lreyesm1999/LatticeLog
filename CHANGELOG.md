@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### MCP 2026-07-28
+
+- `latticelog mcp` speaks MCP 2026-07-28: no `initialize` and no session. Each request states its version and
+  capabilities in `_meta`; the server answers `server/discover`, adds `resultType` to its results and caching hints
+  (`ttlMs`, `cacheScope`) to `server/discover` and `tools/list`, and rejects an unknown revision with `-32022` and the
+  supported ones. An unknown tool is a protocol error (`-32602`) in that revision.
+- Clients of 2025-11-25, 2025-06-18 and 2025-03-26 keep their handshake and replies unchanged, on the same process.
+
 ### Queries read only the blocks that can match
 
 - A [block index](specs/block-index-v1.md) (`index/seg-*.lidx`) is written when a segment is sealed, recovered or

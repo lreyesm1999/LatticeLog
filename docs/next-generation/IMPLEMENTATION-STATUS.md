@@ -44,7 +44,7 @@ Prioridad P0–P3; complejidad S/M/L. Las cifras y sus condiciones están en [BE
 | INDEX-06 | Índice del segmento activo | P2 · M | INDEX-02 | consultas recientes sin escanear | NOT_STARTED |
 | QA-01 | cargo-fuzz sobre footer, bloque, `.lidx`, LLIB y lenguaje de consulta | P0 · M | — | 1 h por objetivo sin fallos; corpus en el repositorio | NOT_STARTED |
 | QA-02 | Comparar la copia del catálogo con sus bloques en `verify` (formato §3.6) | P2 · S | — | golden con bit cambiado | NOT_STARTED |
-| MCP-01 | MCP 2026-07-28 sin sesión, con compatibilidad anterior | P0 · M | — | prueba de ambas versiones | RESEARCHING |
+| MCP-01 | MCP 2026-07-28 sin sesión, con compatibilidad anterior | P0 · M | — | prueba de ambas versiones | PASSED (Linux) | las dos eras en un proceso; `server/discover`, `resultType`, `ttlMs`/`cacheScope`, −32022. Sin suite oficial de conformidad; sin suscripciones (`listChanged` es falso) |
 | MCP-02 | `explain_query_cost` y `get_evidence_delta` (estado en el token) | P1 · M | MCP-01 | nunca reenvía un `ref`; presupuesto acumulado | NOT_STARTED |
 | MCP-03 | Corpus de inyección (LogJack) como regresión | P1 · S | — | ningún texto de log fuera de campos no confiables | NOT_STARTED |
 | MCP-04 | Banco de investigación: tokens, llamadas y aciertos por incidente | P0 · L | — | verdad conocida de la carga sintética | NOT_STARTED |

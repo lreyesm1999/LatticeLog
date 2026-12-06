@@ -1,6 +1,7 @@
 # MCP: give Claude Code, Cursor, Claude Desktop or VS Code your logs
 
-`latticelog mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server over stdio. It lets a coding
+`latticelog mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server over stdio (revision
+2026-07-28 without a session, and 2025-11-25, 2025-06-18 and 2025-03-26 with `initialize`). It lets a coding
 agent list your log sources **by service name** and query them with the same tools as the CLI. It is read-only, with
 one exception you must ask for (`migrate_logs`, which writes a *new* source and never modifies the original files).
 LatticeLog runs no model; the agent does the reasoning, LatticeLog supplies the records and says what it covered.

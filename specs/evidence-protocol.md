@@ -32,7 +32,7 @@ Output is ordered by (time, sequence). Selection is deterministic: same store + 
 MCP `get_context_pack` and `get_trace` set `context_version: "2"` and keep the
 `latticelog.evidence.v1` envelope. The effective byte ceiling applies to the
 entire serialized `structuredContent`. The compatibility copy in `content`
-contributes separately to the MCP session's response limit.
+contributes separately to the response limit of the MCP server process.
 
 - `budget_bytes` ranges from 2,000 to 262,144. `budget_tokens` ranges from
   500 to 65,536 and estimates tokens as `ceil(UTF-8 bytes / 4)`. The smaller
@@ -52,8 +52,10 @@ contributes separately to the MCP session's response limit.
   Each page is a bounded selection. Per-page counts on resumed requests cover
   the sources that still have candidate windows. If the token exceeds the
   remaining budget or its size limit, coverage sets `continuation_omitted`.
-  The MCP session can reuse completed counts while the source files through
-  the watermark still match. A new session or changed files trigger a recount.
+  The MCP server process can reuse the completed counts of a token it issued
+  while the source files through the watermark still match. Another process or
+  changed files trigger a recount; the document is the same either way, so no
+  state outside the token decides an answer.
 - Explicit parent-operation edges are tagged `observed`, with their basis and
   references to the containing records. Multi-source merges retain source
   labels and deterministic ordering.

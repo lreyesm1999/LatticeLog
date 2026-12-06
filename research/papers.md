@@ -14,7 +14,7 @@ been reproduced here, and no result from them is a LatticeLog target.
 | 6 | LogPrism (arXiv 2601.17482) | 2026 | structure/variable correlation | no | preprint; its numbers changed between v1 and v2; no licence |
 | 7 | OpenTelemetry Logs Data Model | — | semantic model | applied | stable; `specs/otel-mapping.md` |
 | 8 | OTel semantic conventions for events | — | names/attributes | partially | still "Development", not stable; `exception.*`, `service.*` |
-| 9–10 | Model Context Protocol 2026-07-28 / tools | 2026 | tool interface | not yet | final and breaking (no sessions, no `initialize`); the adapter negotiates up to 2025-11-25 (MCP-01) |
+| 9–10 | Model Context Protocol 2026-07-28 / tools | 2026 | tool interface | not yet | final and breaking (no sessions, no `initialize`); the adapter serves it next to 2025-11-25 and earlier (MCP-01) |
 
 Loghub-2.0 is used from its Zenodo record (CC-BY-4.0); the licence in its GitHub repositories says research or academic
 use only, so no sample from GitHub is redistributed here.
