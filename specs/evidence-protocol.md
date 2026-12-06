@@ -60,6 +60,30 @@ contributes separately to the response limit of the MCP server process.
   references to the containing records. Multi-source merges retain source
   labels and deterministic ordering.
 
+## Delivery without repetition (`get_evidence_delta`)
+
+`get_evidence_delta` takes the arguments of `get_context_pack` (except `continuation_token`) plus `delivered_token` and
+`total_budget_bytes` (2,000 to 8 MiB, default 262,144; set by the first call of a chain).
+
+- The token is base64url JSON: `{version: 1, total, used, stores: {store_id: [[first_sequence, count], …]}}`. It is
+  the only state: the server keeps none, and the token is not tied to a scope, so a chain may change its filter, time
+  range or sources. It is not a security boundary: editing it only changes what its own holder receives. Tokens
+  over 64 KiB or listing more than 1,000,000 events are refused.
+- The selection is the context pack's, with the delivered events counted (`coverage.already_delivered`) but never put
+  in the timeline again. Groups and relations may still point to them by `ref`. `coverage.not_yet_delivered` counts the
+  candidates still to deliver.
+- Each reply costs its serialized size, delivery section included; `delivery.used_bytes` never exceeds
+  `total_budget_bytes`. A call's budget is the smaller of `budget_bytes` and what is left after room for the token.
+  When nothing useful fits, the reply sets `coverage.total_budget_exhausted` and costs nothing.
+- A chain covers the first 10,000 candidates of each scope (the context pack's window). Narrow the scope to go further.
+
+## Query cost (`explain_query_cost`, `latticelog.cost.v1`)
+
+Applies every pruning rule of a query (time and sequence ranges, block summaries, the segment id filter, the block
+index) and counts what would be read, without opening a record block: `segments_to_open`, `blocks_to_read`,
+`blocks_pruned` and `pruned_by`, `records_to_decode_at_most`, `bytes_to_read`, `index_bytes_read`. The query itself
+reads exactly these blocks when it is not stopped early by its limit (`tests/evidence_delta.rs` compares both).
+
 ## Guarantees
 
 - All numbers are computed from data; there is no generated prose.

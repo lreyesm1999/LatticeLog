@@ -10,6 +10,14 @@
   supported ones. An unknown tool is a protocol error (`-32602`) in that revision.
 - Clients of 2025-11-25, 2025-06-18 and 2025-03-26 keep their handshake and replies unchanged, on the same process.
 
+### MCP: deliveries without repetition and query costs
+
+- `get_evidence_delta` returns a context pack without the events already delivered in a chain of calls, within a
+  total budget for the chain. The state travels in `delivered_token`; the server keeps none, and the scope may change
+  between calls.
+- `explain_query_cost` says what a query would read (blocks, records at most, bytes, which index rules out what)
+  without reading an event. `LocalStore::cost` gives the same from the library.
+
 ### Hostile log text
 
 - Evidence and search documents list every field a log writer controls in `trust.untrusted_fields`: event and service

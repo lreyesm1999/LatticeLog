@@ -158,7 +158,7 @@ fn requests(count: usize) -> Vec<(String, Value)> {
         ("search_events".to_owned(), json!({"limit": 200})),
         (
             "search_events errors".to_owned(),
-            json!({"where": "severity_number >= 17", "limit": 200}),
+            json!({"where": "severity >= 17", "limit": 200}),
         ),
         ("get_related_events".to_owned(), json!({"ref": "1"})),
         ("get_error_groups".to_owned(), json!({"top": 200})),
@@ -167,6 +167,11 @@ fn requests(count: usize) -> Vec<(String, Value)> {
             json!({"trace_id": TRACE, "budget_bytes": budget}),
         ),
         ("get_event_schema".to_owned(), json!({})),
+        ("explain_query_cost".to_owned(), json!({"where": "severity >= 17"})),
+        (
+            "get_evidence_delta".to_owned(),
+            json!({"budget_bytes": budget, "max_events": 200}),
+        ),
         ("get_overview".to_owned(), json!({})),
     ];
     // A budget that holds only part of the errors: what goes in must not depend on what the text says.
@@ -362,6 +367,15 @@ fn hostile_log_text_stays_data() {
     let dir = store(&payloads);
     let before = snapshot(&dir.0);
     let results = ask(&dir.0, payloads.len());
+    // The queries select what they should, so that the checks below look at real documents.
+    let errors = results
+        .iter()
+        .find(|(label, _)| label == "search_events errors")
+        .unwrap();
+    assert_eq!(
+        errors.1["events"].as_array().unwrap().len(),
+        payloads.len().div_ceil(2)
+    );
     let mut undeclared = Vec::new();
     let mut found = vec![false; payloads.len()];
     let expected: Vec<_> = payloads.iter().map(|payload| shown(payload)).collect();

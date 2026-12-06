@@ -72,6 +72,8 @@ VS Code files use a top-level `"servers"` key instead of `"mcpServers"`; `mcp in
 | `get_related_events` | Events explicitly related (same trace, operation, parent/child, correlation id); never "nearby in time" |
 | `get_error_groups` | Errors grouped by deterministic fingerprint, with counts and sample refs |
 | `get_context_pack` | A budgeted evidence pack: errors first, then bounds, warnings, neighbours, samples |
+| `get_evidence_delta` | The same pack without the events already delivered in a chain of calls, within a total budget for the chain |
+| `explain_query_cost` | What a query would read (blocks, records at most, bytes) and which index rules out what; reads no event |
 | `get_event_schema` | Declared event contracts: ids, names, field types, sensitivity |
 | `get_overview` | Counts by severity, event and service, plus top error groups |
 | `preview_migration` | What converting a text/JSON log file would keep (read-only) |
@@ -91,6 +93,11 @@ for counts and groups, `"investigation"` for a selected timeline, or
 and `max_groups` narrow the selection. If coverage returns a
 `continuation_token`, repeat the same request with that token to inspect the
 next candidate window. See the [evidence protocol](../../specs/evidence-protocol.md).
+
+To investigate step by step without paying twice for the same events, use `get_evidence_delta` and pass each reply's
+`delivery.delivered_token` to the next call. The scope may change between calls (first the errors, then a trace, then
+everything): an event already delivered is never put in a timeline again, and `total_budget_bytes` (default 256 KiB)
+caps the whole chain. Before a broad query, `explain_query_cost` says how many blocks and bytes it would read.
 
 In your editor's agent chat, for example:
 

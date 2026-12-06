@@ -120,6 +120,32 @@ const TOOLS: &[Tool] = &[
         required: &[],
     },
     Tool {
+        name: "get_evidence_delta",
+        description: "Like get_context_pack, without the events already delivered in this chain of calls, within total_budget_bytes for the whole chain. Pass the delivered_token of each reply to the next call; the scope may change between calls. No state is kept by the server.",
+        fields: &[
+            SOURCE,
+            WHERE,
+            SINCE,
+            UNTIL,
+            TRACE,
+            BUDGET,
+            TOKENS,
+            MAX_EVENTS,
+            MAX_GROUPS,
+            DETAIL,
+            INCLUDE_EVIDENCE,
+            ("delivered_token", "string"),
+            ("total_budget_bytes", "integer"),
+        ],
+        required: &[],
+    },
+    Tool {
+        name: "explain_query_cost",
+        description: "Estimate what a query would read (segments, blocks, records at most, stored bytes) and which index rules out what, from directories, footers and block indexes only. Reads no event.",
+        fields: &[SOURCE, WHERE, SINCE, UNTIL, TRACE],
+        required: &[],
+    },
+    Tool {
         name: "get_event_schema",
         description: "List declared event schemas and sensitivity.",
         fields: &[SOURCE],
@@ -456,7 +482,11 @@ fn call_catalog(
         return Err(Error::usage("a bare event sequence requires one source"));
     }
     let top = number(&args["top"], 200).unwrap_or(if name == "get_overview" { 10 } else { 20 });
-    if matches!(name, "get_context_pack" | "get_trace") && args["trace_id"].is_string() {
+    if matches!(
+        name,
+        "get_context_pack" | "get_trace" | "get_evidence_delta" | "explain_query_cost"
+    ) && args["trace_id"].is_string()
+    {
         let id = text("trace_id");
         if id.len() != 32
             || !id.bytes().all(|b| b.is_ascii_hexdigit())
@@ -472,7 +502,13 @@ fn call_catalog(
         };
     }
     if matches!(name, "get_context_pack" | "get_trace") {
-        return mcp_context::context(&selected, scope, args, name == "get_trace", censuses);
+        return mcp_context::context(&selected, scope, args, name == "get_trace", censuses, None);
+    }
+    if name == "get_evidence_delta" {
+        return mcp_context::delta(&selected, scope, args, censuses);
+    }
+    if name == "explain_query_cost" {
+        return cost(&selected, scope);
     }
     let bytes = AtomicUsize::new(0);
     let loaded = mcp_query::map_sources(&selected, |entry| {
@@ -547,6 +583,39 @@ fn call_catalog(
         document["coverage"]["partial_reason"] = json!(reasons.join(", "));
     }
     Ok(document)
+}
+
+/// `explain_query_cost`: each source's estimate, and their sum.
+fn cost(selected: &[&Source], scope: Selection) -> Result<Value, Error> {
+    let loaded = mcp_query::map_sources(selected, |source| -> Result<Value, Error> {
+        if !source.has_store() {
+            return Ok(json!({"source": source.name, "unavailable": "nothing indexed yet"}));
+        }
+        let store = match LocalStore::open(&source.store) {
+            Ok(store) => store,
+            Err(error) => {
+                return Ok(json!({"source": source.name, "unavailable": error.to_string()}));
+            }
+        };
+        let mut document = store.cost(scope.clone())?;
+        document["source"] = json!(source.name);
+        Ok(document)
+    });
+    let mut sources = Vec::new();
+    let mut total = serde_json::Map::new();
+    for document in loaded {
+        let document = document?;
+        for (key, value) in document["estimate"].as_object().into_iter().flatten() {
+            if let Some(value) = value.as_u64() {
+                let sum = total.get(key).and_then(Value::as_u64).unwrap_or(0) + value;
+                total.insert(key.clone(), json!(sum));
+            }
+        }
+        sources.push(document);
+    }
+    Ok(
+        json!({"format": "latticelog.cost.v1", "filter": scope.filter, "sources": sources, "total": total}),
+    )
 }
 
 fn number(value: &Value, max: usize) -> Option<usize> {
