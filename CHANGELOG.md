@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.3.0-alpha.2 — 2026-12-07
+
+Console fixes and a `serde_json` security update. No format or API change since 0.3.0-alpha.1.
+
 ### Dependencies
 
 - `serde_json` 1.0.157 in the engine, the Rust SDK and the fuzz targets, for RUSTSEC-2026-0649 and RUSTSEC-2026-0650
@@ -14,6 +18,14 @@
 - Stack traces wrap long lines instead of cutting them at the right edge.
 - Attributes whose value is `null` are left out of the Attributes table and of the event list's summary text. Raw JSON
   still shows them.
+
+### Console: folders named after their project
+
+- The Sources explorer names a root or a migrated log folder after the last part of its path that says something,
+  skipping generic log folder names (`var`, `latticelog`, `logs`, …): `D:\work\orders\var\latticelog` shows as
+  `orders` instead of `latticelog`. When two folders still share a name, each shows the nearest parent folder where
+  their paths differ (`platform-api · Desktop`, `platform-api · work`); a git worktree shows its project. The full path
+  is still the row's tooltip.
 
 ## 0.3.0-alpha.1 — 2026-12-07
 

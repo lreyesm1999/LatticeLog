@@ -1086,13 +1086,15 @@ function buildTree() {
     folder.sources.push(s);
     locOf.set(s.name, folder);
   }
+  nameFolders([...nodes.values()].filter((n) => n.top));
+  if (nodes.has("migrated")) nameFolders([...nodes.get("migrated").children.values()]);
   ex.nodes = nodes;
   ex.locOf = locOf;
   // Per-source text used by every sort, search and row, computed once per source list instead of per call.
   ex.derived = new Map();
   for (const s of state.sources) {
     const parts = [];
-    for (let n = locOf.get(s.name); n; n = n.parent) parts.unshift(n.label);
+    for (let n = locOf.get(s.name); n; n = n.parent) parts.unshift(folderName(n));
     const loc = parts.join(" › ");
     ex.derived.set(s.name, { loc, time: s.last_time, last: s.last_time ? toMs(s.last_time) : null, hay: [s.name, s.service, s.environment, s.path, kindLabel(s), loc, ...(s.migrated_from || [])].filter(Boolean).join(" ").toLowerCase() });
   }
@@ -1104,6 +1106,52 @@ function buildTree() {
   for (let n = nodes.get(ex.node); n; n = n.parent) ex.open.add(n.id);
   for (const n of nodes.values()) if (n.top) ex.open.add(n.id);
 }
+
+// Log folders end alike (var\latticelog, logs), so the last segment of the path names nothing.
+const GENERIC_DIRS = new Set(["var", "log", "logs", "latticelog", ".latticelog", "data", "tmp", "temp", "services", ".claude", "worktrees"]);
+const genericDir = (part) => GENERIC_DIRS.has(part.toLowerCase()) || /^[a-z]:$/i.test(part);
+
+/**
+ * Name sibling folders after the last segment of their path that is not a generic log folder name
+ * (D:\work\orders\var\latticelog → "orders"). When two still share a name, each gets a hint: its nearest parent folder
+ * that the others do not have at the same place (D:\work\orders and C:\old\orders → "orders · work", "orders · old").
+ */
+function nameFolders(list) {
+  const named = [];
+  for (const n of list) {
+    const parts = n.path ? pathParts(n.path) : [];
+    if (!parts.length) continue;
+    let i = parts.length - 1;
+    while (i > 0 && genericDir(parts[i])) i--;
+    if (genericDir(parts[i])) i = parts.length - 1;
+    n.label = parts[i];
+    n.hint = "";
+    // A git worktree (…\orders\.claude\worktrees\fix-x) is known by its project.
+    if (i > 1 && parts[i - 1].toLowerCase() === "worktrees") {
+      for (let j = i - 2; j >= 0; j--) if (!genericDir(parts[j])) { n.hint = parts[j]; break; }
+    }
+    named.push({ n, parts, i });
+  }
+  const groups = new Map();
+  for (const x of named) {
+    const key = x.n.label.toLowerCase();
+    groups.set(key, [...(groups.get(key) || []), x]);
+  }
+  for (const group of groups.values()) {
+    if (group.length < 2 || new Set(group.map((x) => x.n.hint.toLowerCase())).size === group.length) continue;
+    for (const x of group) {
+      x.n.hint = "";
+      for (let up = 1; up <= x.i; up++) {
+        const part = x.parts[x.i - up];
+        if (genericDir(part) && x.i - up > 0) continue;
+        const shared = group.some((y) => y !== x && (y.parts[y.i - up] || "").toLowerCase() === part.toLowerCase());
+        if (!shared) { x.n.hint = part; break; }
+      }
+      if (!x.n.hint) x.n.hint = dirOf(x.n.path);
+    }
+  }
+}
+const folderName = (n) => (n.hint ? `${n.label} · ${n.hint}` : n.label);
 
 function aggregate(node) {
   if (node.agg) return node.agg;
@@ -1159,7 +1207,7 @@ const SORTS = {
   last: (a, b) => (lastMs(a) || 0) - (lastMs(b) || 0),
 };
 const FOLDER_SORTS = {
-  name: (a, b) => COLL.compare(a.label, b.label),
+  name: (a, b) => COLL.compare(folderName(a), folderName(b)),
   records: (a, b) => aggregate(a).records - aggregate(b).records,
   bytes: (a, b) => aggregate(a).bytes - aggregate(b).bytes,
   last: (a, b) => (aggregate(a).newest || 0) - (aggregate(b).newest || 0),
@@ -1258,7 +1306,7 @@ function nameCell(iconEl, name, sub, dotKind, dotTitle) {
 function folderRow(f, i) {
   const a = aggregate(f);
   return h("tr", { class: "folder", "data-i": i, onclick: () => selectRow(i), ondblclick: () => goFolder(f.id), title: f.title },
-    nameCell(icon(f.icon, "k-folder"), f.label, `${num(a.sources)} source${a.sources === 1 ? "" : "s"}${a.live ? ` · ${a.live} active` : ""}`, a.live ? "live" : null, a.live ? `${a.live} active source(s)` : null),
+    nameCell(icon(f.icon, "k-folder"), folderName(f), `${num(a.sources)} source${a.sources === 1 ? "" : "s"}${a.live ? ` · ${a.live} active` : ""}`, a.live ? "live" : null, a.live ? `${a.live} active source(s)` : null),
     h("td", { class: "loc" }),
     h("td", { class: "type muted", text: "Folder" }),
     h("td", { class: "num", text: a.records ? num(a.records) : "" }),
@@ -1330,7 +1378,7 @@ function renderCrumbs() {
   chain.forEach((n, i) => {
     if (i) parts.push(icon("chevron", "sep"));
     const last = i === chain.length - 1;
-    parts.push(h("button", { type: "button", class: "crumb" + (last ? " here" : ""), title: n.title, onclick: () => goFolder(n.id) }, i === 0 ? icon(n.icon) : null, n.label));
+    parts.push(h("button", { type: "button", class: "crumb" + (last ? " here" : ""), title: n.title, onclick: () => goFolder(n.id) }, i === 0 ? icon(n.icon) : null, folderName(n)));
   });
   box.replaceChildren(...parts);
   $("ex-up").disabled = !chain.length || !chain[chain.length - 1].parent;
@@ -1345,7 +1393,7 @@ function renderTree() {
     const row = h("div", { class: "tn" + (ex.node === node.id && !ex.filter.trim() ? " active" : ""), role: "treeitem", tabindex: "0", title: node.title, "aria-expanded": kids.length ? String(open) : null,
       onclick: () => goFolder(node.id), onkeydown: (ev) => { if (ev.key === "Enter") goFolder(node.id); else if (ev.key === "ArrowRight" && kids.length && !open) toggleOpen(node.id); else if (ev.key === "ArrowLeft" && open) toggleOpen(node.id); } },
     kids.length ? h("button", { type: "button", class: "tw" + (open ? " open" : ""), tabindex: "-1", "aria-label": open ? "Collapse" : "Expand", onclick: (ev) => { ev.stopPropagation(); toggleOpen(node.id); } }, icon("chevron")) : h("span", { class: "tw" }),
-    icon(node.icon, "k-" + node.icon), h("span", { class: "tl", text: node.label }), h("span", { class: "tc", text: a.sources ? num(a.sources) : "" }));
+    icon(node.icon, "k-" + node.icon), h("span", { class: "tl" }, node.label, node.hint ? h("span", { class: "th", text: node.hint }) : null), h("span", { class: "tc", text: a.sources ? num(a.sources) : "" }));
     row.style.paddingLeft = `${6 + depth * 14}px`;
     const out = [row];
     if (open) for (const k of kids) out.push(...item(k, depth + 1));
@@ -1353,7 +1401,7 @@ function renderTree() {
   };
   const tops = [...ex.nodes.values()].filter((n) => n.top);
   const order = (n) => (n.id.startsWith("loc:") ? 0 : n.id.startsWith("proj:") ? 1 : n.id === "migrated" ? 2 : 3);
-  tops.sort((a, b) => order(a) - order(b) || COLL.compare(a.label, b.label));
+  tops.sort((a, b) => order(a) - order(b) || COLL.compare(folderName(a), folderName(b)));
   const section = (title, nodes) => nodes.length ? [h("div", { class: "tsec", text: title }), ...nodes.flatMap((n) => item(n, 0))] : [];
   tree.replaceChildren(
     ...section("Quick access", ["all", "pinned", "recent"].map((id) => ex.nodes.get(id))),
@@ -1386,7 +1434,7 @@ function renderPreview() {
   const a = ex.filter.trim() ? null : aggregate(node);
   if (!a) { box.replaceChildren(h("p", { class: "muted small pv-hint", text: "Select a source to see its details." })); return; }
   box.replaceChildren(...[
-    h("div", { class: "pv-head" }, h("div", { class: "pv-icon" }, icon(node.icon)), h("div", { class: "pv-title" }, h("h2", { text: node.label }), h("span", { class: "muted small", text: node.virtual ? "Collection" : "Folder" }))),
+    h("div", { class: "pv-head" }, h("div", { class: "pv-icon" }, icon(node.icon)), h("div", { class: "pv-title" }, h("h2", { text: folderName(node) }), h("span", { class: "muted small", text: node.virtual ? "Collection" : "Folder" }))),
     r?.type === "folder" ? h("div", { class: "pv-actions" }, h("button", { type: "button", class: "primary", onclick: () => goFolder(node.id) }, "Open folder")) : null,
     h("div", { class: "pv-cards" },
       miniStat("Sources", num(a.sources)), miniStat("Active now", num(a.live)),

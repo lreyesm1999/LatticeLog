@@ -478,6 +478,7 @@ table.plain tbody tr:hover { background: var(--surface-2); }
 .tn .ic.k-star { color: #e0a800; }
 .tn .ic.k-migrated { color: var(--migrated); }
 .tn .tl { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tn .th { margin-left: 6px; font-size: 11px; font-weight: 400; color: var(--muted); }
 .tn .tc { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; background: var(--surface-3); border-radius: 999px; padding: 0 7px; }
 .tn .tc:empty { display: none; }
 .tn.active .tc { background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent); }
