@@ -1806,6 +1806,18 @@ pub fn ensure_running(
     timeout: Duration,
     log: &mut dyn FnMut(&str),
 ) -> Option<Endpoint> {
+    ensure_running_on(layout, None, timeout, log)
+}
+
+/// [`ensure_running`], with the port a service it starts listens on (`None`: the default port). A service that
+/// already runs is returned on whatever port it has. A port also bypasses the service registered with the OS,
+/// which listens where its registration says.
+pub fn ensure_running_on(
+    layout: &Layout,
+    port: Option<u16>,
+    timeout: Duration,
+    log: &mut dyn FnMut(&str),
+) -> Option<Endpoint> {
     match probe(layout) {
         Probe::Running(endpoint) => return Some(endpoint),
         Probe::Refused(endpoint) => {
@@ -1824,8 +1836,9 @@ pub fn ensure_running(
         timeout.as_secs()
     ));
     // Registered with the OS (Task Scheduler, systemd, launchd): start it there, outside this process tree. The
-    // registered service uses the per-user default folders, so callers pointed elsewhere start their own.
+    // registered service uses the per-user default folders and port, so callers pointed elsewhere start their own.
     if !layout.explicit
+        && port.is_none()
         && let Ok(registration) =
             crate::registration::Registration::for_this_user(None, layout.data.clone())
         && let Some(method) = registration.detect()
@@ -1838,7 +1851,7 @@ pub fn ensure_running(
             return Some(endpoint);
         }
     }
-    if let Err(error) = spawn_detached(layout) {
+    if let Err(error) = spawn_detached(layout, port) {
         log(&format!("could not start the LatticeLog service ({error})"));
         return None;
     }
@@ -1846,24 +1859,28 @@ pub fn ensure_running(
 }
 
 /// Starts `latticelog service run` outside the caller's standard streams: a shim's stdin and stdout belong to the
-/// MCP client and must not be inherited by a process that outlives it.
-pub fn spawn_detached(layout: &Layout) -> io::Result<()> {
+/// MCP client and must not be inherited by a process that outlives it. `port`: `--port` for it (`None`: the default).
+pub fn spawn_detached(layout: &Layout, port: Option<u16>) -> io::Result<()> {
     let exe = std::env::current_exe()?;
     // The windowless copy may be missing for a moment while another client refreshes it: fall back to this exe.
     match crate::registration::windowless_copy(&exe) {
         Some(copy) if copy != exe => {
-            spawn_service(&copy, layout).or_else(|_| spawn_service(&exe, layout))
+            spawn_service(&copy, layout, port).or_else(|_| spawn_service(&exe, layout, port))
         }
-        _ => spawn_service(&exe, layout),
+        _ => spawn_service(&exe, layout, port),
     }
 }
 
-fn spawn_service(exe: &Path, layout: &Layout) -> io::Result<()> {
+fn spawn_service(exe: &Path, layout: &Layout, port: Option<u16>) -> io::Result<()> {
     use std::process::{Command, Stdio};
     let mut command = Command::new(exe);
     command
         .args(["service", "run", "--config-dir"])
-        .arg(&layout.config)
+        .arg(&layout.config);
+    if let Some(port) = port {
+        command.arg("--port").arg(port.to_string());
+    }
+    command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())

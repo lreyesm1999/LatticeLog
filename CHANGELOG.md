@@ -233,6 +233,12 @@ Console fixes and a `serde_json` security update. No format or API change since 
   `orders` instead of `latticelog`. When two folders still share a name, each shows the nearest parent folder where
   their paths differ (`platform-api · Desktop`, `platform-api · work`); a git worktree shows its project. The full path
   is still the row's tooltip.
+### Fixes
+
+- `latticelog service start --port N` and `service restart --port N` start the service on port N. The port was
+  ignored and the service came up on 7462 (or on a random port when 7462 was taken). A port also bypasses the service
+  registered with the OS, which listens on its own port; `start` with a port while a service already runs elsewhere
+  leaves it there and prints the `restart --port` that moves it.
 
 ## 0.3.0-alpha.1 — 2026-12-07
 
