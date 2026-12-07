@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.3.0-alpha.1 — 2026-12-07
+
+**Compatibility:** stores that receive records through `latticelog-server` now write segments in format 0.4 (compact
+ingest contexts, below). Earlier versions refuse to open them. Stores written by earlier versions are read as they are.
+The Rust SDK's API is unchanged; depend on it with `tag = "v0.3.0-alpha.1"` (see `sdks/rust/README.md`).
+
 ### Compact ingest contexts (format 0.4)
 
 - Each ingested batch records its producer and first sequence number (the deduplication cursors) as a context. New
