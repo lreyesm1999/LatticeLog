@@ -28,13 +28,17 @@ use std::{
 
 mod backup;
 mod encoding;
+#[cfg(test)]
+mod level_curve;
 mod recovery;
+mod repair;
 mod rewrite;
 pub mod sidecar;
 
 pub use backup::*;
 use encoding::*;
 use recovery::*;
+pub use repair::*;
 pub use rewrite::*;
 
 #[derive(Clone, Copy)]
@@ -175,31 +179,85 @@ impl ReadSnapshot {
 
 /// Adjacent sealed segments that fit the target together, and single ones whose blocks are small.
 pub fn plan_compaction(snapshot: &Snapshot, target: u64) -> Result<Vec<Vec<Arc<Segment>>>> {
-    let worthwhile = |group: &[Arc<Segment>]| {
-        group.len() > 1 || group.first().is_some_and(|segment| segment.fragmented())
-    };
-    let mut groups = Vec::new();
-    let mut current = Vec::new();
-    let mut size = 0u64;
-    for segment in snapshot.segments.iter().filter(|segment| segment.sealed) {
-        let bytes = fs::metadata(&segment.path)?.len();
-        if size.saturating_add(bytes) > target {
-            if worthwhile(&current) {
-                groups.push(std::mem::take(&mut current));
-            } else {
-                current.clear();
+    let sealed: Vec<_> = snapshot
+        .segments
+        .iter()
+        .filter(|segment| segment.sealed)
+        .collect();
+    let sizes = sealed
+        .iter()
+        .map(|segment| Ok((fs::metadata(&segment.path)?.len(), segment.fragmented())))
+        .collect::<Result<Vec<_>>>()?;
+    Ok(compaction_groups(&sizes, target)
+        .into_iter()
+        .map(|range| {
+            sealed[range]
+                .iter()
+                .map(|segment| Arc::clone(segment))
+                .collect()
+        })
+        .collect())
+}
+
+/// A group is merged only when its largest segment is at most this many times the rest together (COMP-05).
+const LARGEST_TO_REST: u64 = 2;
+
+/// Which consecutive segments to merge, given their sizes and whether each is fragmented. Segments are taken in order
+/// up to `target` bytes; within that window, a segment larger than `LARGEST_TO_REST` times the others together is left
+/// alone and splits the window. A merge therefore makes its largest input at least 1.5 times bigger, so a byte is
+/// rewritten at most about log1.5(target / smallest segment) times, instead of once for every small segment that
+/// arrives next to a large one. A fragmented segment on its own is rewritten to merge its blocks.
+pub(super) fn compaction_groups(sizes: &[(u64, bool)], target: u64) -> Vec<std::ops::Range<usize>> {
+    fn split(
+        sizes: &[(u64, bool)],
+        range: std::ops::Range<usize>,
+        groups: &mut Vec<std::ops::Range<usize>>,
+    ) {
+        match range.len() {
+            0 => {}
+            1 => {
+                if sizes[range.start].1 {
+                    groups.push(range);
+                }
             }
+            _ => {
+                let window = &sizes[range.clone()];
+                let total: u64 = window.iter().map(|size| size.0).sum();
+                let (at, largest) = window
+                    .iter()
+                    .enumerate()
+                    .max_by_key(|(i, size)| (size.0, std::cmp::Reverse(*i)))
+                    .map(|(i, size)| (range.start + i, size.0))
+                    .unwrap();
+                if largest <= (total - largest).saturating_mul(LARGEST_TO_REST) {
+                    groups.push(range);
+                } else {
+                    split(sizes, range.start..at, groups);
+                    if sizes[at].1 {
+                        groups.push(at..at + 1);
+                    }
+                    split(sizes, at + 1..range.end, groups);
+                }
+            }
+        }
+    }
+    let mut groups = Vec::new();
+    let mut start = 0;
+    let mut size = 0u64;
+    for (i, &(bytes, _)) in sizes.iter().enumerate() {
+        if size.saturating_add(bytes) > target {
+            split(sizes, start..i, &mut groups);
+            start = i;
             size = 0;
         }
-        if bytes <= target {
-            current.push(segment.clone());
+        if bytes > target {
+            start = i + 1;
+        } else {
             size += bytes;
         }
     }
-    if worthwhile(&current) {
-        groups.push(current);
-    }
-    Ok(groups)
+    split(sizes, start..sizes.len(), &mut groups);
+    groups
 }
 
 pub fn plan_retention<'a>(

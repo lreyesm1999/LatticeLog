@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+### Compaction rewrites less
+
+- Compaction no longer rewrites a large segment to absorb a few small ones next to it: a group is merged only when its
+  largest segment is at most twice the others together. In a simulation of a steady stream of small segments, bytes
+  written by compaction per byte ingested drop from 15.1 to 3.6; segments end up smaller on average (about 90 MB
+  instead of about 255 MB with the default 256 MB target).
+
+### Assisted repair
+
+- `latticelog repair <dir>` handles an active segment with damage followed by complete blocks, which the store refuses
+  to open. Without `--confirm` nothing changes: it reports the blocks a repair keeps, the stretches it loses, the
+  missing sequence numbers and the records lost, and exits with 3. With `--confirm`, the readable blocks stay as they
+  are, with their sequence numbers, and the original file goes to `recovered/`. A block that needs catalog entries
+  from the damaged bytes is lost rather than kept with the wrong context.
+
+### Smaller blocks on write
+
+- Ingest and import compress blocks at DEFLATE level 2 instead of 1: about 11 % fewer bytes on Loghub-2.0 and on the
+  synthetic workload, for about 4 % more import CPU. Freshly written Loghub stores go from 10.6 % above to 1.7 % below
+  JSONL + zstd-3. Compaction keeps its policy's level. Same format, same dependency (`miniz_oxide`).
+
 ### Writer goes on after a full disk
 
 - An append that fails to write (for example on a full disk) is undone, in memory and in the segment file, and the
