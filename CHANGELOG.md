@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Console: folders named after their project
+
+- The Sources explorer names a root or a migrated log folder after the last part of its path that says something,
+  skipping generic log folder names (`var`, `latticelog`, `logs`, …): `D:\work\orders\var\latticelog` shows as
+  `orders` instead of `latticelog`. When two folders still share a name, each shows the nearest parent folder where
+  their paths differ (`platform-api · Desktop`, `platform-api · work`); a git worktree shows its project. The full path
+  is still the row's tooltip.
+
 ## 0.3.0-alpha.1 — 2026-12-07
 
 **Compatibility:** stores that receive records through `latticelog-server` now write segments in format 0.4 (compact
