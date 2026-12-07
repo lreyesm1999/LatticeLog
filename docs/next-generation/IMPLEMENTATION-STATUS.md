@@ -42,7 +42,7 @@ Prioridad P0–P3; complejidad S/M/L. Las cifras y sus condiciones están en [BE
 | INDEX-04 | Planificador con historial de consultas | P2 · L | INDEX-02 | gana al presupuesto fijo en una carga real | NOT_STARTED |
 | INDEX-05 | `CONTAINS`: filtro de n-gramas por bloque | P1 · L | INDEX-02 | ≤ 5 % de espacio y ≥ 80 % de bloques descartados en términos raros; plegado no más fino que el predicado | RESEARCHING |
 | INDEX-06 | Índice del segmento activo | P2 · M | INDEX-02 | consultas recientes sin escanear | PASSED (Linux) | Las consultas sobre el segmento activo usan el índice por bloque que su escritor ya construye en memoria; cada lector solo analiza los bloques nuevos. 1 M de registros en 20.000 bloques activos: traza 136 → 3,4 ms, 20.000 → 154 bloques leídos; mantenerlo al día cuesta 0,07 ms por 1.000 appends. Mismas respuestas que el escaneo completo |
-| QA-01 | cargo-fuzz sobre footer, bloque, `.lidx`, LLIB y lenguaje de consulta | P0 · M | — | 1 h por objetivo sin fallos; corpus en el repositorio | NOT_STARTED |
+| QA-01 | cargo-fuzz sobre footer, bloque, `.lidx`, LLIB y lenguaje de consulta | P0 · M | — | 1 h por objetivo sin fallos; corpus en el repositorio | VALIDATING | Seis objetivos, semillas en el repositorio y en la CI. En el equipo de referencia, cinco caídas no reproducibles dentro de libFuzzer, con la máquina inestable (BENCHMARKS §5); la hora por objetivo se corre en GitHub Actions |
 | QA-02 | Comparar la copia del catálogo con sus bloques en `verify` (formato §3.6) | P2 · S | — | golden con bit cambiado | PASSED (Linux) | `CatalogMismatch` (bloque Context cambiado con sus CRC rehechos) y `CorruptCatalogBlock` (CRC roto), sin registros perdidos, en el almacén y en un fichero suelto (`tests/catalog_copy.rs`). Encontró dos fallos: un escaneo completo de un segmento sellado no usaba la copia, y un bloque de catálogo dañado ocultaba el segmento entero a `verify`; y los avisos escribían el nombre del fichero como `{"Unix": [bytes]}` |
 | MCP-01 | MCP 2026-07-28 sin sesión, con compatibilidad anterior | P0 · M | — | prueba de ambas versiones | PASSED (Linux) | las dos eras en un proceso; `server/discover`, `resultType`, `ttlMs`/`cacheScope`, −32022. Sin suite oficial de conformidad; sin suscripciones (`listChanged` es falso) |
 | MCP-02 | `explain_query_cost` y `get_evidence_delta` (estado en el token) | P1 · M | MCP-01 | nunca reenvía un `ref`; presupuesto acumulado | PASSED (Linux) | una cadena entrega los 600 eventos una vez cada uno sin pasar del total; el coste coincide bloque a bloque con lo que lee la consulta en 6 filtros. Los grupos pueden volver a citar un `ref` entregado; ventana de 10 000 candidatos por alcance |
@@ -54,9 +54,9 @@ Prioridad P0–P3; complejidad S/M/L. Las cifras y sus condiciones están en [BE
 | DIFF-01 | Normalización versionada y primera divergencia entre dos trazas | P1 · L | GRAPH-01 | determinista; casos con relojes y trazas incompletas | NOT_STARTED |
 | PAT-01 | Grafo de sucesión directa por operación y su comparación | P2 · L | DIFF-01 | cambio A→F detectado y cuantificado con ejemplos | NOT_STARTED |
 | BIN-01 | Perfil de la ingesta JSONL y prueba de LLIB binario | P1 · M | — | ≥ 2× menos CPU por evento o se descarta | RESEARCHING |
-| PKG-01 | Paquetes en registros | P2 · M | decisión del propietario | | DEFERRED |
+| PKG-01 | Paquetes en registros | P2 · M | decisión del propietario | | IMPLEMENTING | PHP: Packagist aprobado por el propietario el 2026-12-06, como `latticelog/latticelog` desde el espejo `lreyesm1999/latticelog-php` (`php-package.yml`). PyPI, crates.io y npm siguen pendientes |
 
 ## Pendiente del propietario
 
 - Alcance de LatticePattern: por ahora solo eventos estructurados, sin minería de plantillas de texto.
-- Publicación de paquetes (PKG-01) y medidas en una máquina estable.
+- Publicación de paquetes en PyPI, crates.io y npm (PKG-01; Packagist ya decidido) y medidas en una máquina estable.

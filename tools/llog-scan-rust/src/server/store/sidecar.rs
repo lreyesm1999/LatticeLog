@@ -318,20 +318,7 @@ impl Builder {
         }
         wire::var(&mut body, self.count);
         body.extend_from_slice(&self.blocks);
-        let mut file = Vec::with_capacity(HEADER + body.len());
-        file.extend_from_slice(MAGIC);
-        file.extend(VERSION.to_le_bytes());
-        file.extend([HASHES, 0]);
-        file.extend(segment.id.to_le_bytes());
-        file.extend(segment.length.to_le_bytes());
-        file.extend(segment.created.to_le_bytes());
-        file.extend(segment.footer_crc.to_le_bytes());
-        file.extend((body.len() as u32).to_le_bytes());
-        file.extend(crc32fast::hash(&body).to_le_bytes());
-        let crc = crc32fast::hash(&file);
-        file.extend(crc.to_le_bytes());
-        file.extend(body);
-        file
+        wrap(segment, body)
     }
 
     /// Writes the index of a sealed segment. It is not synchronized: a torn file fails its checksum and is ignored.
@@ -856,6 +843,24 @@ pub fn check(snapshot: &Snapshot) -> Result<Value> {
     Ok(
         json!({"format": "latticelog.index.v1", "valid": valid, "missing": missing, "different": different}),
     )
+}
+
+/// A block index file: the header that ties `body` to `segment`, then `body`.
+pub(super) fn wrap(segment: &Segment, body: Vec<u8>) -> Vec<u8> {
+    let mut file = Vec::with_capacity(HEADER + body.len());
+    file.extend_from_slice(MAGIC);
+    file.extend(VERSION.to_le_bytes());
+    file.extend([HASHES, 0]);
+    file.extend(segment.id.to_le_bytes());
+    file.extend(segment.length.to_le_bytes());
+    file.extend(segment.created.to_le_bytes());
+    file.extend(segment.footer_crc.to_le_bytes());
+    file.extend((body.len() as u32).to_le_bytes());
+    file.extend(crc32fast::hash(&body).to_le_bytes());
+    let crc = crc32fast::hash(&file);
+    file.extend(crc.to_le_bytes());
+    file.extend(body);
+    file
 }
 
 #[cfg(test)]

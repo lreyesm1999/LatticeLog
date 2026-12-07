@@ -3,8 +3,8 @@ use super::{
     exchange, hex,
     query::Predicate,
     store::{
-        CLASSIC_INGEST, LOSE_A_RECORD, Segment, Snapshot, Store, StoreOptions, compaction_groups, plan_compaction,
-        sidecar, stage_rewrite,
+        CLASSIC_INGEST, LOSE_A_RECORD, Segment, Snapshot, Store, StoreOptions, compaction_groups,
+        plan_compaction, sidecar, stage_rewrite,
     },
     wire::Batch,
 };

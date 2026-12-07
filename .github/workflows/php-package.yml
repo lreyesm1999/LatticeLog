@@ -1,0 +1,49 @@
+# Publishes the PHP SDK (sdks/php) to its read-only mirror, github.com/lreyesm1999/latticelog-php, which Packagist reads
+# as latticelog/latticelog: Packagist needs composer.json at the root of a repository. `git subtree split` gives the
+# same commits every time, so each push fast-forwards the mirror.
+#   - a push to main that changes sdks/php  -> the mirror's main (dev-main on Packagist)
+#   - a tag php-vX.Y.Z[-alpha.N] on main     -> the mirror's tag vX.Y.Z[-alpha.N] (a Packagist release)
+# The mirror takes no issues or pull requests: they go to this repository.
+name: php-package
+on:
+  push:
+    branches: [main]
+    paths: ['sdks/php/**', '.github/workflows/php-package.yml']
+    tags: ['php-v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: php-package
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    if: github.repository == 'lreyesm1999/LatticeLog'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Split sdks/php
+        run: git subtree split --prefix=sdks/php -b php-split
+      - name: Push to the mirror
+        env:
+          DEPLOY_KEY: ${{ secrets.PHP_MIRROR_DEPLOY_KEY }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$DEPLOY_KEY" > ~/.ssh/mirror
+          chmod 600 ~/.ssh/mirror
+          ssh-keyscan -t ed25519 github.com >> ~/.ssh/known_hosts
+          export GIT_SSH_COMMAND="ssh -i ~/.ssh/mirror -o IdentitiesOnly=yes"
+          remote=git@github.com:lreyesm1999/latticelog-php.git
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            version="${GITHUB_REF_NAME#php-}"
+            git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+              tag -a "$version" php-split -m "latticelog/latticelog $version (from $GITHUB_SHA)"
+            git push "$remote" "refs/tags/$version"
+          else
+            git push "$remote" php-split:refs/heads/main
+          fi

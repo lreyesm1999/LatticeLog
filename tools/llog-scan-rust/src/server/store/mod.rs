@@ -366,6 +366,33 @@ pub fn catalog_issue(path: &Path) -> Option<Value> {
     recovery::catalog_copy_issue(path, &mut Scanner::default())
 }
 
+/// The block index file of the store's first sealed segment (QA-01).
+#[cfg(feature = "fuzzing")]
+pub fn fuzz_index_path(dir: &Path) -> PathBuf {
+    let contents = ReadSnapshot::open(dir, true).expect("fuzzing store");
+    let segment = contents
+        .snapshot
+        .segments
+        .iter()
+        .find(|segment| segment.sealed)
+        .expect("a sealed segment");
+    sidecar::index_path(&segment.path).expect("index path")
+}
+
+/// Writes `body` as the block index of the store's first sealed segment, under a header that matches it (QA-01).
+#[cfg(feature = "fuzzing")]
+pub fn fuzz_block_index(dir: &Path, body: &[u8]) {
+    let contents = ReadSnapshot::open(dir, true).expect("fuzzing store");
+    let segment = contents
+        .snapshot
+        .segments
+        .iter()
+        .find(|segment| segment.sealed)
+        .expect("a sealed segment");
+    let path = sidecar::index_path(&segment.path).expect("index path");
+    fs::write(path, sidecar::wrap(segment, body.to_vec())).expect("index written");
+}
+
 pub fn inspect_file(path: &Path) -> Result<Value> {
     let segment = scan_segment(path, SegmentAccess::Read, &mut Scanner::default(), None)?;
     Ok(json!({"segments": [segment.describe()]}))

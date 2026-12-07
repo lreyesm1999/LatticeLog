@@ -1,19 +1,50 @@
 {
     "name": "latticelog/latticelog",
-    "description": "LatticeLog SDK for PHP: structured logs to a local durable spool, shipped to latticelog-server",
+    "description": "LatticeLog SDK for PHP: structured logs to a local durable spool, shipped to latticelog-server. PSR-3, Monolog 3 and Laravel integrations.",
     "type": "library",
     "license": "MIT",
+    "keywords": ["logging", "structured-logging", "psr-3", "monolog", "laravel", "latticelog"],
+    "homepage": "https://github.com/lreyesm1999/LatticeLog/tree/main/sdks/php",
+    "support": {
+        "issues": "https://github.com/lreyesm1999/LatticeLog/issues",
+        "source": "https://github.com/lreyesm1999/LatticeLog/tree/main/sdks/php"
+    },
     "require": {
         "php": ">=8.1",
         "ext-json": "*",
         "ext-zlib": "*",
-        "ext-mbstring": "*"
+        "ext-mbstring": "*",
+        "psr/log": "^2.0 || ^3.0"
+    },
+    "require-dev": {
+        "monolog/monolog": "^3.0",
+        "orchestra/testbench": "^10.0 || ^11.0",
+        "phpunit/phpunit": "^10.5 || ^11.0 || ^12.0"
     },
     "suggest": {
-        "ext-curl": "faster HTTP; falls back to PHP streams"
+        "ext-curl": "faster HTTP; falls back to PHP streams",
+        "monolog/monolog": "the LatticeLog\\Monolog\\LatticeLogHandler handler (Monolog 3)",
+        "laravel/framework": "the latticelog log channel, latticelog:ship and the RequestOperation middleware (Laravel 12 and 13)"
+    },
+    "provide": {
+        "psr/log-implementation": "2.0.0 || 3.0.0"
     },
     "autoload": {
         "psr-4": { "LatticeLog\\": "src/LatticeLog/" }
     },
-    "bin": ["bin/latticelog-ship.php"]
+    "autoload-dev": {
+        "psr-4": { "LatticeLog\\Tests\\": "tests/" }
+    },
+    "extra": {
+        "laravel": {
+            "providers": ["LatticeLog\\Laravel\\LatticeLogServiceProvider"]
+        }
+    },
+    "bin": ["bin/latticelog-ship.php"],
+    "config": {
+        "sort-packages": true
+    },
+    "scripts": {
+        "test": "phpunit"
+    }
 }

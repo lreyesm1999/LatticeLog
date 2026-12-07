@@ -29,6 +29,8 @@ jobs:
         run: cargo fmt --check --manifest-path "$CRATE"
       - name: Lints (clippy, warnings are errors)
         run: cargo clippy --locked --all-targets --features server-pilot --manifest-path "$CRATE" -- -D warnings
+      - name: Fuzz targets on their seeds and damaged copies (QA-01)
+        run: cargo test --locked --features fuzzing --lib --manifest-path "$CRATE" fuzz::tests
 
   build-test:
     strategy:
@@ -49,6 +51,12 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: '22'
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: '8.3'
+          extensions: mbstring, zlib, curl
+          coverage: none
+          tools: none
       - name: Rust toolchain
         run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal && rustup default "$RUST_TOOLCHAIN"
       - name: Engine, CLI, MCP and service tests
@@ -68,9 +76,8 @@ jobs:
         run: |
           bin=tools/llog-scan-rust/target/release
           ext=""; if [ "$RUNNER_OS" = Windows ]; then ext=.exe; fi
-          # Python, Rust and Node.js are installed above and must run. PHP runs where the runner image has it
-          # (ubuntu-latest does); elsewhere its checks are reported as skipped.
-          python -I tests/sdk/interop.py --require --allow-skip php,php-burst --server "$bin/latticelog-server$ext" --cli "$bin/latticelog$ext"
+          # Python, Rust, Node.js and PHP are installed above: every check must run.
+          python -I tests/sdk/interop.py --require --server "$bin/latticelog-server$ext" --cli "$bin/latticelog$ext"
 
   rust-sdk:
     # The Rust SDK on its own: formatting, clippy for each feature set (TLS included, which needs a C compiler for
@@ -114,6 +121,50 @@ jobs:
           node-version: ${{ matrix.node }}
       - run: npm ci --no-audit --no-fund
       - run: npm test
+
+  php-sdk:
+    # The PHP SDK on its own: PHPUnit for the Logger, the PSR-3 adapter and the Monolog handler on the oldest supported
+    # PHP, and the Laravel integration (Orchestra Testbench: channel, Log facade, middleware, latticelog:ship) on each
+    # supported Laravel. Laravel 11 is not tested: it is out of support and Composer refuses every 11.x release by
+    # default (open security advisories). The cross-language checks against the real server run in build-test (tests/sdk/interop.py).
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, php: '8.1', testbench: '' }
+          - { os: ubuntu-latest, php: '8.2', testbench: '10' }   # Laravel 12
+          - { os: ubuntu-latest, php: '8.3', testbench: '10' }   # Laravel 12
+          - { os: ubuntu-latest, php: '8.4', testbench: '11' }   # Laravel 13
+          - { os: ubuntu-latest, php: '8.5', testbench: '11' }   # Laravel 13
+          - { os: windows-latest, php: '8.3', testbench: '11' }  # Laravel 13
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: sdks/php
+    steps:
+      - uses: actions/checkout@v7
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: mbstring, zlib, curl, fileinfo
+          coverage: none
+          tools: composer:v2
+      - name: Dependencies
+        run: |
+          if [ -z "${{ matrix.testbench }}" ]; then
+            composer remove --dev --no-update orchestra/testbench
+          else
+            composer require --dev --no-update "orchestra/testbench:^${{ matrix.testbench }}.0"
+          fi
+          composer update --no-interaction --no-progress --prefer-dist
+      - name: PHPUnit
+        run: |
+          if [ -z "${{ matrix.testbench }}" ]; then
+            vendor/bin/phpunit --testsuite sdk
+          else
+            vendor/bin/phpunit
+          fi
 
   native:
     # The single-file executable that `latticelog setup` installs, built per OS, then smoke-tested: list_sources and

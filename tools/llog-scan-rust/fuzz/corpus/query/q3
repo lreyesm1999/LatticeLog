@@ -1,0 +1,1 @@
+not (exception.type = 'PaymentDeclined') and amount > 1.5
