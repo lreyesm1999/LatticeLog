@@ -2,13 +2,13 @@
 //! it wrote) and what a power cut can leave (a tail of zeros or garbage). After each one the store opens, keeps every
 //! record of every complete block, and producers that resend everything end up with each record exactly once.
 use super::{
-    Cursor, Namespace, Scope, exchange, hex,
-    store::{ReadSnapshot, Store, StoreOptions, sidecar},
+    Cursor, Namespace, Scope, exchange, hex, local,
+    store::{self, ReadSnapshot, Store, StoreOptions, sidecar},
     walk,
     wire::{Batch, link_hash},
 };
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
     time::Duration,
@@ -440,4 +440,179 @@ fn rotation_and_restarts_never_repeat_or_lose_a_batch() {
     let found = stored(&dir.0, StoreOptions::TINY);
     assert_eq!(found.len() as u64, accepted * PER_BATCH * PRODUCERS as u64);
     assert!(found.values().all(|count| *count == 1));
+}
+
+/// The events of the batch that append `k` of `complete` added.
+fn appended(complete: &[(u64, [u64; PRODUCERS])], k: usize) -> Vec<String> {
+    let (before, after) = (complete[k - 1].1, complete[k].1);
+    let producer = (0..PRODUCERS).find(|&p| after[p] != before[p]).unwrap();
+    let number = before[producer];
+    (number * PER_BATCH + 1..=(number + 1) * PER_BATCH)
+        .map(|seq| format!("{producer}:{seq}"))
+        .collect()
+}
+
+fn every_event(total: u64) -> BTreeSet<String> {
+    (0..PRODUCERS)
+        .flat_map(|producer| (1..=total * PER_BATCH).map(move |seq| format!("{producer}:{seq}")))
+        .collect()
+}
+
+/// CORE-11: damage followed by complete blocks is repaired only once confirmed. The plan says what is lost and changes
+/// nothing; the repair keeps every other record once, with its sequence number, and sets the original aside.
+#[test]
+fn repair_keeps_the_readable_blocks_after_damage_once_confirmed() {
+    let (dir, complete) = prepared(6);
+    let bytes = fs::read(dir.newest()).unwrap();
+    let k = 4;
+    // The records of the data block of append `k`, and the header of its first frame (a catalog block).
+    let records = complete[k].0 as usize - 2;
+    let header = complete[k - 1].0 as usize + 1;
+    for at in [records, header] {
+        let copy = dir.snapshot();
+        let mut damaged = bytes.clone();
+        damaged[at] ^= 0x10;
+        fs::write(copy.newest(), &damaged).unwrap();
+        let plan = local::repair_assisted(&copy.0, false).unwrap();
+        assert_eq!(plan["applied"], false, "{plan}");
+        assert_eq!(fs::read(copy.newest()).unwrap(), damaged);
+        assert!(!copy.0.join("recovered").exists());
+        let segment = &plan["damaged_segments"][0];
+        let lost: BTreeSet<String> = if at == records {
+            appended(&complete, k).into_iter().collect()
+        } else {
+            // The next blocks refer to catalog entries of the lost frame or of catalog blocks after it.
+            (k..complete.len())
+                .flat_map(|i| appended(&complete, i))
+                .collect()
+        };
+        assert_eq!(segment["records_lost_at_least"], lost.len(), "{segment}");
+        if at == records {
+            assert_eq!(segment["records_lost"], lost.len(), "{segment}");
+            assert_eq!(segment["lost"].as_array().unwrap().len(), 1, "{segment}");
+            assert_eq!(segment["lost"][0]["kind"], "records");
+            assert_eq!(segment["missing_sequences"].as_array().unwrap().len(), 1);
+        } else {
+            // Unreadable bytes after the last kept block: how many records they held is unknown.
+            assert!(segment["records_lost"].is_null(), "{segment}");
+            assert_eq!(segment["lost"][0]["kind"], "unreadable", "{segment}");
+        }
+
+        let applied = local::repair_assisted(&copy.0, true).unwrap();
+        assert_eq!(applied["applied"], true, "{applied}");
+        let originals: Vec<_> = fs::read_dir(copy.0.join("recovered"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        assert_eq!(originals.len(), 1);
+        assert_eq!(fs::read(&originals[0]).unwrap(), damaged);
+        for segment in fs::read_dir(copy.0.join("segments")).unwrap() {
+            let path = segment.unwrap().path();
+            if path.extension().is_some_and(|ext| ext == "llog") {
+                let (_, _, issues) = store::verify_file(&path);
+                assert!(issues.is_empty(), "{issues:?}");
+            }
+        }
+        let expected: BTreeMap<String, u32> = every_event(6)
+            .difference(&lost)
+            .map(|event| (event.clone(), 1))
+            .collect();
+        assert_eq!(stored(&copy.0, StoreOptions::PLAIN), expected, "{at}");
+        assert_eq!(
+            local::repair_assisted(&copy.0, false).unwrap()["applied"],
+            true
+        );
+
+        // Producers resend everything. A lost batch older than a kept one of the same producer stays lost: its
+        // cursor is past it. Batches lost at the end come back.
+        let mut store = Store::open(&copy.0, StoreOptions::PLAIN).unwrap();
+        for number in 0..6 {
+            for producer in 0..PRODUCERS {
+                append(&mut store, producer, number);
+            }
+        }
+        store.finish().unwrap();
+        drop(store);
+        let still_lost = if at == records { lost } else { BTreeSet::new() };
+        let expected: BTreeMap<String, u32> = every_event(6)
+            .difference(&still_lost)
+            .map(|event| (event.clone(), 1))
+            .collect();
+        assert_eq!(stored(&copy.0, StoreOptions::PLAIN), expected, "{at}");
+    }
+}
+
+/// A batch of two records of `service`, stored with its context as a local append.
+fn local_batch(append: usize, service: &str) -> Batch {
+    let mut payload = String::from(
+        "{\"type\":\"header\",\"format\":\"latticelog.jsonl\",\"version\":1}\n\
+         {\"type\":\"context\",\"ref\":1,\"kind\":\"Resource\",\"attributes\":[[\"service.name\",\"",
+    );
+    payload += service;
+    payload += "\"]]}\n";
+    for row in 1..=2 {
+        payload += &format!(
+            "{{\"type\":\"record\",\"seq\":\"{row}\",\"time\":\"2026-01-01T00:00:00Z\",\"severity_number\":9,\
+             \"context\":1,\"event\":\"{append}.{row}\"}}\n"
+        );
+    }
+    let id = hex(&[9; 16]);
+    let data = exchange::normalize(payload.as_bytes(), &id, 1, 2).unwrap();
+    Batch {
+        producer: id,
+        first: 1,
+        last: 2,
+        count: 2,
+        allow_gap: false,
+        data,
+    }
+}
+
+/// Catalog entries are referenced by position: after a lost catalog block, a block that refers to an entry defined
+/// later would read another entry in its place. Such blocks are lost, never kept with the wrong context.
+#[test]
+fn repair_never_keeps_a_block_with_a_misplaced_context() {
+    let dir = Dir::new();
+    let mut store = Store::open(&dir.0, StoreOptions::PLAIN).unwrap();
+    let services = ["a", "b", "c", "e", "c"];
+    // Where each append starts in the segment.
+    let mut starts = vec![40];
+    for (append, service) in services.iter().enumerate() {
+        let batch = local_batch(append, service);
+        store
+            .append_local_with(batch.block().unwrap(), false)
+            .unwrap();
+        starts.push(fs::metadata(dir.newest()).unwrap().len());
+    }
+    drop(store);
+    // The header of the catalog block that defines "b".
+    let mut bytes = fs::read(dir.newest()).unwrap();
+    bytes[starts[1] as usize + 1] ^= 0x10;
+    fs::write(dir.newest(), &bytes).unwrap();
+    let plan = local::repair_assisted(&dir.0, false).unwrap();
+    assert_eq!(
+        plan["damaged_segments"][0]["records_lost_at_least"], 8,
+        "{plan}"
+    );
+    local::repair_assisted(&dir.0, true).unwrap();
+    let found = local::LocalStore::open(&dir.0)
+        .unwrap()
+        .query(local::Selection::default(), None, 100, false, true)
+        .unwrap();
+    let kept: Vec<(String, String)> = found["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|event| {
+            (
+                event["event"].as_str().unwrap().to_owned(),
+                event["service"].as_str().unwrap_or_default().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        kept,
+        [("0.1".into(), "a".into()), ("0.2".into(), "a".into())],
+        "{found}"
+    );
 }

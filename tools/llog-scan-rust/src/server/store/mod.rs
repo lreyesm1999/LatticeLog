@@ -29,12 +29,14 @@ use std::{
 mod backup;
 mod encoding;
 mod recovery;
+mod repair;
 mod rewrite;
 pub mod sidecar;
 
 pub use backup::*;
 use encoding::*;
 use recovery::*;
+pub use repair::*;
 pub use rewrite::*;
 
 #[derive(Clone, Copy)]

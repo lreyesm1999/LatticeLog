@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Assisted repair
+
+- `latticelog repair <dir>` handles an active segment with damage followed by complete blocks, which the store refuses
+  to open. Without `--confirm` nothing changes: it reports the blocks a repair keeps, the stretches it loses, the
+  missing sequence numbers and the records lost, and exits with 3. With `--confirm`, the readable blocks stay as they
+  are, with their sequence numbers, and the original file goes to `recovered/`. A block that needs catalog entries
+  from the damaged bytes is lost rather than kept with the wrong context.
+
 ### Verify: the footer's catalog copy
 
 - `verify` compares the catalog blocks of every sealed segment with its footer's catalog copy, as format §3.6 requires,
