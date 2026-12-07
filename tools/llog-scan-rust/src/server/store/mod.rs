@@ -28,6 +28,8 @@ use std::{
 
 mod backup;
 mod encoding;
+#[cfg(test)]
+mod level_curve;
 mod recovery;
 mod repair;
 mod rewrite;

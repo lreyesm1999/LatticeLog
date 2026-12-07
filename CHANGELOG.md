@@ -10,6 +10,12 @@
   are, with their sequence numbers, and the original file goes to `recovered/`. A block that needs catalog entries
   from the damaged bytes is lost rather than kept with the wrong context.
 
+### Smaller blocks on write
+
+- Ingest and import compress blocks at DEFLATE level 2 instead of 1: about 11 % fewer bytes on Loghub-2.0 and on the
+  synthetic workload, for about 4 % more import CPU. Freshly written Loghub stores go from 10.6 % above to 1.7 % below
+  JSONL + zstd-3. Compaction keeps its policy's level. Same format, same dependency (`miniz_oxide`).
+
 ### Writer goes on after a full disk
 
 - An append that fails to write (for example on a full disk) is undone, in memory and in the segment file, and the
