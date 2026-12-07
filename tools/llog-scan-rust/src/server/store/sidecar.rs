@@ -131,7 +131,35 @@ pub struct Builder {
     last_offset: u64,
 }
 
+/// Where a [`Builder`] stood before a write, to go back to if the write fails.
+#[derive(Clone, Copy)]
+pub struct Mark {
+    names: usize,
+    blocks: usize,
+    count: u64,
+    last_offset: u64,
+}
+
 impl Builder {
+    pub fn mark(&self) -> Mark {
+        Mark {
+            names: self.names.len(),
+            blocks: self.blocks.len(),
+            count: self.count,
+            last_offset: self.last_offset,
+        }
+    }
+
+    /// Forgets the blocks added since `mark`.
+    pub fn rewind(&mut self, mark: Mark) {
+        self.names.truncate(mark.names);
+        self.references
+            .retain(|_, reference| *reference < mark.names);
+        self.blocks.truncate(mark.blocks);
+        self.count = mark.count;
+        self.last_offset = mark.last_offset;
+    }
+
     pub fn add(
         &mut self,
         offset: u64,

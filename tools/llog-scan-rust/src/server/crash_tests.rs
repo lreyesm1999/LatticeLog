@@ -3,7 +3,7 @@
 //! record of every complete block, and producers that resend everything end up with each record exactly once.
 use super::{
     Cursor, Namespace, Scope, exchange, hex, local,
-    store::{self, ReadSnapshot, Store, StoreOptions, sidecar},
+    store::{self, AppendError, ReadSnapshot, Store, StoreOptions, WRITE_BUDGET, sidecar},
     walk,
     wire::{Batch, link_hash},
 };
@@ -65,14 +65,24 @@ fn copy_files(from: &Path, to: &Path) {
 }
 
 fn batch(producer: usize, number: u64) -> Batch {
+    batch_with(producer, number, false)
+}
+
+/// With `attribute`, each record has one attribute named after its batch, so that every batch adds a schema.
+fn batch_with(producer: usize, number: u64, attribute: bool) -> Batch {
     let id = hex(&[producer as u8 + 1; 16]);
     let first = number * PER_BATCH + 1;
     let mut payload =
         String::from("{\"type\":\"header\",\"format\":\"latticelog.jsonl\",\"version\":1}\n");
     for seq in first..first + PER_BATCH {
+        let attributes = if attribute {
+            format!(",\"attributes\":[[\"batch_{producer}_{number}\",{seq}]]")
+        } else {
+            String::new()
+        };
         payload += &format!(
             "{{\"type\":\"record\",\"seq\":\"{seq}\",\"time\":\"2026-01-01T00:00:00Z\",\"severity_number\":9,\
-             \"event\":\"{producer}:{seq}\",\"trace_id\":\"{seq:032x}\"}}\n"
+             \"event\":\"{producer}:{seq}\",\"trace_id\":\"{seq:032x}\"{attributes}}}\n"
         );
     }
     let data = exchange::normalize(payload.as_bytes(), &id, first, PER_BATCH as u32).unwrap();
@@ -615,4 +625,111 @@ fn repair_never_keeps_a_block_with_a_misplaced_context() {
         [("0.1".into(), "a".into()), ("0.2".into(), "a".into())],
         "{found}"
     );
+}
+
+/// The attribute names of each record, named by its event.
+fn attribute_names(dir: &Path) -> BTreeMap<String, Vec<String>> {
+    let namespace = Namespace::open("full", dir, StoreOptions::PLAIN).unwrap();
+    let snapshot = namespace.snapshot();
+    let cursor = Cursor {
+        scope: Scope {
+            since: None,
+            until: None,
+            descending: false,
+            filter: String::new(),
+            redact: false,
+        },
+        watermark: snapshot.last,
+        after: 0,
+        expiration: 0,
+        reference_time: 0,
+    };
+    let mut found = BTreeMap::new();
+    let result = walk(
+        &snapshot,
+        &cursor,
+        Duration::from_secs(60),
+        |block, row, segment| {
+            let mut names = Vec::new();
+            block.attributes(row, &segment.schemas, |name, _| {
+                names.push(name.to_owned());
+                Ok(())
+            })?;
+            let event = row.effective_event(&segment.schemas).unwrap().to_owned();
+            assert!(found.insert(event, names).is_none());
+            Ok(true)
+        },
+    );
+    assert!(result.is_ok_and(|stats| stats.partial.is_none()));
+    found
+}
+
+/// CORE-10: an append cut short by a full disk leaves nothing behind, in memory or in the file, and the writer takes
+/// the same batch again once there is room, without a restart.
+#[test]
+fn the_writer_goes_on_after_an_append_that_fills_the_disk() {
+    let dir = Dir::new();
+    let mut store = Store::open(&dir.0, StoreOptions::PLAIN).unwrap();
+    let mut sent = [0u64; PRODUCERS];
+    let mut send = |store: &mut Store, producer: usize, budget: Option<usize>| {
+        let batch = batch_with(producer, sent[producer], true);
+        WRITE_BUDGET.set(budget);
+        let result = store.append(&batch, batch.block().unwrap(), false, 0);
+        WRITE_BUDGET.set(None);
+        if result.is_ok() {
+            sent[producer] += 1;
+        }
+        result
+    };
+    for producer in 0..PRODUCERS {
+        send(&mut store, producer, None).unwrap();
+    }
+    let mut failures = 0;
+    for (round, budget) in [0, 1, 23, 24, 25, 60, 150, 300, 600, 0, 1_000_000]
+        .into_iter()
+        .enumerate()
+    {
+        let producer = round % PRODUCERS;
+        let length = fs::metadata(dir.newest()).unwrap().len();
+        match send(&mut store, producer, Some(budget)) {
+            Ok(_) => continue,
+            Err(AppendError::Persist(error)) => {
+                assert_eq!(error.kind(), std::io::ErrorKind::StorageFull, "{budget}")
+            }
+            Err(other) => panic!("{budget}: {other:?}"),
+        }
+        failures += 1;
+        assert!(!store.failed(), "{budget}");
+        assert_eq!(
+            fs::metadata(dir.newest()).unwrap().len(),
+            length,
+            "{budget}"
+        );
+        // The same batch, with room: no gap, no duplicate.
+        send(&mut store, producer, None).unwrap();
+        send(&mut store, (producer + 1) % PRODUCERS, None).unwrap();
+    }
+    assert!(failures >= 8, "{failures}");
+    store.finish().unwrap();
+    drop(store);
+    for segment in fs::read_dir(dir.0.join("segments")).unwrap() {
+        let path = segment.unwrap().path();
+        if path.extension().is_some_and(|ext| ext == "llog") {
+            let (_, _, issues) = store::verify_file(&path);
+            assert!(issues.is_empty(), "{issues:?}");
+        }
+    }
+    let mut expected = BTreeMap::new();
+    for (producer, &batches) in sent.iter().enumerate() {
+        for number in 0..batches {
+            let first = number * PER_BATCH + 1;
+            for seq in first..first + PER_BATCH {
+                expected.insert(
+                    format!("{producer}:{seq}"),
+                    vec![format!("batch_{producer}_{number}")],
+                );
+            }
+        }
+    }
+    assert_eq!(attribute_names(&dir.0), expected);
 }

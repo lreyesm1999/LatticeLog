@@ -76,6 +76,12 @@ impl<T> Log<T> {
 }
 
 impl<T: Clone> Log<T> {
+    /// Forgets the elements from `len` on. Copies that have them keep them; the next push gives this copy storage of
+    /// its own.
+    pub fn truncate(&mut self, len: usize) {
+        self.len = self.len.min(len);
+    }
+
     pub fn push(&mut self, value: T) {
         let storage = self.storage.get_or_insert_with(|| {
             Arc::new(Storage {
@@ -117,6 +123,21 @@ impl<T> Index<usize> for Log<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_truncated_log_grows_again_without_touching_copies() {
+        let mut log: Log<u32> = (0..100).collect();
+        let copy = log.clone();
+        log.truncate(40);
+        assert!(log.get(40).is_none());
+        for value in 1000..1100 {
+            log.push(value);
+        }
+        assert!(log.iter().copied().eq((0..40).chain(1000..1100)));
+        assert!(copy.iter().copied().eq(0..100));
+        log.truncate(500);
+        assert_eq!(log.len(), 140);
+    }
 
     #[test]
     fn copies_keep_their_length_while_the_original_grows() {
