@@ -1,8 +1,8 @@
 //! Local operations shared by the command-line tools and the HTTP engine.
 pub use super::formats::{ExportFormat, ImportFormat, Json};
 use super::{
-    ApiError, Cursor, Scope, SearchDisplay, evidence, exchange, formats, now_nanos, parse_time,
-    read,
+    ApiError, Cursor, Scope, SearchDisplay, cost_document, evidence, exchange, formats, now_nanos,
+    parse_time, read,
     reports::{self, Report, ReportQuery},
     search_document, store, walk,
 };
@@ -174,6 +174,7 @@ impl LocalStore {
         budget: usize,
         trace: bool,
         groups: usize,
+        delivered: Option<&std::collections::BTreeSet<u64>>,
     ) -> Result<ContextPage, Error> {
         let mut cursor = self.cursor(selection, reference)?;
         if let Some(previous) = previous {
@@ -199,6 +200,7 @@ impl LocalStore {
                 trace,
                 groups,
                 levels,
+                delivered,
             )
         };
         let (mut document, mut after, mut levels) = read(cached.map(|cached| cached.levels))?;
@@ -441,6 +443,16 @@ impl LocalStore {
             );
         }
         Ok(result)
+    }
+
+    /// What a query would read, without reading a record block (`latticelog.cost.v1`).
+    pub fn cost(&self, selection: Selection) -> Result<Value, Error> {
+        let cursor = self.cursor(selection, now_nanos())?;
+        let mut document = cost_document(&self.0.snapshot, &self.0.store_id, cursor, TIMEOUT)?;
+        if self.partial() {
+            document["estimate"]["partial_reason"] = json!("store integrity issues; run verify");
+        }
+        Ok(document)
     }
 
     pub fn stats(

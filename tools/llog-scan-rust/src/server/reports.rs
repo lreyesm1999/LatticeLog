@@ -216,6 +216,7 @@ pub(super) fn report_document(
                 budget,
                 if trace { "trace" } else { "context_pack" },
                 10,
+                None,
             )
         }
         Report::Related(_) => unreachable!(),
@@ -223,6 +224,7 @@ pub(super) fn report_document(
     Ok(doc)
 }
 
+#[allow(clippy::too_many_arguments)] // independent inputs, as in pack_document
 pub(super) fn context_page(
     store: &str,
     snapshot: &super::Snapshot,
@@ -231,6 +233,7 @@ pub(super) fn context_page(
     trace: bool,
     groups: usize,
     cached_levels: Option<[usize; 25]>,
+    delivered: Option<&BTreeSet<u64>>,
 ) -> ApiResult<(Value, Option<u64>, Option<[usize; 25]>)> {
     const CANDIDATES: usize = 10_000;
     let timeout = Duration::from_secs(30);
@@ -285,6 +288,7 @@ pub(super) fn context_page(
         budget,
         if trace { "trace" } else { "context_pack" },
         groups,
+        delivered,
     );
     let coverage = &mut document["coverage"];
     coverage["candidate_events"] = json!(candidates);
@@ -737,8 +741,11 @@ fn pack_document(
     budget: usize,
     kind: &str,
     group_limit: usize,
+    delivered: Option<&BTreeSet<u64>>,
 ) -> Value {
     rows.sort_unstable_by_key(|r| (r.time, r.sequence));
+    // Events the client already has are counted but never put in the timeline again.
+    let was_delivered = |row: &Item| delivered.is_some_and(|set| set.contains(&row.sequence));
     let start = rows.first().map_or(0, |r| r.time);
     let timeline_budget = budget * 3 / 4;
     let mut used = 0;
@@ -749,7 +756,7 @@ fn pack_document(
             continue;
         }
         let row = &rows[index];
-        if row.timeline_size_lower_bound() + 1 > timeline_budget - used {
+        if was_delivered(row) || row.timeline_size_lower_bound() + 1 > timeline_budget - used {
             continue;
         }
         let value = row.timeline(start, None);
@@ -776,6 +783,10 @@ fn pack_document(
             .as_object_mut()
             .unwrap()
             .remove("omitted_events");
+    }
+    if delivered.is_some() {
+        doc["coverage"]["already_delivered"] =
+            json!(rows.iter().filter(|row| was_delivered(row)).count());
     }
     if let Some(reason) = reason {
         doc["coverage"]["partial_reason"] = json!(reason);

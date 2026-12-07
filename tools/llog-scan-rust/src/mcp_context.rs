@@ -7,9 +7,28 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     time::{SystemTime, UNIX_EPOCH},
 };
+
+/// Sequences already delivered, by store id.
+type Delivered = BTreeMap<String, BTreeSet<u64>>;
+
+static NONE: BTreeSet<u64> = BTreeSet::new();
+const MAX_DELIVERY_TOKEN: usize = 64 * 1024;
+const MAX_DELIVERED: u64 = 1_000_000;
+const DEFAULT_TOTAL_BUDGET: u64 = 262_144;
+const MAX_TOTAL_BUDGET: u64 = 8 * 1024 * 1024;
+
+/// The state of a chain of `get_evidence_delta` calls. It travels in `delivered_token`; the server keeps none.
+#[derive(Serialize, Deserialize)]
+struct Delivery {
+    version: u8,
+    total: u64,
+    used: u64,
+    /// Delivered sequences by store id, as `[first, count]` runs.
+    stores: BTreeMap<String, Vec<[u64; 2]>>,
+}
 
 const MAX_BUDGET: usize = 256 * 1024;
 const MAX_CONTINUATION: usize = 64 * 1024;
@@ -67,6 +86,7 @@ pub fn context(
     args: &Value,
     trace: bool,
     censuses: &mut Censuses,
+    delivered: Option<&Delivered>,
 ) -> Result<Value, Error> {
     let integer = |key: &str, min: u64, max: u64| {
         args[key]
@@ -165,6 +185,7 @@ pub fn context(
                 share,
                 trace,
                 options.max_groups,
+                delivered.map(|delivered| delivered.get(store.store_id()).unwrap_or(&NONE)),
             )?;
             Ok(Ok(page))
         },
@@ -173,9 +194,13 @@ pub fn context(
     let mut reasons = Vec::new();
     let mut positions = BTreeMap::new();
     let mut counts = BTreeMap::new();
+    let mut already = 0;
     for (source, result) in sources.into_iter().zip(pages) {
         match result? {
             Ok(page) => {
+                already += page.document["coverage"]["already_delivered"]
+                    .as_u64()
+                    .unwrap_or(0);
                 if let Some(position) = page.next {
                     positions.insert(source.name.clone(), position);
                 }
@@ -228,11 +253,162 @@ pub fn context(
             document["coverage"]["continuation_omitted"] = json!(true);
         }
     }
-    let document = fit(document, &options, previous.is_some())?;
+    let mut document = fit(document, &options, previous.is_some())?;
+    if delivered.is_some() {
+        document["coverage"]["already_delivered"] = json!(already);
+    }
     if let Some(token) = document["coverage"]["continuation_token"].as_str() {
         censuses.remember(token, counts);
     }
     Ok(document)
+}
+
+/// `get_evidence_delta`: a context pack without the events the client already has, within a budget for the whole chain
+/// of calls. An event is put in a timeline once per chain; groups and relations may still point to it by `ref`.
+pub fn delta(
+    selected: &[&Source],
+    scope: Selection,
+    args: &Value,
+    censuses: &mut Censuses,
+) -> Result<Value, Error> {
+    let invalid = || Error::usage("invalid delivered_token");
+    let mut state = match args["delivered_token"].as_str() {
+        Some(token) => {
+            if token.len() > MAX_DELIVERY_TOKEN {
+                return Err(invalid());
+            }
+            let bytes = URL_SAFE_NO_PAD.decode(token).map_err(|_| invalid())?;
+            let state: Delivery = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+            let count = state
+                .stores
+                .values()
+                .flatten()
+                .try_fold(0u64, |sum, run| sum.checked_add(run[1]));
+            if state.version != 1
+                || state.used > state.total
+                || state.total > MAX_TOTAL_BUDGET
+                || count.is_none_or(|count| count > MAX_DELIVERED)
+            {
+                return Err(invalid());
+            }
+            state
+        }
+        None => Delivery {
+            version: 1,
+            total: args["total_budget_bytes"]
+                .as_u64()
+                .unwrap_or(DEFAULT_TOTAL_BUDGET)
+                .clamp(2000, MAX_TOTAL_BUDGET),
+            used: 0,
+            stores: BTreeMap::new(),
+        },
+    };
+    let mut delivered: Delivered = state
+        .stores
+        .iter()
+        .map(|(store, runs)| {
+            let sequences = runs
+                .iter()
+                .flat_map(|&[first, count]| first..first.saturating_add(count))
+                .collect();
+            (store.clone(), sequences)
+        })
+        .collect();
+    // What this call may spend: what is left, less room for the token that comes back, which grows by at most about
+    // 24 bytes for each new event.
+    let max_events = args["max_events"].as_u64().unwrap_or(200).clamp(1, 10_000);
+    let reserve = encode(&state).len() as u64 + 24 * max_events + 512;
+    let room = (state.total - state.used).saturating_sub(reserve);
+    let exhausted = room < 2000;
+    let mut document = if exhausted {
+        json!({"format": "latticelog.evidence.v1", "timeline": [],
+            "coverage": {"returned_events": 0, "truncated": true, "exhaustive": "no", "total_budget_exhausted": true}})
+    } else {
+        let mut call = args.clone();
+        call["budget_bytes"] = json!(args["budget_bytes"].as_u64().unwrap_or(32_000).min(room));
+        if let Some(tokens) = args["budget_tokens"].as_u64() {
+            call["budget_tokens"] = json!(tokens.min(room / 4));
+        }
+        let mut document = context(selected, scope, &call, false, censuses, Some(&delivered))?;
+        // A continuation is bound to one budget, and a chain's budget shrinks with every call.
+        if let Some(coverage) = document["coverage"].as_object_mut() {
+            coverage.remove("continuation_token");
+            coverage.remove("continuation_omitted");
+        }
+        document
+    };
+    document["kind"] = json!("evidence_delta");
+    let mut new = 0;
+    for row in document["timeline"].as_array().into_iter().flatten() {
+        let Some((store, sequence)) = row["ref"]
+            .as_str()
+            .and_then(|reference| reference.strip_prefix("llog://"))
+            .and_then(|reference| reference.split_once("/e/"))
+        else {
+            continue;
+        };
+        if let Ok(sequence) = sequence.parse() {
+            new += u64::from(
+                delivered
+                    .entry(store.to_owned())
+                    .or_default()
+                    .insert(sequence),
+            );
+        }
+    }
+    let coverage = &mut document["coverage"];
+    if let (Some(candidates), Some(before)) = (
+        coverage["candidate_events"].as_u64(),
+        coverage["already_delivered"].as_u64(),
+    ) {
+        coverage["not_yet_delivered"] = json!(candidates.saturating_sub(before + new));
+    }
+    state.stores = delivered
+        .iter()
+        .map(|(store, sequences)| {
+            let mut runs: Vec<[u64; 2]> = Vec::new();
+            for &sequence in sequences {
+                match runs.last_mut() {
+                    Some(run) if run[0] + run[1] == sequence => run[1] += 1,
+                    _ => runs.push([sequence, 1]),
+                }
+            }
+            (store.clone(), runs)
+        })
+        .collect();
+    let total_delivered: usize = delivered.values().map(BTreeSet::len).sum();
+    // The chain's spending includes this reply's delivery section, whose token holds the spending: settle on a size. A
+    // reply that only says the budget is spent carries no evidence and costs nothing.
+    let base = state.used
+        + if exhausted {
+            0
+        } else {
+            bytes(&document) as u64
+        };
+    let mut section = 0;
+    let delivery = loop {
+        state.used = base + if exhausted { 0 } else { section };
+        let delivery = json!({"delivered_token": encode(&state), "delivered_events": total_delivered,
+            "new_events": new, "used_bytes": state.used, "total_budget_bytes": state.total,
+            "remaining_bytes": state.total.saturating_sub(state.used),
+            "note": "Pass delivered_token to the next get_evidence_delta call. It lists the delivered sequences of each store; the server keeps no state."});
+        let size = bytes(&delivery) as u64 + 12;
+        if size == section || exhausted {
+            break delivery;
+        }
+        section = size;
+    };
+    if !exhausted && state.used > state.total {
+        return Err(Error::usage(
+            "the reply would exceed total_budget_bytes; start a new chain with a larger total budget",
+        ));
+    }
+    document["delivery"] = delivery;
+    Ok(document)
+}
+
+fn encode(state: &Delivery) -> String {
+    URL_SAFE_NO_PAD.encode(serde_json::to_vec(state).expect("serializable delivery"))
 }
 
 fn fit(mut document: Value, options: &Options<'_>, continued: bool) -> Result<Value, Error> {

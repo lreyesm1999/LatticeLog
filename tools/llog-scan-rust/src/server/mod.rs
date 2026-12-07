@@ -949,6 +949,7 @@ fn search_document(
         &cursor,
         display.timeout,
         display.use_index,
+        false,
         |block, row, segment| {
             if events.len() == display.limit {
                 truncated = true;
@@ -995,19 +996,59 @@ fn search_document(
         reply["plan"] = json!(
             "Prune by time and sequence ranges. Use sealed block severity, event, and service summaries, the segment id filter and the block index when the predicate permits. Evaluate the complete predicate on candidate records."
         );
-        let mut conditions: Vec<_> = query::Predicate::parse(&filter)
-            .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, "invalid_query", e))?
-            .explain()
-            .into_iter()
-            .map(|(condition, index)| json!({"condition": condition, "index": index}))
-            .collect();
-        if range {
-            conditions
-                .push(json!({"condition": "since/until", "index": "time range of each block"}));
-        }
-        reply["explain"] = json!({"index_used": display.use_index, "conditions": conditions});
+        reply["explain"] =
+            json!({"index_used": display.use_index, "conditions": conditions(&filter, range)?});
     }
     Ok(reply)
+}
+
+fn conditions(filter: &str, range: bool) -> ApiResult<Vec<Value>> {
+    let mut conditions: Vec<_> = query::Predicate::parse(filter)
+        .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, "invalid_query", e))?
+        .explain()
+        .into_iter()
+        .map(|(condition, index)| json!({"condition": condition, "index": index}))
+        .collect();
+    if range {
+        conditions.push(json!({"condition": "since/until", "index": "time range of each block"}));
+    }
+    Ok(conditions)
+}
+
+/// What a query would read, from directories, footers and block indexes only: no record block is opened.
+fn cost_document(
+    snapshot: &Snapshot,
+    store_id: &str,
+    cursor: Cursor,
+    timeout: std::time::Duration,
+) -> ApiResult<Value> {
+    let stats = walk_configured(snapshot, &cursor, timeout, true, true, |_, _, _| Ok(true))?;
+    let scope = &cursor.scope;
+    let blocks_total: u64 = snapshot
+        .segments
+        .iter()
+        .map(|segment| {
+            ordered_blocks(&segment.blocks, false)
+                .filter(|entry| entry.kind == 3)
+                .count() as u64
+        })
+        .sum();
+    let mut estimate = json!({
+        "segments_total": snapshot.segments.len(), "segments_to_open": stats.segments,
+        "blocks_total": blocks_total, "blocks_to_read": stats.blocks, "blocks_pruned": stats.pruned,
+        "pruned_by": stats.pruned_by, "records_to_decode_at_most": stats.records,
+        "bytes_to_read": stats.bytes_read, "index_bytes_read": stats.index_bytes,
+        "segments_without_block_index": stats.unindexed, "includes_unsealed_segments": stats.includes_active,
+    });
+    if let Some(reason) = stats.partial {
+        estimate["partial_reason"] = json!(reason);
+    }
+    Ok(json!({
+        "format": "latticelog.cost.v1", "store_id": store_id, "filter": scope.filter,
+        "estimate": estimate,
+        "conditions": conditions(&scope.filter, scope.since.is_some() || scope.until.is_some())?,
+        "note": "Counted from block directories, footers and block indexes; no record was read. Records to decode is an upper bound: every candidate block is decoded whole and the predicate is evaluated on each of its records.",
+    }))
 }
 
 #[derive(Default)]
@@ -1043,14 +1084,17 @@ fn walk(
     timeout: std::time::Duration,
     visit: impl for<'a> FnMut(&Block<'a>, &wire::Row<'a>, &store::Segment) -> io::Result<bool>,
 ) -> ApiResult<ScanStats> {
-    walk_configured(snapshot, cursor, timeout, true, visit)
+    walk_configured(snapshot, cursor, timeout, true, false, visit)
 }
 
+/// With `plan_only`, applies every pruning rule and counts what would be read (blocks, records, stored bytes) without
+/// opening a block: `visit` is never called.
 fn walk_configured(
     snapshot: &Snapshot,
     cursor: &Cursor,
     timeout: std::time::Duration,
     use_index: bool,
+    plan_only: bool,
     mut visit: impl for<'a> FnMut(&Block<'a>, &wire::Row<'a>, &store::Segment) -> io::Result<bool>,
 ) -> ApiResult<ScanStats> {
     let start = Instant::now();
@@ -1071,6 +1115,7 @@ fn walk_configured(
                 }
         };
         let mut input = None;
+        let mut planned = false;
         if use_index
             && segment
                 .totals()
@@ -1120,6 +1165,14 @@ fn walk_configured(
                     stats.prune(reason, segment.sealed);
                     continue;
                 }
+            }
+            if plan_only {
+                stats.segments += u64::from(!planned);
+                planned = true;
+                stats.blocks += 1;
+                stats.records += u64::from(entry.count);
+                stats.bytes_read += entry.length;
+                continue;
             }
             if stats.records + u64::from(entry.count) > MAX_SCANNED {
                 stats.partial = Some("scan limit of 20000000 records reached");
