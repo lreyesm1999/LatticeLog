@@ -167,7 +167,10 @@ fn requests(count: usize) -> Vec<(String, Value)> {
             json!({"trace_id": TRACE, "budget_bytes": budget}),
         ),
         ("get_event_schema".to_owned(), json!({})),
-        ("explain_query_cost".to_owned(), json!({"where": "severity >= 17"})),
+        (
+            "explain_query_cost".to_owned(),
+            json!({"where": "severity >= 17"}),
+        ),
         (
             "get_evidence_delta".to_owned(),
             json!({"budget_bytes": budget, "max_events": 200}),
