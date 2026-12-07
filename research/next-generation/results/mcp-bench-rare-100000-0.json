@@ -1,0 +1,157 @@
+{
+ "records": 100000,
+ "seed": 7,
+ "warn_rate": 0.0,
+ "binary": "/target/release/latticelog",
+ "method": "Investigation benchmark (MCP-04): what an investigation costs and what it finds, per incident with known truth.\n\n    python mcp_bench.py --binary /target/release/latticelog --work /tmp/bench [--records 100000] [--seed 7]\n        [--warn-rate 0.02] [--out results/mcp-bench.json]\n\nEach scenario is a deterministic background workload (four services, ~0.5 % failing requests) with one injected\nincident. Its truth is a list of items; an item is found when one of its events was delivered with its content (a\nlog line for the text strategies; a timeline, events or event entry for LatticeLog, not a group's first/last ref).\n\nThe strategies are fixed scripts, not a language model: each sees only what the question gives (an id, an approximate\ntime, \"just now\") and makes the same calls every time. They measure retrieval (bytes read by the agent, calls, items\nfound), not reasoning. Text strategies read a plain-text rendering of the same events (one line per event, the format\nan application would write); LatticeLog strategies call the MCP server over stdio. Tokens are approximated as UTF-8\nbytes / 4 for both; JSON may tokenize differently from plain text, which this does not measure.",
+ "results": [
+  {
+   "scenario": "order_failed",
+   "question": "A customer says order 112539 failed around 2026-01-01T09:52:00Z. Why?",
+   "family": "latticelog",
+   "strategy": "rare-then-pack",
+   "calls": 1,
+   "bytes": 5913,
+   "approx_tokens": 1479,
+   "items": [
+    "retry",
+    "error"
+   ],
+   "found": [
+    "retry",
+    "error"
+   ],
+   "log_bytes": 21859582,
+   "tool_calls": [
+    {
+     "tool": "get_context_pack",
+     "arguments": {
+      "budget_bytes": 16384,
+      "where": "orderId = 112539"
+     },
+     "bytes": 5913
+    }
+   ]
+  },
+  {
+   "scenario": "error_burst",
+   "question": "Alert: checkout error rate above 5 % at 2026-01-01T10:09:00Z. What is the cause?",
+   "family": "latticelog",
+   "strategy": "rare-then-pack",
+   "calls": 2,
+   "bytes": 18817,
+   "approx_tokens": 4705,
+   "items": [
+    "cause",
+    "burst"
+   ],
+   "found": [
+    "cause",
+    "burst"
+   ],
+   "log_bytes": 21915387,
+   "tool_calls": [
+    {
+     "tool": "get_rare_events",
+     "arguments": {
+      "top": 10,
+      "since": "2026-01-01T09:59:00Z",
+      "until": "2026-01-01T10:11:00Z"
+     },
+     "bytes": 2909
+    },
+    {
+     "tool": "get_context_pack",
+     "arguments": {
+      "budget_bytes": 16384,
+      "since": "2026-01-01T09:59:00Z",
+      "until": "2026-01-01T10:11:00Z"
+     },
+     "bytes": 15908
+    }
+   ]
+  },
+  {
+   "scenario": "config_change",
+   "question": "Since about 2026-01-01T09:47:00Z payments time out more often than usual. What changed?",
+   "family": "latticelog",
+   "strategy": "rare-then-pack",
+   "calls": 2,
+   "bytes": 18827,
+   "approx_tokens": 4707,
+   "items": [
+    "cause",
+    "effect"
+   ],
+   "found": [
+    "cause",
+    "effect"
+   ],
+   "log_bytes": 22067058,
+   "tool_calls": [
+    {
+     "tool": "get_rare_events",
+     "arguments": {
+      "top": 10,
+      "since": "2026-01-01T09:37:00Z",
+      "until": "2026-01-01T09:49:00Z"
+     },
+     "bytes": 2928
+    },
+    {
+     "tool": "get_context_pack",
+     "arguments": {
+      "budget_bytes": 16384,
+      "since": "2026-01-01T09:37:00Z",
+      "until": "2026-01-01T09:49:00Z"
+     },
+     "bytes": 15899
+    }
+   ]
+  },
+  {
+   "scenario": "recent_crash",
+   "question": "The orders service just crashed. Why?",
+   "family": "latticelog",
+   "strategy": "rare-then-pack",
+   "calls": 3,
+   "bytes": 20850,
+   "approx_tokens": 5213,
+   "items": [
+    "warning",
+    "crash"
+   ],
+   "found": [
+    "warning",
+    "crash"
+   ],
+   "log_bytes": 21852230,
+   "tool_calls": [
+    {
+     "tool": "search_events",
+     "arguments": {
+      "newest_first": true,
+      "limit": 1
+     },
+     "bytes": 1481
+    },
+    {
+     "tool": "get_rare_events",
+     "arguments": {
+      "top": 10,
+      "since": "2026-01-01T10:56:38Z"
+     },
+     "bytes": 3209
+    },
+    {
+     "tool": "get_context_pack",
+     "arguments": {
+      "budget_bytes": 16384,
+      "since": "2026-01-01T10:56:38Z"
+     },
+     "bytes": 16160
+    }
+   ]
+  }
+ ]
+}

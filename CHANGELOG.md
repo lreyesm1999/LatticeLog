@@ -10,6 +10,13 @@
   supported ones. An unknown tool is a protocol error (`-32602`) in that revision.
 - Clients of 2025-11-25, 2025-06-18 and 2025-03-26 keep their handshake and replies unchanged, on the same process.
 
+### MCP: rare events
+
+- `get_rare_events` lists the kinds of event (service and event name, or message shape) seen at most `max_count` times
+  in a scope, with the first occurrence and the count of each. In the investigation benchmark it lets the tools find
+  an INFO-level configuration change they missed before: 8 of 8 known causes with 16 k tokens, against 7 of 8 with 25 k
+  for a context pack and 8 of 8 with 24.7 k for a careful shell user (1 M events with background warnings).
+
 ### Investigation benchmark (research)
 
 - `research/next-generation/experiments/mcp_bench.py` measures tokens, calls and known causes found for four injected

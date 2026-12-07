@@ -1,0 +1,837 @@
+{
+ "records": 1000000,
+ "seed": 7,
+ "warn_rate": 0.02,
+ "rare_rate": 30.0,
+ "binary": "/target/release/latticelog",
+ "method": "Investigation benchmark (MCP-04): what an investigation costs and what it finds, per incident with known truth.\n\n    python mcp_bench.py --binary /target/release/latticelog --work /tmp/bench [--records 100000] [--seed 7]\n        [--warn-rate 0.02] [--rare-rate 3] [--strategies a,b] [--out results/mcp-bench.json]\n\nEach scenario is a deterministic background workload (four services, ~0.5 % failing requests) with one injected\nincident. Its truth is a list of items; an item is found when one of its events was delivered with its content (a\nlog line for the text strategies; a timeline, events or event entry for LatticeLog, not a group's first/last ref).\n\nThe strategies are fixed scripts, not a language model: each sees only what the question gives (an id, an approximate\ntime, \"just now\") and makes the same calls every time. They measure retrieval (bytes read by the agent, calls, items\nfound), not reasoning. Text strategies read a plain-text rendering of the same events (one line per event, the format\nan application would write); LatticeLog strategies call the MCP server over stdio. Tokens are approximated as UTF-8\nbytes / 4 for both; JSON may tokenize differently from plain text, which this does not measure.",
+ "results": [
+  {
+   "scenario": "order_failed",
+   "question": "A customer says order 225023 failed around 2026-01-01T18:01:00Z. Why?",
+   "family": "text",
+   "strategy": "tail-200",
+   "calls": 1,
+   "bytes": 42821,
+   "approx_tokens": 10706,
+   "items": [
+    "retry",
+    "error"
+   ],
+   "found": [],
+   "log_bytes": 222175920
+  },
+  {
+   "scenario": "order_failed",
+   "question": "A customer says order 225023 failed around 2026-01-01T18:01:00Z. Why?",
+   "family": "text",
+   "strategy": "grep-warn-error",
+   "calls": 1,
+   "bytes": 42367,
+   "approx_tokens": 10592,
+   "items": [
+    "retry",
+    "error"
+   ],
+   "found": [],
+   "log_bytes": 222175920
+  },
+  {
+   "scenario": "order_failed",
+   "question": "A customer says order 225023 failed around 2026-01-01T18:01:00Z. Why?",
+   "family": "text",
+   "strategy": "shell-router",
+   "calls": 2,
+   "bytes": 2712,
+   "approx_tokens": 678,
+   "items": [
+    "retry",
+    "error"
+   ],
+   "found": [
+    "retry",
+    "error"
+   ],
+   "log_bytes": 222175920
+  },
+  {
+   "scenario": "order_failed",
+   "question": "A customer says order 225023 failed around 2026-01-01T18:01:00Z. Why?",
+   "family": "latticelog",
+   "strategy": "context-pack",
+   "calls": 1,
+   "bytes": 5953,
+   "approx_tokens": 1489,
+   "items": [
+    "retry",
+    "error"
+   ],
+   "found": [
+    "retry",
+    "error"
+   ],
+   "log_bytes": 222175920,
+   "tool_calls": [
+    {
+     "tool": "get_context_pack",
+     "arguments": {
+      "where": "orderId = 225023"
+     },
+     "bytes": 5953
+    }
+   ]
+  },
+  {
+   "scenario": "order_failed",
+   "question": "A customer says order 225023 failed around 2026-01-01T18:01:00Z. Why?",
+   "family": "latticelog",
+   "strategy": "scripted-tools",
+   "calls": 2,
+   "bytes": 9487,
+   "approx_tokens": 2372,
+   "items": [
+    "retry",
+    "error"
+   ],
+   "found": [
+    "retry",
+    "error"
+   ],
+   "log_bytes": 222175920,
+   "tool_calls": [
+    {
+     "tool": "search_events",
+     "arguments": {
+      "where": "orderId = 225023",
+      "limit": 20
+     },
+     "bytes": 3512
+    },
+    {
+     "tool": "get_trace",
+     "arguments": {
+      "trace_id": "7006f7ea7e816949d4af08185c909c15"
+     },
+     "bytes": 5975
+    }
+   ]
+  },
+  {
+   "scenario": "order_failed",
+   "question": "A customer says order 225023 failed around 2026-01-01T18:01:00Z. Why?",
+   "family": "latticelog",
+   "strategy": "evidence-delta",
+   "calls": 2,
+   "bytes": 9763,
+   "approx_tokens": 2441,
+   "items": [
+    "retry",
+    "error"
+   ],
+   "found": [
+    "retry",
+    "error"
+   ],
+   "log_bytes": 222175920,
+   "tool_calls": [
+    {
+     "tool": "get_evidence_delta",
+     "arguments": {
+      "budget_bytes": 16384,
+      "where": "orderId = 225023"
+     },
+     "bytes": 6429
+    },
+    {
+     "tool": "get_evidence_delta",
+     "arguments": {
+      "budget_bytes": 16384,
+      "trace_id": "7006f7ea7e816949d4af08185c909c15",
+      "delivered_token": "eyJ2ZXJzaW9uIjoxLCJ0b3RhbCI6MjYyMTQ0LCJ1c2VkIjo2NDI5LCJzdG9yZXMiOnsiMGNhMzMzMGExY2M1MmJjOWM3NDhmODE2YTJmODgxN2QiOltbNDUyMjg2LDFdLFs0NTIyODksNl1dfX0"
+     },
+     "bytes": 3334
+    }
+   ]
+  },
+  {
+   "scenario": "order_failed",
+   "question": "A customer says order 225023 failed around 2026-01-01T18:01:00Z. Why?",
+   "family": "latticelog",
+   "strategy": "rare-then-pack",
+   "calls": 1,
+   "bytes": 5953,
+   "approx_tokens": 1489,
+   "items": [
+    "retry",
+    "error"
+   ],
+   "found": [
+    "retry",
+    "error"
+   ],
+   "log_bytes": 222175920,
+   "tool_calls": [
+    {
+     "tool": "get_context_pack",
+     "arguments": {
+      "budget_bytes": 16384,
+      "where": "orderId = 225023"
+     },
+     "bytes": 5953
+    }
+   ]
+  },
+  {
+   "scenario": "error_burst",
+   "question": "Alert: checkout error rate above 5 % at 2026-01-01T20:50:00Z. What is the cause?",
+   "family": "text",
+   "strategy": "tail-200",
+   "calls": 1,
+   "bytes": 42811,
+   "approx_tokens": 10703,
+   "items": [
+    "cause",
+    "burst"
+   ],
+   "found": [],
+   "log_bytes": 222131598
+  },
+  {
+   "scenario": "error_burst",
+   "question": "Alert: checkout error rate above 5 % at 2026-01-01T20:50:00Z. What is the cause?",
+   "family": "text",
+   "strategy": "grep-warn-error",
+   "calls": 1,
+   "bytes": 42824,
+   "approx_tokens": 10706,
+   "items": [
+    "cause",
+    "burst"
+   ],
+   "found": [],
+   "log_bytes": 222131598
+  },
+  {
+   "scenario": "error_burst",
+   "question": "Alert: checkout error rate above 5 % at 2026-01-01T20:50:00Z. What is the cause?",
+   "family": "text",
+   "strategy": "shell-router",
+   "calls": 3,
+   "bytes": 54655,
+   "approx_tokens": 13664,
+   "items": [
+    "cause",
+    "burst"
+   ],
+   "found": [
+    "cause",
+    "burst"
+   ],
+   "log_bytes": 222131598
+  },
+  {
+   "scenario": "error_burst",
+   "question": "Alert: checkout error rate above 5 % at 2026-01-01T20:50:00Z. What is the cause?",
+   "family": "latticelog",
+   "strategy": "context-pack",
+   "calls": 1,
+   "bytes": 31360,
+   "approx_tokens": 7840,
+   "items": [
+    "cause",
+    "burst"
+   ],
+   "found": [
+    "cause",
+    "burst"
+   ],
+   "log_bytes": 222131598,
+   "tool_calls": [
+    {
+     "tool": "get_context_pack",
+     "arguments": {
+      "since": "2026-01-01T20:40:00Z",
+      "until": "2026-01-01T20:52:00Z"
+     },
+     "bytes": 31360
+    }
+   ]
+  },
+  {
+   "scenario": "error_burst",
+   "question": "Alert: checkout error rate above 5 % at 2026-01-01T20:50:00Z. What is the cause?",
+   "family": "latticelog",
+   "strategy": "scripted-tools",
+   "calls": 3,
+   "bytes": 34999,
+   "approx_tokens": 8750,
+   "items": [
+    "cause",
+    "burst"
+   ],
+   "found": [
+    "burst"
+   ],
+   "log_bytes": 222131598,
+   "tool_calls": [
+    {
+     "tool": "get_error_groups",
+     "arguments": {
+      "top": 3,
+      "since": "2026-01-01T20:40:00Z",
+      "until": "2026-01-01T20:52:00Z"
+     },
+     "bytes": 2869
+    },
+    {
+     "tool": "get_context_pack",
+     "arguments": {
+      "where": "severity >= 13",
+      "budget_bytes": 16384,
+      "since": "2026-01-01T20:31:51Z",
+      "until": "2026-01-01T20:41:51.521039251Z"
+     },
+     "bytes": 16123
+    },
+    {
+     "tool": "get_context_pack",
+     "arguments": {
+      "budget_bytes": 16384,
+      "since": "2026-01-01T20:40:00Z",
+      "until": "2026-01-01T20:52:00Z"
+     },
+     "bytes": 16007
+    }
+   ]
+  },
+  {
+   "scenario": "error_burst",
+   "question": "Alert: checkout error rate above 5 % at 2026-01-01T20:50:00Z. What is the cause?",
+   "family": "latticelog",
+   "strategy": "evidence-delta",
+   "calls": 3,
+   "bytes": 50140,
+   "approx_tokens": 12535,
+   "items": [
+    "cause",
+    "burst"
+   ],
+   "found": [
+    "cause",
+    "burst"
+   ],
+   "log_bytes": 222131598,
+   "tool_calls": [
+    {
+     "tool": "get_evidence_delta",
+     "arguments": {
+      "budget_bytes": 16384,
+      "where": "severity >= 13",
+      "since": "2026-01-01T20:40:00Z",
+      "until": "2026-01-01T20:52:00Z"
+     },
+     "bytes": 16513
+    },
+    {
+     "tool": "get_evidence_delta",
+     "arguments": {
+      "budget_bytes": 16384,
+      "since": "2026-01-01T20:40:00Z",
+      "until": "2026-01-01T20:52:00Z",
+      "delivered_token": "eyJ2ZXJzaW9uIjoxLCJ0b3RhbCI6MjYyMTQ0LCJ1c2VkIjoxNjUxMywic3RvcmVzIjp7IjJlN2U2OGFiNzNmZjY5MzIzNGFkNjNkY2NiYjVhNmI0IjpbWzU4MjgzMCwxXSxbNTgyODk1LDFdLFs1ODMxMjAsMV0sWzU4MzEyMywxXSxbNTgzMjI4LDFdLFs1ODMzMDUsMV0sWzU4MzM3MCwxXSxbNTgzNTI1LDFdLFs1ODQyOTgsMV0sWzU4NDU4NCwxXSxbNTg0OTgwLDFdLFs1ODUwMDksMV0sWzU4NTEwNiwxXSxbNTg1MzA2LDFdLFs1ODU0MDQsMV0sWzU4NjMzMiwxXSxbNTg3NDM0LDFdLFs1ODk0MzQsMV0sWzU5MTg4MSwxXSxbNTkyNTk1LDFdLFs1OTMxNjMsMV1dfX0"
+     },
+     "bytes": 16783
+    },
+    {
+     "tool": "get_evidence_delta",
+     "arguments": {
+      "budget_bytes": 16384,
+      "since": "2026-01-01T20:20:00Z",
+      "until": "2026-01-01T20:52:00Z",
+      "delivered_token": "eyJ2ZXJzaW9uIjoxLCJ0b3RhbCI6MjYyMTQ0LCJ1c2VkIjozMzI5Niwic3RvcmVzIjp7IjJlN2U2OGFiNzNmZjY5MzIzNGFkNjNkY2NiYjVhNmI0IjpbWzU4MjgxMCwxXSxbNTgyODMwLDFdLFs1ODI4NDQsMV0sWzU4Mjg5NSwxXSxbNTgzMTIwLDFdLFs1ODMxMjMsMV0sWzU4MzE1MiwxXSxbNTgzMTc2LDFdLFs1ODMyMjgsMV0sWzU4MzMwNSwxXSxbNTgzMzcwLDFdLFs1ODM1MjUsMV0sWzU4Mzc1NywxXSxbNTg0Mjk4LDFdLFs1ODQ1ODQsMV0sWzU4NDg5NCwxXSxbNTg0OTgwLDFdLFs1ODUwMDksMV0sWzU4NTEwNiwxXSxbNTg1MzA2LDFdLFs1ODU0MDQsMV0sWzU4NjEzNCwxXSxbNTg2MzMyLDFdLFs1ODY2OTUsMV0sWzU4NzQzNCwxXSxbNTg5NDM0LDFdLFs1ODk1NzksMV0sWzU4OTc3NiwxXSxbNTkwODYwLDFdLFs1OTExNDgsMV0sWzU5MTE2OSwxXSxbNTkxMzI3LDFdLFs1OTE0ODIsMV0sWzU5MTU3OSwxXSxbNTkxNjk3LDFdLFs1OTE4NjUsMV0sWzU5MTg4MSwxXSxbNTkxOTk2LDFdLFs1OTIzMjgsMV0sWzU5MjU5NSwxXSxbNTkyODA2LDFdLFs1OTI4MDksMV0sWzU5MzE2MywxXV19fQ"
+     },
+     "bytes": 16844
+    }
+   ]
+  },
+  {
+   "scenario": "error_burst",
+   "question": "Alert: checkout error rate above 5 % at 2026-01-01T20:50:00Z. What is the cause?",
+   "family": "latticelog",
+   "strategy": "rare-then-pack",
+   "calls": 2,
+   "bytes": 20549,
+   "approx_tokens": 5138,
+   "items": [
+    "cause",
+    "burst"
+   ],
+   "found": [
+    "cause",
+    "burst"
+   ],
+   "log_bytes": 222131598,
+   "tool_calls": [
+    {
+     "tool": "get_rare_events",
+     "arguments": {
+      "top": 10,
+      "since": "2026-01-01T20:40:00Z",
+      "until": "2026-01-01T20:52:00Z"
+     },
+     "bytes": 4542
+    },
+    {
+     "tool": "get_context_pack",
+     "arguments": {
+      "budget_bytes": 16384,
+      "since": "2026-01-01T20:40:00Z",
+      "until": "2026-01-01T20:52:00Z"
+     },
+     "bytes": 16007
+    }
+   ]
+  },
+  {
+   "scenario": "config_change",
+   "question": "Since about 2026-01-01T15:37:00Z payments time out more often than usual. What changed?",
+   "family": "text",
+   "strategy": "tail-200",
+   "calls": 1,
+   "bytes": 42912,
+   "approx_tokens": 10728,
+   "items": [
+    "cause",
+    "effect"
+   ],
+   "found": [],
+   "log_bytes": 224058302
+  },
+  {
+   "scenario": "config_change",
+   "question": "Since about 2026-01-01T15:37:00Z payments time out more often than usual. What changed?",
+   "family": "text",
+   "strategy": "grep-warn-error",
+   "calls": 1,
+   "bytes": 45143,
+   "approx_tokens": 11286,
+   "items": [
+    "cause",
+    "effect"
+   ],
+   "found": [
+    "effect"
+   ],
+   "log_bytes": 224058302
+  },
+  {
+   "scenario": "config_change",
+   "question": "Since about 2026-01-01T15:37:00Z payments time out more often than usual. What changed?",
+   "family": "text",
+   "strategy": "shell-router",
+   "calls": 3,
+   "bytes": 51330,
+   "approx_tokens": 12833,
+   "items": [
+    "cause",
+    "effect"
+   ],
+   "found": [
+    "effect"
+   ],
+   "log_bytes": 224058302
+  },
+  {
+   "scenario": "config_change",
+   "question": "Since about 2026-01-01T15:37:00Z payments time out more often than usual. What changed?",
+   "family": "latticelog",
+   "strategy": "context-pack",
+   "calls": 1,
+   "bytes": 31553,
+   "approx_tokens": 7889,
+   "items": [
+    "cause",
+    "effect"
+   ],
+   "found": [
+    "effect"
+   ],
+   "log_bytes": 224058302,
+   "tool_calls": [
+    {
+     "tool": "get_context_pack",
+     "arguments": {
+      "since": "2026-01-01T15:27:00Z",
+      "until": "2026-01-01T15:39:00Z"
+     },
+     "bytes": 31553
+    }
+   ]
+  },
+  {
+   "scenario": "config_change",
+   "question": "Since about 2026-01-01T15:37:00Z payments time out more often than usual. What changed?",
+   "family": "latticelog",
+   "strategy": "scripted-tools",
+   "calls": 3,
+   "bytes": 34670,
+   "approx_tokens": 8668,
+   "items": [
+    "cause",
+    "effect"
+   ],
+   "found": [
+    "effect"
+   ],
+   "log_bytes": 224058302,
+   "tool_calls": [
+    {
+     "tool": "get_error_groups",
+     "arguments": {
+      "top": 3,
+      "since": "2026-01-01T15:27:00Z",
+      "until": "2026-01-01T15:39:00Z"
+     },
+     "bytes": 2866
+    },
+    {
+     "tool": "get_context_pack",
+     "arguments": {
+      "where": "severity >= 13",
+      "budget_bytes": 16384,
+      "since": "2026-01-01T15:22:42Z",
+      "until": "2026-01-01T15:32:42.778269240Z"
+     },
+     "bytes": 15811
+    },
+    {
+     "tool": "get_context_pack",
+     "arguments": {
+      "budget_bytes": 16384,
+      "since": "2026-01-01T15:27:00Z",
+      "until": "2026-01-01T15:39:00Z"
+     },
+     "bytes": 15993
+    }
+   ]
+  },
+  {
+   "scenario": "config_change",
+   "question": "Since about 2026-01-01T15:37:00Z payments time out more often than usual. What changed?",
+   "family": "latticelog",
+   "strategy": "evidence-delta",
+   "calls": 3,
+   "bytes": 50571,
+   "approx_tokens": 12643,
+   "items": [
+    "cause",
+    "effect"
+   ],
+   "found": [
+    "effect"
+   ],
+   "log_bytes": 224058302,
+   "tool_calls": [
+    {
+     "tool": "get_evidence_delta",
+     "arguments": {
+      "budget_bytes": 16384,
+      "where": "severity >= 13",
+      "since": "2026-01-01T15:27:00Z",
+      "until": "2026-01-01T15:39:00Z"
+     },
+     "bytes": 16565
+    },
+    {
+     "tool": "get_evidence_delta",
+     "arguments": {
+      "budget_bytes": 16384,
+      "since": "2026-01-01T15:27:00Z",
+      "until": "2026-01-01T15:39:00Z",
+      "delivered_token": "eyJ2ZXJzaW9uIjoxLCJ0b3RhbCI6MjYyMTQ0LCJ1c2VkIjoxNjU2NSwic3RvcmVzIjp7Ijc3ZDA1YjY2MTk1MWJmZWRhODczOTU3ODdjMzBiZjUwIjpbWzMyMjAwNywxXSxbMzIyMDQxLDFdLFszMjIzODksMV0sWzMyMjQ2MSwxXSxbMzIyNzkwLDFdLFszMjI4NTMsMV0sWzMyMjkyMywxXSxbMzIzMjc4LDFdLFszMjMyOTgsMV0sWzMyMzM3MiwxXSxbMzIzNTc1LDFdLFszMjM4MzIsMV0sWzMyNDI4OCwxXSxbMzI2NDg3LDFdLFszMjY2NTQsMV0sWzMyNjg1MCwxXSxbMzI3ODgwLDFdLFszMjg3MTksMV0sWzMyODgzNywxXSxbMzI5NzcxLDFdLFszMzA0NDUsMV0sWzMzMTM3MSwxXSxbMzMxNjg3LDFdLFszMzE4MzUsMV1dfX0"
+     },
+     "bytes": 16922
+    },
+    {
+     "tool": "get_evidence_delta",
+     "arguments": {
+      "budget_bytes": 16384,
+      "since": "2026-01-01T15:07:00Z",
+      "until": "2026-01-01T15:39:00Z",
+      "delivered_token": "eyJ2ZXJzaW9uIjoxLCJ0b3RhbCI6MjYyMTQ0LCJ1c2VkIjozMzQ4Nywic3RvcmVzIjp7Ijc3ZDA1YjY2MTk1MWJmZWRhODczOTU3ODdjMzBiZjUwIjpbWzMyMTk2MywxXSxbMzIyMDA3LDFdLFszMjIwNDEsMV0sWzMyMjEwNSwxXSxbMzIyMjY4LDFdLFszMjIzODksMV0sWzMyMjQ1NCwxXSxbMzIyNDYxLDFdLFszMjI3OTAsMV0sWzMyMjg1MywxXSxbMzIyOTIzLDFdLFszMjMyNzgsMV0sWzMyMzI5OCwxXSxbMzIzMzYzLDFdLFszMjMzNzIsMV0sWzMyMzU3NSwxXSxbMzIzODMyLDFdLFszMjQyODgsMV0sWzMyNTQ0MywxXSxbMzI2NDg3LDFdLFszMjY2NTIsMV0sWzMyNjY1NCwxXSxbMzI2ODQ4LDFdLFszMjY4NTAsMV0sWzMyNzI0NywyXSxbMzI3ODgwLDFdLFszMjg3MTksMV0sWzMyODgzNywxXSxbMzI5NDQyLDFdLFszMjk3NzEsMV0sWzMyOTg0OCwxXSxbMzMwNDQ1LDFdLFszMzA1NjEsMV0sWzMzMDcxNiwxXSxbMzMwOTk0LDFdLFszMzExNjMsMV0sWzMzMTIxNCwxXSxbMzMxMzcxLDFdLFszMzEzNzMsMV0sWzMzMTM4OSwxXSxbMzMxNDc2LDFdLFszMzE0OTksMV0sWzMzMTU0MCwxXSxbMzMxNjg3LDFdLFszMzE3NzksMV0sWzMzMTgyOCwxXSxbMzMxODM1LDFdLFszMzE4NjQsMV1dfX0"
+     },
+     "bytes": 17084
+    }
+   ]
+  },
+  {
+   "scenario": "config_change",
+   "question": "Since about 2026-01-01T15:37:00Z payments time out more often than usual. What changed?",
+   "family": "latticelog",
+   "strategy": "rare-then-pack",
+   "calls": 2,
+   "bytes": 20459,
+   "approx_tokens": 5115,
+   "items": [
+    "cause",
+    "effect"
+   ],
+   "found": [
+    "effect"
+   ],
+   "log_bytes": 224058302,
+   "tool_calls": [
+    {
+     "tool": "get_rare_events",
+     "arguments": {
+      "top": 10,
+      "since": "2026-01-01T15:27:00Z",
+      "until": "2026-01-01T15:39:00Z"
+     },
+     "bytes": 4466
+    },
+    {
+     "tool": "get_context_pack",
+     "arguments": {
+      "budget_bytes": 16384,
+      "since": "2026-01-01T15:27:00Z",
+      "until": "2026-01-01T15:39:00Z"
+     },
+     "bytes": 15993
+    }
+   ]
+  },
+  {
+   "scenario": "recent_crash",
+   "question": "The orders service just crashed. Why?",
+   "family": "text",
+   "strategy": "tail-200",
+   "calls": 1,
+   "bytes": 43289,
+   "approx_tokens": 10823,
+   "items": [
+    "warning",
+    "crash"
+   ],
+   "found": [
+    "warning",
+    "crash"
+   ],
+   "log_bytes": 222093201
+  },
+  {
+   "scenario": "recent_crash",
+   "question": "The orders service just crashed. Why?",
+   "family": "text",
+   "strategy": "grep-warn-error",
+   "calls": 1,
+   "bytes": 42483,
+   "approx_tokens": 10621,
+   "items": [
+    "warning",
+    "crash"
+   ],
+   "found": [
+    "warning",
+    "crash"
+   ],
+   "log_bytes": 222093201
+  },
+  {
+   "scenario": "recent_crash",
+   "question": "The orders service just crashed. Why?",
+   "family": "text",
+   "strategy": "shell-router",
+   "calls": 1,
+   "bytes": 5228,
+   "approx_tokens": 1307,
+   "items": [
+    "warning",
+    "crash"
+   ],
+   "found": [
+    "warning",
+    "crash"
+   ],
+   "log_bytes": 222093201
+  },
+  {
+   "scenario": "recent_crash",
+   "question": "The orders service just crashed. Why?",
+   "family": "latticelog",
+   "strategy": "context-pack",
+   "calls": 2,
+   "bytes": 33083,
+   "approx_tokens": 8271,
+   "items": [
+    "warning",
+    "crash"
+   ],
+   "found": [
+    "warning",
+    "crash"
+   ],
+   "log_bytes": 222093201,
+   "tool_calls": [
+    {
+     "tool": "search_events",
+     "arguments": {
+      "newest_first": true,
+      "limit": 1
+     },
+     "bytes": 1485
+    },
+    {
+     "tool": "get_context_pack",
+     "arguments": {
+      "since": "2026-01-02T05:39:23Z"
+     },
+     "bytes": 31598
+    }
+   ]
+  },
+  {
+   "scenario": "recent_crash",
+   "question": "The orders service just crashed. Why?",
+   "family": "latticelog",
+   "strategy": "scripted-tools",
+   "calls": 4,
+   "bytes": 35764,
+   "approx_tokens": 8941,
+   "items": [
+    "warning",
+    "crash"
+   ],
+   "found": [
+    "crash"
+   ],
+   "log_bytes": 222093201,
+   "tool_calls": [
+    {
+     "tool": "search_events",
+     "arguments": {
+      "newest_first": true,
+      "limit": 1
+     },
+     "bytes": 1485
+    },
+    {
+     "tool": "get_error_groups",
+     "arguments": {
+      "top": 3,
+      "since": "2026-01-02T05:39:23Z"
+     },
+     "bytes": 2290
+    },
+    {
+     "tool": "get_context_pack",
+     "arguments": {
+      "where": "severity >= 13",
+      "budget_bytes": 16384,
+      "since": "2026-01-02T05:31:19Z",
+      "until": "2026-01-02T05:41:19.887317628Z"
+     },
+     "bytes": 16119
+    },
+    {
+     "tool": "get_context_pack",
+     "arguments": {
+      "budget_bytes": 16384,
+      "since": "2026-01-02T05:39:23Z"
+     },
+     "bytes": 15870
+    }
+   ]
+  },
+  {
+   "scenario": "recent_crash",
+   "question": "The orders service just crashed. Why?",
+   "family": "latticelog",
+   "strategy": "evidence-delta",
+   "calls": 3,
+   "bytes": 35778,
+   "approx_tokens": 8945,
+   "items": [
+    "warning",
+    "crash"
+   ],
+   "found": [
+    "warning",
+    "crash"
+   ],
+   "log_bytes": 222093201,
+   "tool_calls": [
+    {
+     "tool": "search_events",
+     "arguments": {
+      "newest_first": true,
+      "limit": 1
+     },
+     "bytes": 1485
+    },
+    {
+     "tool": "get_evidence_delta",
+     "arguments": {
+      "budget_bytes": 16384,
+      "where": "severity >= 13",
+      "since": "2026-01-02T05:39:23Z"
+     },
+     "bytes": 16980
+    },
+    {
+     "tool": "get_evidence_delta",
+     "arguments": {
+      "budget_bytes": 16384,
+      "since": "2026-01-02T05:39:23Z",
+      "delivered_token": "eyJ2ZXJzaW9uIjoxLCJ0b3RhbCI6MjYyMTQ0LCJ1c2VkIjoxNjk4MCwic3RvcmVzIjp7IjQ1OTdiMzAxMmJkZDMzMDMwNmEwY2UyMjQyM2JiZDFlIjpbWzEwMjg3MjgsMV0sWzEwMjg3NjksMV0sWzEwMjg3NzMsMV0sWzEwMjg3OTMsMV0sWzEwMjg4MjcsMV0sWzEwMjg5NjUsMV0sWzEwMjkwMjksMV0sWzEwMjkwNjUsMV0sWzEwMjkyODMsMV0sWzEwMjkzMzQsMV0sWzEwMjk2NjUsMV0sWzEwMjk4OTgsMV0sWzEwMzAwNjgsMV0sWzEwMzA0NjIsMV0sWzEwMzIzMTMsMV0sWzEwMzIzNjksMV0sWzEwMzM3NTYsMV0sWzEwMzQxNjQsMV0sWzEwMzUyNzcsMV0sWzEwMzU2MDUsMV0sWzEwMzU2NDUsMV0sWzEwMzU4MjMsMV0sWzEwMzU5MTIsMV0sWzEwMzY1MTQsMV0sWzEwMzY2MjUsMV0sWzEwMzY5MTIsMV0sWzEwMzczNDksMV1dfX0"
+     },
+     "bytes": 17313
+    }
+   ]
+  },
+  {
+   "scenario": "recent_crash",
+   "question": "The orders service just crashed. Why?",
+   "family": "latticelog",
+   "strategy": "rare-then-pack",
+   "calls": 3,
+   "bytes": 21909,
+   "approx_tokens": 5478,
+   "items": [
+    "warning",
+    "crash"
+   ],
+   "found": [
+    "warning",
+    "crash"
+   ],
+   "log_bytes": 222093201,
+   "tool_calls": [
+    {
+     "tool": "search_events",
+     "arguments": {
+      "newest_first": true,
+      "limit": 1
+     },
+     "bytes": 1485
+    },
+    {
+     "tool": "get_rare_events",
+     "arguments": {
+      "top": 10,
+      "since": "2026-01-02T05:39:23Z"
+     },
+     "bytes": 4554
+    },
+    {
+     "tool": "get_context_pack",
+     "arguments": {
+      "budget_bytes": 16384,
+      "since": "2026-01-02T05:39:23Z"
+     },
+     "bytes": 15870
+    }
+   ]
+  }
+ ]
+}

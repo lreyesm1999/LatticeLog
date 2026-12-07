@@ -176,6 +176,10 @@ fn requests(count: usize) -> Vec<(String, Value)> {
             json!({"budget_bytes": budget, "max_events": 200}),
         ),
         ("get_overview".to_owned(), json!({})),
+        (
+            "get_rare_events".to_owned(),
+            json!({"max_count": 1000, "top": 200}),
+        ),
     ];
     // A budget that holds only part of the errors: what goes in must not depend on what the text says.
     calls.push((

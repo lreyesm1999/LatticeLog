@@ -40,6 +40,8 @@ pub(super) enum Report {
     Context,
     Trace(String),
     Related(u64),
+    /// Kinds of event that occur at most `limit` times in the scope.
+    Rare,
 }
 
 pub async fn overview(
@@ -161,6 +163,16 @@ pub(super) fn report_document(
         );
     }
     let cursor = cursor(scope, snapshot.last, reference);
+    if let Report::Rare = report {
+        let display = if original.trim().is_empty() {
+            "TRUE"
+        } else {
+            &original
+        };
+        let max_count = args.limit.unwrap_or(3).clamp(1, 1000);
+        let top = args.top.unwrap_or(20).clamp(1, 200);
+        return rare_document(store, snapshot, &cursor, timeout, display, max_count, top);
+    }
     let cap = 10_000;
     let mut collected = Vec::new();
     let mut totals = Totals::default();
@@ -219,8 +231,96 @@ pub(super) fn report_document(
                 None,
             )
         }
-        Report::Related(_) => unreachable!(),
+        Report::Related(_) | Report::Rare => unreachable!(),
     };
+    Ok(doc)
+}
+
+/// The rare kinds of event in a scope: a kind is the service with the event name, or with the message shape when the
+/// event has no name. Returns the first occurrence of each kind seen at most `max_count` times, rarest first; ties
+/// go to the more severe, then the earlier, never to what the text says.
+fn rare_document(
+    store: &str,
+    snapshot: &super::Snapshot,
+    cursor: &Cursor,
+    timeout: Duration,
+    filter: &str,
+    max_count: usize,
+    top: usize,
+) -> ApiResult<Value> {
+    const KINDS: usize = 10_000;
+    let mut kinds: BTreeMap<String, (usize, Item)> = BTreeMap::new();
+    let (mut total, mut untracked) = (0usize, 0usize);
+    let stats = walk(snapshot, cursor, timeout, |block, row, segment| {
+        total += 1;
+        let service = super::store::service(&segment.contexts, row.context).unwrap_or("(none)");
+        let kind = match row.effective_event(&segment.schemas) {
+            Some(event) => format!("{service}\u{1f}{event}"),
+            None => {
+                let body = block
+                    .body(row)
+                    .map(|body| body.message())
+                    .transpose()?
+                    .flatten();
+                format!(
+                    "{service}\u{1f}\u{1f}{}",
+                    normalize(body.as_deref().unwrap_or_default())
+                )
+            }
+        };
+        if let Some(entry) = kinds.get_mut(&kind) {
+            entry.0 += 1;
+        } else if kinds.len() < KINDS {
+            kinds.insert(kind, (1, Item::new(block, row, segment, store)?));
+        } else {
+            untracked += 1;
+        }
+        Ok(true)
+    })?;
+    let distinct = kinds.len();
+    let mut rare: Vec<(usize, Item)> = kinds
+        .into_values()
+        .filter(|(count, _)| *count <= max_count)
+        .collect();
+    let rare_kinds = rare.len();
+    rare.sort_unstable_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then(b.1.level.cmp(&a.1.level))
+            .then((a.1.time, a.1.sequence).cmp(&(b.1.time, b.1.sequence)))
+    });
+    rare.truncate(top);
+    rare.sort_unstable_by_key(|(_, item)| (item.time, item.sequence));
+    let partial = stats.partial.is_some();
+    let truncated = rare_kinds > rare.len() || untracked > 0;
+    let mut doc = evidence::document(
+        "rare_events",
+        store,
+        filter,
+        total,
+        rare.len(),
+        truncated,
+        partial,
+    );
+    if let Some(reason) = stats.partial {
+        doc["coverage"]["partial_reason"] = json!(reason);
+    }
+    doc["query"]["max_count"] = json!(max_count);
+    doc["rarity"] = json!(
+        "A kind is the service with the event name, or with the normalized message when there is no event name. Each row is the first occurrence of a kind seen at most max_count times in this scope, with its count. Rare is not the same as relevant or new: this counts, it does not judge."
+    );
+    doc["summary"] = json!({
+        "events_scanned": total, "distinct_kinds": distinct, "rare_kinds": rare_kinds, "kinds_untracked_events": untracked,
+    });
+    let start = rare.first().map_or(0, |(_, item)| item.time);
+    doc["timeline"] = json!(
+        rare.iter()
+            .map(|(count, item)| {
+                let mut row = item.timeline(start, None);
+                row["occurrences"] = json!(count);
+                row
+            })
+            .collect::<Vec<_>>()
+    );
     Ok(doc)
 }
 

@@ -146,6 +146,19 @@ const TOOLS: &[Tool] = &[
         required: &[],
     },
     Tool {
+        name: "get_rare_events",
+        description: "The rare kinds of event in a scope (a kind is the service with the event name, or with the message shape when there is no name): the first occurrence of each kind seen at most max_count times (default 3), with its count, rarest first. Finds one-off events such as a configuration change among routine traffic. Counting only: rare is not the same as relevant.",
+        fields: &[
+            SOURCE,
+            WHERE,
+            SINCE,
+            UNTIL,
+            ("max_count", "integer"),
+            ("top", "integer"),
+        ],
+        required: &[],
+    },
+    Tool {
         name: "get_event_schema",
         description: "List declared event schemas and sensitivity.",
         fields: &[SOURCE],
@@ -537,15 +550,15 @@ fn call_catalog(
             "get_error_groups" => Evidence::Errors,
             "get_event_schema" => Evidence::Schema,
             "get_overview" => Evidence::Overview,
+            "get_rare_events" => Evidence::Rare,
             _ => unreachable!(),
         };
-        let document = store.evidence(
-            evidence,
-            scope.clone(),
-            Some(limit.unwrap_or(100)),
-            Some(top),
-            None,
-        )?;
+        let limit = if name == "get_rare_events" {
+            Some(number(&args["max_count"], 1000).unwrap_or(3))
+        } else {
+            Some(limit.unwrap_or(100))
+        };
+        let document = store.evidence(evidence, scope.clone(), limit, Some(top), None)?;
         let len = document.to_string().len();
         if bytes.fetch_add(len, Relaxed).saturating_add(len) > MAX_RESPONSE_BYTES {
             return Err(Error::usage(

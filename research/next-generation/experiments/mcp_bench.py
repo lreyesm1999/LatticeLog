@@ -1,7 +1,7 @@
 """Investigation benchmark (MCP-04): what an investigation costs and what it finds, per incident with known truth.
 
     python mcp_bench.py --binary /target/release/latticelog --work /tmp/bench [--records 100000] [--seed 7]
-        [--warn-rate 0.02] [--out results/mcp-bench.json]
+        [--warn-rate 0.02] [--rare-rate 3] [--strategies a,b] [--out results/mcp-bench.json]
 
 Each scenario is a deterministic background workload (four services, ~0.5 % failing requests) with one injected
 incident. Its truth is a list of items; an item is found when one of its events was delivered with its content (a
@@ -52,7 +52,7 @@ def parse(text):
 class Events:
     """Background traffic: interleaved requests of 4 to 12 events, ~12 events a second."""
 
-    def __init__(self, records, seed, warn_rate=0.0):
+    def __init__(self, records, seed, warn_rate=0.0, rare_rate=0.0):
         self.rng = random.Random(seed)
         self.warn_rate = warn_rate
         self.items = []  # (ns, order of insertion, record, tag)
@@ -65,6 +65,13 @@ class Events:
         self.items.sort(key=lambda item: (item[0], item[1]))
         del self.items[records:]
         self.end = self.items[-1][0]
+        # A long tail of unrelated one-off events (each name once), as real logs have: rare is not relevant.
+        at, job = START, 0
+        while rare_rate and at < self.end:
+            at += int(rng.expovariate(rare_rate / (60 * SECOND))) + 1
+            job += 1
+            self.single(at, rng.choice(SERVICES), 9, "job.%d.done" % job, "background job %d finished" % job,
+                        [["job", job]])
 
     def add(self, ns, record, tag=None):
         self.items.append((ns, len(self.items), record, tag))
@@ -335,6 +342,14 @@ def lattice_scripted(mcp, case):
     mcp.call("get_context_pack", budget_bytes=16_384, **where)
 
 
+def lattice_rare(mcp, case):
+    """The rare kinds of event of the scope (MCP-06), then a context pack of it. Needs a binary with get_rare_events."""
+    where = scope(mcp, case)
+    if "id" not in case:
+        mcp.call("get_rare_events", top=10, **where)
+    mcp.call("get_context_pack", budget_bytes=16_384, **where)
+
+
 def lattice_delta(mcp, case):
     """A chain that narrows first and widens after, never paying twice for an event."""
     token = None
@@ -360,7 +375,8 @@ def lattice_delta(mcp, case):
 
 
 TEXT = {"tail-200": text_tail, "grep-warn-error": text_grep_errors, "shell-router": text_router}
-LATTICE = {"context-pack": lattice_pack, "scripted-tools": lattice_scripted, "evidence-delta": lattice_delta}
+LATTICE = {"context-pack": lattice_pack, "scripted-tools": lattice_scripted, "evidence-delta": lattice_delta,
+           "rare-then-pack": lattice_rare}
 
 
 def found(seen, case, tags):
@@ -376,12 +392,21 @@ def main():
     parser.add_argument("--warn-rate", type=float, default=0.0,
                         help="share of ordinary request steps logged as unrelated warnings (background noise)")
     parser.add_argument("--out", type=Path)
+    parser.add_argument("--rare-rate", type=float, default=0.0,
+                        help="unrelated one-off events (each a new event name) per minute of log (background noise)")
+    parser.add_argument("--strategies", help="comma-separated subset of the strategies (default: all)")
     args = parser.parse_args()
+    if args.strategies:
+        chosen = set(args.strategies.split(","))
+        for table in (TEXT, LATTICE):
+            for name in list(table):
+                if name not in chosen:
+                    del table[name]
     results = []
     for number, (name, inject) in enumerate(SCENARIOS.items()):
-        folder = args.work / ("%s-%d-%g" % (name, args.records, args.warn_rate))
+        folder = args.work / ("%s-%d-%g-%g" % (name, args.records, args.warn_rate, args.rare_rate))
         folder.mkdir(parents=True, exist_ok=True)
-        events = Events(args.records, args.seed + number, args.warn_rate)
+        events = Events(args.records, args.seed + number, args.warn_rate, args.rare_rate)
         case = inject(events)
         tags = events.finish()
         write(events, folder)
@@ -414,6 +439,7 @@ def main():
             len(result["found"]), len(result["items"]), ",".join(result["found"])))
     if args.out:
         args.out.write_text(json.dumps({"records": args.records, "seed": args.seed, "warn_rate": args.warn_rate,
+                                        "rare_rate": args.rare_rate,
                                         "binary": args.binary,
                                         "method": __doc__.strip(), "results": results}, indent=1) + "\n")
 

@@ -178,6 +178,31 @@ Totales de los cuatro incidentes (8 elementos). `avisos` es la fracción de paso
 - Límites: guiones y no agentes reales; una sola semilla; una carga sintética cuyo texto es fácil de filtrar con `grep`
   (ids únicos, nombres de evento estables). Con un modelo real, las llamadas extra y su contexto cambian las cuentas.
 
+### Eventos raros (MCP-06)
+
+`get_rare_events` (tipos de evento vistos como mucho 3 veces en el alcance, el primero de cada uno) seguido de un paquete
+de 16 KiB: estrategia `rare-then-pack`, mismas cargas, binario con MCP-06
+([`results/mcp-bench-rare-*.json`](../../research/next-generation/results)):
+
+| eventos · avisos · únicos/min | shell-router | context-pack | rare-then-pack |
+|---|---|---|---|
+| 100 k · 0 · 0 | 8/8 · 8,0 k | 7/8 · 25,4 k | 8/8 · 16,1 k |
+| 100 k · 2 % · 0 | 8/8 · 23,5 k | 7/8 · 25,3 k | 8/8 · 16,3 k |
+| 1 M · 0 · 0 | 8/8 · 8,0 k | 7/8 · 25,5 k | 8/8 · 15,8 k |
+| 1 M · 2 % · 0 | 8/8 · 24,7 k | 7/8 · 25,3 k | **8/8 · 16,0 k** |
+| 1 M · 2 % · 3 | 8/8 · 25,3 k | 7/8 · 25,4 k | **8/8 · 17,2 k** |
+| 1 M · 2 % · 30 | 7/8 · 28,5 k | 7/8 · 25,5 k | 7/8 · 17,2 k |
+
+`únicos/min` añade eventos de fondo ajenos con un nombre nuevo cada uno (la cola larga de los logs reales).
+
+- Encuentra la causa INFO que antes se perdía, y con avisos de fondo gasta **31–40 % menos** que la shell cuidadosa con
+  los mismos aciertos. Sin ruido, la shell sigue gastando la mitad.
+- Con 3 únicos por minuto (~36 en la ventana, más que los 10 que se piden) la causa sigue entrando porque, entre los de
+  una sola aparición, va primero lo más grave y después lo más antiguo, y la causa está al principio de la ventana. Con
+  30 por minuto se pierde, igual que en la shell: contar no distingue lo raro de lo relevante.
+- Límites de §6, más uno: los nombres de evento de esta carga son estables; con mensajes libres sin nombre de evento, la
+  rareza depende de la normalización del mensaje.
+
 ## 7. Reproducir
 
 ```sh
@@ -189,6 +214,7 @@ python3 lab.py refresh --build base=… --build final=… --data w1m.jsonl --wor
 sh flush_trials.sh lab.py work out 12 base=… final=…
 sh mutants.sh <repositorio> <temporal>
 python3 mcp_bench.py --binary …/latticelog --work b --records 1000000 --warn-rate 0.02 --out r.json
+python3 mcp_bench.py --binary …/latticelog --work b --records 1000000 --warn-rate 0.02 --rare-rate 3 --strategies shell-router,rare-then-pack
 ```
 
 ## 8. Lo que falta medir
