@@ -44,8 +44,8 @@ log.error("payment failed")
 
 - Records are official `latticelog.jsonl` v1 lines in `logs/orders-api/p-N/latticelog-<seq>.jsonl`, next to the
   manifest `latticelog.source.json` — the same layout as the Python SDK ([`specs/local-sources.md`](../../specs/local-sources.md)).
-  Register the parent folder once with `latticelog roots add logs` and the CLI/MCP server find `orders-api` by name;
-  `list_sources` reports it as `rust-local`.
+  Register the parent folder once with `latticelog roots add logs` and the CLI/MCP server find `orders-api` by name
+  (`latticelog query orders-api --where "level >= ERROR"`); `list_sources` reports it as `rust-local`.
 - Several processes may share the folder: each takes its own `p-N` (an OS lock on `p-N/LOCK`, released when the
   process dies) and continues that folder's dense sequence across restarts. A torn last line from a crash is cut off.
 - A new file is started at every start and at `file_max_bytes` (16 MiB). Retention (`max_age`, `max_bytes`) deletes

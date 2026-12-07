@@ -8,6 +8,13 @@
 ingest contexts, below). Earlier versions refuse to open them. Stores written by earlier versions are read as they are.
 The Rust SDK's API is unchanged; depend on it with `tag = "v0.3.0-alpha.1"` (see `sdks/rust/README.md`).
 
+### Read commands take a source name
+
+- `query`, `tail`, `stats`, `export`, `verify`, `inspect`, `schema`, `event`, `related`, `trace`, `context`, `overview`
+  and `errors` take the name of a source, as `latticelog sources` lists it, wherever they took a store folder:
+  `latticelog query orders-api --where "level >= ERROR"`. A service's SDK folder is indexed first, so what it wrote
+  since the last pass is included. A path that exists is still read as a path.
+
 ### Compact ingest contexts (format 0.4)
 
 - Each ingested batch records its producer and first sequence number (the deduplication cursors) as a context. New

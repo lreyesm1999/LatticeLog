@@ -103,6 +103,7 @@ Then register the folder your services write into, and ask:
 
 ```bash
 latticelog roots add C:/dev/my-services/logs   # once; services under it are found by name
+latticelog query orders-api --where "level >= ERROR"   # any command that reads a store takes a source name
 latticelog service status                      # sources, last indexed time, disk use, errors
 llog ui                                        # web console in your browser (short for latticelog service ui --open)
 ```

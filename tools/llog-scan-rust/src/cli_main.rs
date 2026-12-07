@@ -4,7 +4,7 @@ use std::{
     collections::HashMap,
     env, fs,
     io::{self, BufWriter, Write},
-    path::Path,
+    path::{Path, PathBuf},
     process::ExitCode,
     thread,
     time::Duration,
@@ -55,6 +55,9 @@ const HELP: &str = "latticelog — native local log tools
   service run|start|stop|restart|status [--port N] [--verbose] [--config-dir DIR] [--format json]
   service install [--method task|run-key|systemd|launchd] [--no-start] [--dry-run] | uninstall [--dry-run]
   service ui [--open] | ui [--no-open]
+
+Commands that read a <dir> (inspect, verify, query, tail, stats, export, schema, event, related, trace, context,
+overview, errors) also take the name of a source as `sources` lists it, such as a service's SDK folder under a root.
 ";
 
 fn main() -> ExitCode {
@@ -346,7 +349,14 @@ fn run(
             "{command} requires {positionals} positional argument(s)"
         )));
     }
-    let path = Path::new(&args.positional[0]);
+    let named = if READS_A_SOURCE.contains(&command) {
+        Some(store_or_source(&args.positional[0], diagnostics)?)
+    } else {
+        None
+    };
+    let path = named
+        .as_deref()
+        .unwrap_or_else(|| Path::new(&args.positional[0]));
     if command == "mcp" {
         let path = path.to_path_buf();
         mcp_stdio::run(
@@ -1039,6 +1049,45 @@ fn service_command(
 }
 
 /// Indexes new complete lines of SDK (Python) source folders into their stores.
+/// Commands that only read a store, and so also take the name of a source (`store_or_source`).
+const READS_A_SOURCE: [&str; 13] = [
+    "inspect", "verify", "query", "tail", "stats", "export", "schema", "event", "related", "trace",
+    "context", "overview", "errors",
+];
+
+/// The store a read command works on: the folder or file given, or, when nothing exists at that path, the store of the
+/// source with that name (case ignored) as `latticelog sources` lists it, such as an SDK folder or a migrated log
+/// under a registered root. That source is indexed first, so what its service wrote since the last pass is included.
+fn store_or_source(argument: &str, diagnostics: &mut impl Write) -> Result<PathBuf, Error> {
+    let path = Path::new(argument);
+    if path.exists() {
+        return Ok(path.to_path_buf());
+    }
+    let missing = || {
+        Error::not_found(&format!(
+            "{argument}: no such folder or file, and no source with that name (latticelog sources lists them)"
+        ))
+    };
+    let layout = catalog::Layout::resolve(None).map_err(|_| missing())?;
+    let mut found = catalog::Catalog::discover(&layout, None).map_err(|_| missing())?;
+    let key = argument.to_lowercase();
+    found
+        .sources
+        .retain(|source| source.name.to_lowercase() == key);
+    if found.sources.is_empty() {
+        return Err(missing());
+    }
+    refresh(&found, diagnostics)?;
+    let source = &found.sources[0];
+    if !source.has_store() {
+        return Err(Error::not_found(&format!(
+            "source {:?} has nothing indexed yet",
+            source.name
+        )));
+    }
+    Ok(source.store.clone())
+}
+
 fn refresh(found: &catalog::Catalog, diagnostics: &mut impl Write) -> Result<(), Error> {
     for source in &found.sources {
         if source.migration().is_some() {

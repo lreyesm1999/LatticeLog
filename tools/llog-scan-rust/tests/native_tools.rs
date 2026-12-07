@@ -131,6 +131,71 @@ fn migrate_imports_once_follows_appends_and_refuses_other_folders() {
     );
 }
 
+/// Read commands take the name of a source, as `sources` lists it: an SDK folder under a root is indexed first, so lines
+/// its service wrote since are included. A path that exists still wins, and an unknown name fails as a missing path.
+#[test]
+fn read_commands_take_a_source_name() {
+    let fixture = Fixture::new();
+    let folder = fixture.root.join("logs").join("orders").join("p-1");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(
+        fixture.root.join("logs").join("orders").join("latticelog.source.json"),
+        "{\"format\":\"latticelog.source\",\"version\":1,\"service\":\"orders\",\"environment\":null,\
+         \"data_format\":\"latticelog.jsonl\",\"data_version\":1,\"producer_id\":\"df5f02e9dec0463e9dda050237d3325e\",\
+         \"layout\":\"process-folders\",\"created\":\"2026-01-01T00:00:00Z\"}",
+    )
+    .unwrap();
+    fs::write(
+        folder.join("process.json"),
+        "{\"producer_id\": \"cd94758d894d42938ade22cd1931b679\"}",
+    )
+    .unwrap();
+    let log = folder.join("latticelog-00000000000000000001.jsonl");
+    let record = |seq: u64, severity: u8, event: &str| {
+        format!(
+            "{{\"type\":\"record\",\"seq\":\"{seq}\",\"time\":\"2026-01-01T00:00:0{seq}Z\",\
+             \"severity_number\":{severity},\"event\":\"{event}\"}}\n"
+        )
+    };
+    fs::write(
+        &log,
+        "{\"type\":\"header\",\"format\":\"latticelog.jsonl\",\"version\":1}\n".to_owned()
+            + &record(1, 9, "order.placed")
+            + &record(2, 17, "payment.failed"),
+    )
+    .unwrap();
+    let unknown = fixture.run(&["query", "orders"]);
+    assert_eq!(unknown.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&unknown.stderr).contains("no source with that name"));
+
+    fixture.ok(&["roots", "add", &fixture.path("logs")]);
+    let errors = fixture.ok(&["query", "Orders", "--where", "level >= ERROR"]);
+    assert!(
+        errors.contains("payment.failed") && !errors.contains("order.placed"),
+        "{errors}"
+    );
+    // What the service writes next is indexed by the next read.
+    fs::OpenOptions::new()
+        .append(true)
+        .open(&log)
+        .unwrap()
+        .write_all(record(3, 17, "refund.failed").as_bytes())
+        .unwrap();
+    let errors = fixture.ok(&["query", "orders", "--where", "level >= ERROR"]);
+    assert!(errors.contains("refund.failed"), "{errors}");
+    assert!(
+        fixture
+            .ok(&["verify", "orders"])
+            .contains("3 record(s) verified")
+    );
+    let overview: Value = serde_json::from_str(&fixture.ok(&["overview", "orders"])).unwrap();
+    assert_eq!(overview["summary"]["total_events"], 3, "{overview}");
+
+    // A folder with the same name in the working directory is read as a path.
+    fs::create_dir(fixture.root.join("orders")).unwrap();
+    assert_eq!(fixture.run(&["query", "orders"]).status.code(), Some(2));
+}
+
 #[test]
 fn retention_settings_round_trip_and_reject_bad_values() {
     let fixture = Fixture::new();

@@ -22,8 +22,9 @@ path, so run it from `examples/developer-flow` inside the repository, or `pip in
 
 ## CLI
 
-**`'<dir>' is not a LatticeLog store (missing STORE.json)`.** The path is not a store folder. Use the folder an SDK or
-`latticelog demo` wrote to, or use a source name with the commands that take one (`latticelog sources`).
+**`'<dir>' is not a LatticeLog store (missing STORE.json)`.** The path is not a store folder (an SDK's folder is not
+one either). Use a store folder, such as the one `latticelog demo` wrote to, or the name of a source as
+`latticelog sources` lists it: `latticelog query orders-api`. Every command that reads a store takes a source name.
 
 **Exit codes.** `0` ok, `1` usage, `2` not found, `3` integrity issues (from `verify`), `4` partial results, `5` data
 error, `6` store locked, `10` internal.
