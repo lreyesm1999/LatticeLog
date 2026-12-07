@@ -37,6 +37,8 @@ const CONTINUATION: (&str, &str) = ("continuation_token", "string");
 const INCLUDE_EVIDENCE: (&str, &str) = ("include_evidence", "boolean");
 const REFERENCE: (&str, &str) = ("ref", "string");
 const TRACE: (&str, &str) = ("trace_id", "string");
+/// The same evidence in fewer bytes (MCP-05): see `mcp_query::compact_rows` and `compact_metadata`.
+const COMPACT: (&str, &str) = ("compact", "boolean");
 
 struct Tool {
     name: &'static str,
@@ -63,13 +65,14 @@ const TOOLS: &[Tool] = &[
             LIMIT,
             ("cursor", "string"),
             ("newest_first", "boolean"),
+            COMPACT,
         ],
         required: &[],
     },
     Tool {
         name: "get_event",
         description: "Read an event and its provenance.",
-        fields: &[SOURCE, REFERENCE],
+        fields: &[SOURCE, REFERENCE, COMPACT],
         required: &["ref"],
     },
     Tool {
@@ -85,19 +88,20 @@ const TOOLS: &[Tool] = &[
             DETAIL,
             CONTINUATION,
             INCLUDE_EVIDENCE,
+            COMPACT,
         ],
         required: &["trace_id"],
     },
     Tool {
         name: "get_related_events",
         description: "Find events with explicit trace or operation relationships.",
-        fields: &[SOURCE, REFERENCE, LIMIT],
+        fields: &[SOURCE, REFERENCE, LIMIT, COMPACT],
         required: &["ref"],
     },
     Tool {
         name: "get_error_groups",
         description: "Group errors by deterministic fingerprint.",
-        fields: &[SOURCE, WHERE, SINCE, UNTIL, ("top", "integer")],
+        fields: &[SOURCE, WHERE, SINCE, UNTIL, ("top", "integer"), COMPACT],
         required: &[],
     },
     Tool {
@@ -116,6 +120,7 @@ const TOOLS: &[Tool] = &[
             DETAIL,
             CONTINUATION,
             INCLUDE_EVIDENCE,
+            COMPACT,
         ],
         required: &[],
     },
@@ -136,6 +141,7 @@ const TOOLS: &[Tool] = &[
             INCLUDE_EVIDENCE,
             ("delivered_token", "string"),
             ("total_budget_bytes", "integer"),
+            COMPACT,
         ],
         required: &[],
     },
@@ -155,6 +161,7 @@ const TOOLS: &[Tool] = &[
             UNTIL,
             ("max_count", "integer"),
             ("top", "integer"),
+            COMPACT,
         ],
         required: &[],
     },
@@ -167,7 +174,7 @@ const TOOLS: &[Tool] = &[
     Tool {
         name: "get_overview",
         description: "Summarize events, services and errors.",
-        fields: &[SOURCE, SINCE, UNTIL],
+        fields: &[SOURCE, SINCE, UNTIL, COMPACT],
         required: &[],
     },
     Tool {
@@ -366,7 +373,17 @@ impl Session<'_> {
         let args = &params["arguments"];
         tool.validate(args)?;
         let catalog = (self.catalog)()?;
-        let document = call_catalog(&catalog, self.served_by, name, args, &mut self.censuses)?;
+        let mut document = call_catalog(&catalog, self.served_by, name, args, &mut self.censuses)?;
+        // Context packs, traces and deltas are compacted before their budget is spent.
+        if args["compact"] == true
+            && !matches!(
+                name,
+                "get_context_pack" | "get_trace" | "get_evidence_delta"
+            )
+        {
+            mcp_query::compact_rows(&mut document);
+            mcp_query::compact_metadata(&mut document);
+        }
         let result = json!({"isError": false, "content": [{"type":"text", "text": document.to_string()}], "structuredContent": document});
         let bytes = result.to_string().len();
         if bytes > MAX_RESPONSE_BYTES - self.response_bytes {

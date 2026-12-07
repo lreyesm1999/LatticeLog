@@ -195,6 +195,27 @@ fn requests(count: usize) -> Vec<(String, Value)> {
     for seq in 1..=count {
         calls.push((format!("get_event {seq}"), json!({"ref": seq.to_string()})));
     }
+    // Compact replies (MCP-05) declare only the paths they have.
+    let compact: Vec<_> = calls
+        .iter()
+        .filter(|(label, arguments)| {
+            arguments.is_object()
+                && !label.starts_with("list_sources")
+                && !label.starts_with("explain_query_cost")
+                && !label.starts_with("get_event_schema")
+                && !label.starts_with("get_event ")
+        })
+        .map(|(label, arguments)| {
+            let mut arguments = arguments.clone();
+            arguments["compact"] = json!(true);
+            (format!("{label} compact"), arguments)
+        })
+        .collect();
+    calls.extend(compact);
+    calls.push((
+        "get_event 1 compact".to_owned(),
+        json!({"ref": "1", "compact": true}),
+    ));
     calls
 }
 
@@ -334,6 +355,14 @@ fn covered(path: &str, fields: &[String]) -> bool {
 fn selected(document: &Value) -> Vec<String> {
     let mut out = Vec::new();
     strings(document, "", &mut out);
+    // A compact reply writes the shared prefix once (MCP-05).
+    if let Some(prefix) = document["ref_prefix"].as_str() {
+        for (path, text) in &mut out {
+            if path.ends_with("[].ref") && text.bytes().all(|byte| byte.is_ascii_digit()) {
+                *text = format!("{prefix}{text}");
+            }
+        }
+    }
     // The timeline (or list of events) is what a budget limits; groups list every error whatever the budget.
     let rows = out
         .iter()
@@ -342,8 +371,8 @@ fn selected(document: &Value) -> Vec<String> {
         .filter(|(path, _)| !rows || path.starts_with("timeline[]") || path.starts_with("events[]"))
         .filter_map(|(_, text)| {
             let (_, rest) = text.strip_prefix("llog://")?.split_once("/e/")?;
-            rest.bytes()
-                .all(|byte| byte.is_ascii_digit())
+            // `ref_prefix` (a compact reply) ends where the sequence would start.
+            (!rest.is_empty() && rest.bytes().all(|byte| byte.is_ascii_digit()))
                 .then(|| rest.parse::<u64>().unwrap())
         })
         .collect::<std::collections::BTreeSet<_>>()

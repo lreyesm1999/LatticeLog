@@ -94,6 +94,25 @@ then listed in time order. `summary` gives `events_scanned`, `distinct_kinds`, `
 `kinds_untracked_events`: past 10,000 kinds, new kinds are counted there but not tracked, and `coverage.truncated` is
 true. Rare is counted within the scope only: it says neither that a kind is new nor that it matters.
 
+## Compact replies (`compact: true`)
+
+Opt-in on `search_events`, `get_event`, `get_trace`, `get_related_events`, `get_error_groups`, `get_context_pack`,
+`get_evidence_delta`, `get_rare_events` and `get_overview`; without it, replies are unchanged. A compact reply has
+`compact: 1` and:
+
+- when every reference in `timeline`, `events`, `groups`, `relations` and `anchor` shares one prefix
+  (`llog://<store>/e/`), the prefix is written once as `ref_prefix` and each reference keeps its sequence (`"561"`).
+  With several stores, references stay whole. The full reference is `ref_prefix` followed by the sequence; with one
+  source selected, the sequence alone is accepted by `get_event` and `get_related_events`;
+- when every row has the same `source`, it is written once, at the top;
+- no `evidence_ref` (a copy of `ref`), `dt_us` (derived from `t`), `approx_tokens_chars_div_4`, `budget_bytes`,
+  `requested_budget_bytes` (copies of other coverage fields), `token_estimator`, `budget_scope` or a null
+  `budget_tokens`;
+- `trust.untrusted_fields` lists only the declared paths that this reply has.
+
+Context packs, traces and deltas compact their rows before choosing what fits the budget; `structured_bytes` is the
+size of the compact reply.
+
 ## Guarantees
 
 - All numbers are computed from data; there is no generated prose.

@@ -78,6 +78,7 @@ struct Options<'a> {
     max_groups: usize,
     detail: &'a str,
     evidence: bool,
+    compact: bool,
 }
 
 pub fn context(
@@ -107,6 +108,7 @@ pub fn context(
         max_groups: integer("max_groups", 0, 1_000).unwrap_or(10),
         detail: args["detail_level"].as_str().unwrap_or("investigation"),
         evidence: args["include_evidence"].as_bool().unwrap_or(true),
+        compact: args["compact"] == true,
     };
     if !matches!(options.detail, "summary" | "investigation" | "evidence") {
         return Err(Error::usage(
@@ -339,10 +341,22 @@ pub fn delta(
     };
     document["kind"] = json!("evidence_delta");
     let mut new = 0;
+    // A compact reply keeps the shared prefix once, in `ref_prefix`.
+    let prefix = document["ref_prefix"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
     for row in document["timeline"].as_array().into_iter().flatten() {
-        let Some((store, sequence)) = row["ref"]
-            .as_str()
-            .and_then(|reference| reference.strip_prefix("llog://"))
+        let Some(reference) = row["ref"].as_str() else {
+            continue;
+        };
+        let full = if reference.starts_with("llog://") {
+            reference.to_owned()
+        } else {
+            format!("{prefix}{reference}")
+        };
+        let Some((store, sequence)) = full
+            .strip_prefix("llog://")
             .and_then(|reference| reference.split_once("/e/"))
         else {
             continue;
@@ -414,9 +428,15 @@ fn encode(state: &Delivery) -> String {
 fn fit(mut document: Value, options: &Options<'_>, continued: bool) -> Result<Value, Error> {
     document["context_version"] = json!("2");
     document["detail_level"] = json!(options.detail);
+    if options.compact {
+        mcp_query::compact_rows(&mut document);
+    }
     if options.detail == "evidence" && options.evidence {
-        document["evidence_access"] =
-            json!("Pass evidence_ref to get_event for the redacted event and provenance.");
+        document["evidence_access"] = json!(if options.compact {
+            "Pass ref_prefix followed by ref (ref alone when one source is selected) to get_event for the redacted event and provenance."
+        } else {
+            "Pass evidence_ref to get_event for the redacted event and provenance."
+        });
     }
     let mut timeline = take_array(&mut document, "timeline");
     let mut groups = take_array(&mut document, "groups");
@@ -429,15 +449,16 @@ fn fit(mut document: Value, options: &Options<'_>, continued: bool) -> Result<Va
         timeline.clear();
         relations.clear();
     }
-    if options.evidence {
-        for row in &mut timeline {
-            row["evidence_ref"] = row["ref"].clone();
-        }
-    } else {
+    if !options.evidence {
         for relation in &mut relations {
             if let Some(relation) = relation.as_object_mut() {
                 relation.remove("evidence_refs");
             }
+        }
+    } else if !options.compact {
+        // A compact reply has `ref` only: `evidence_ref` would repeat it.
+        for row in &mut timeline {
+            row["evidence_ref"] = row["ref"].clone();
         }
     }
     let coverage = &mut document["coverage"];
@@ -567,12 +588,17 @@ fn fit(mut document: Value, options: &Options<'_>, continued: bool) -> Result<Va
     } else {
         "yes"
     });
+    if options.compact {
+        mcp_query::compact_metadata(&mut document);
+    }
     let mut size = bytes(&document);
     loop {
         let coverage = &mut document["coverage"];
         coverage["structured_bytes"] = json!(size);
         coverage["estimated_tokens_utf8_bytes_div_4"] = json!(size.div_ceil(4));
-        coverage["approx_tokens_chars_div_4"] = json!(size.div_ceil(4));
+        if !options.compact {
+            coverage["approx_tokens_chars_div_4"] = json!(size.div_ceil(4));
+        }
         let exact = bytes(&document);
         if size == exact {
             break;

@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::atomic::{AtomicUsize, Ordering::Relaxed},
     thread,
 };
@@ -465,4 +465,196 @@ pub fn hex_digest(bytes: &[u8], upper: bool) -> String {
             }
         })
         .collect()
+}
+
+/// The prefix of a full event reference (`llog://<store>/e/`) and its sequence.
+fn split_reference(reference: &str) -> Option<(&str, &str)> {
+    let (_, sequence) = reference.strip_prefix("llog://")?.split_once("/e/")?;
+    Some((&reference[..reference.len() - sequence.len()], sequence))
+}
+
+/// Rows of a compact reply (`compact: true`): when every reference in the rows (and the `anchor`) shares one prefix, the prefix moves
+/// to `ref_prefix` and each reference keeps only its sequence; when every row has the same source, it moves to the
+/// document. `evidence_ref` and `dt_us`, copies of `ref` and `t`, are dropped. Idempotent.
+pub fn compact_rows(document: &mut Value) {
+    const LISTS: [&str; 4] = ["timeline", "events", "groups", "relations"];
+    const REFERENCES: [&str; 3] = ["ref", "first_ref", "last_ref"];
+    let mut prefixes = BTreeSet::new();
+    let mut sources = BTreeSet::new();
+    if let Some((prefix, _)) = document["anchor"].as_str().and_then(split_reference) {
+        prefixes.insert(prefix.to_owned());
+    }
+    for list in LISTS {
+        for row in document
+            .get(list)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let listed = row["evidence_refs"].as_array().into_iter().flatten();
+            for reference in REFERENCES.iter().map(|key| &row[*key]).chain(listed) {
+                if let Some((prefix, _)) = reference.as_str().and_then(split_reference) {
+                    prefixes.insert(prefix.to_owned());
+                }
+            }
+            sources.insert(row["source"].as_str().map(str::to_owned));
+        }
+    }
+    let prefix = if prefixes.len() == 1 {
+        prefixes.pop_first()
+    } else {
+        None
+    };
+    let source = match sources.into_iter().collect::<Vec<_>>().as_slice() {
+        [Some(source)] => Some(source.clone()),
+        _ => None,
+    };
+    let shorten = |value: &mut Value| {
+        if let (Some(prefix), Some(text)) = (&prefix, value.as_str())
+            && let Some(sequence) = text.strip_prefix(prefix.as_str())
+        {
+            *value = json!(sequence);
+        }
+    };
+    for list in LISTS {
+        for row in document
+            .get_mut(list)
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
+            let Some(object) = row.as_object_mut() else {
+                continue;
+            };
+            object.remove("evidence_ref");
+            object.remove("dt_us");
+            if source.is_some() {
+                object.remove("source");
+            }
+            for key in REFERENCES {
+                if let Some(value) = object.get_mut(key) {
+                    shorten(value);
+                }
+            }
+            if let Some(references) = object
+                .get_mut("evidence_refs")
+                .and_then(Value::as_array_mut)
+            {
+                references.iter_mut().for_each(shorten);
+            }
+        }
+    }
+    if let Some(anchor) = document.get_mut("anchor") {
+        shorten(anchor);
+    }
+    if let Some(prefix) = prefix {
+        document["ref_prefix"] = json!(prefix);
+    }
+    if let Some(source) = source
+        && document["source"].is_null()
+    {
+        document["source"] = json!(source);
+    }
+}
+
+/// Metadata of a compact reply: the untrusted paths that this document has, without the coverage fields that repeat
+/// another (`approx_tokens_chars_div_4`, `budget_bytes`, `requested_budget_bytes`) or say what the protocol says
+/// (`token_estimator`, `budget_scope`, a null `budget_tokens`). Marks the document `compact: 1`. Idempotent.
+pub fn compact_metadata(document: &mut Value) {
+    if let Some(coverage) = document.get_mut("coverage").and_then(Value::as_object_mut) {
+        for key in [
+            "approx_tokens_chars_div_4",
+            "budget_bytes",
+            "requested_budget_bytes",
+            "token_estimator",
+            "budget_scope",
+        ] {
+            coverage.remove(key);
+        }
+        if coverage.get("budget_tokens").is_some_and(Value::is_null) {
+            coverage.remove("budget_tokens");
+        }
+    }
+    let kept: Option<Vec<Value>> = document["trust"]["untrusted_fields"]
+        .as_array()
+        .map(|paths| {
+            paths
+                .iter()
+                .filter(|path| path.as_str().is_some_and(|path| has_path(document, path)))
+                .cloned()
+                .collect()
+        });
+    if let Some(kept) = kept {
+        document["trust"]["untrusted_fields"] = json!(kept);
+    }
+    document["compact"] = json!(1);
+}
+
+/// Whether a declared path such as `timeline[].msg` or `summary.by_event` can hold anything in this document.
+fn has_path(document: &Value, path: &str) -> bool {
+    let mut parts = path.split('.');
+    let head = parts.next().unwrap_or_default();
+    let (key, list) = match head.strip_suffix("[]") {
+        Some(key) => (key, true),
+        None => (head, false),
+    };
+    let value = &document[key];
+    let filled = match value {
+        Value::Null => false,
+        Value::Array(items) => !items.is_empty(),
+        Value::Object(map) => !map.is_empty(),
+        _ => true,
+    };
+    match parts.next() {
+        Some(field) if filled && !list && value.is_object() => !value[field].is_null(),
+        _ => filled,
+    }
+}
+
+#[cfg(test)]
+mod compact_tests {
+    use super::*;
+
+    #[test]
+    fn one_store_shortens_references_and_two_stores_keep_them() {
+        let one = "llog://aaaa/e/";
+        let mut document = json!({"source": "a", "trust": {"untrusted_fields": ["timeline[].msg", "event.body",
+            "summary.by_event", "groups[].event"]}, "summary": {"total_events": 2},
+            "coverage": {"budget_bytes": 10, "approx_tokens_chars_div_4": 3, "budget_tokens": null},
+            "timeline": [{"ref": format!("{one}5"), "evidence_ref": format!("{one}5"), "dt_us": 0, "source": "a", "msg": "m"}],
+            "groups": [{"first_ref": format!("{one}5"), "last_ref": format!("{one}9"), "source": "a"}],
+            "relations": [{"evidence_refs": [format!("{one}5")], "source": "a"}]});
+        compact_rows(&mut document);
+        compact_metadata(&mut document);
+        let again = document.clone();
+        compact_rows(&mut document);
+        compact_metadata(&mut document);
+        assert_eq!(document, again, "idempotent");
+        assert_eq!(document["ref_prefix"], one);
+        assert_eq!(document["timeline"][0], json!({"ref": "5", "msg": "m"}));
+        assert_eq!(
+            document["groups"][0],
+            json!({"first_ref": "5", "last_ref": "9"})
+        );
+        assert_eq!(document["relations"][0], json!({"evidence_refs": ["5"]}));
+        assert_eq!(
+            document["trust"]["untrusted_fields"],
+            json!(["timeline[].msg", "groups[].event"])
+        );
+        assert_eq!(document["coverage"], json!({}));
+        assert_eq!(document["compact"], 1);
+
+        let mut two = json!({"timeline": [{"ref": "llog://aaaa/e/1", "source": "a"},
+            {"ref": "llog://bbbb/e/1", "source": "b"}]});
+        compact_rows(&mut two);
+        assert_eq!(two["ref_prefix"], Value::Null);
+        assert_eq!(
+            two["timeline"][0],
+            json!({"ref": "llog://aaaa/e/1", "source": "a"})
+        );
+        assert_eq!(
+            two["timeline"][1],
+            json!({"ref": "llog://bbbb/e/1", "source": "b"})
+        );
+    }
 }
