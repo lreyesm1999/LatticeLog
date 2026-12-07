@@ -67,7 +67,7 @@ The handler maps the level, the record time, the message, the context (`exceptio
 key that is already in the context is kept as `extra.<key>`); the channel becomes the attribute `logger.name`. A record
 that cannot be written to the spool is reported with `error_log()` and never throws into the application.
 
-## Laravel 11, 12 and 13
+## Laravel 12 and 13
 
 The package registers itself (auto-discovery): a shared `Logger`, a `latticelog` log channel built with the Monolog
 handler, the `latticelog:ship` command and shipping in queue and Octane workers. Set the server in `.env`:
@@ -119,7 +119,7 @@ letters, digits and `. _ : -`), otherwise a random id. In `bootstrap/app.php`:
 
 - `composer install && vendor/bin/phpunit`: the `Logger`, the PSR-3 adapter, the Monolog handler (`--testsuite sdk`)
   and the Laravel integration on Orchestra Testbench (`--testsuite laravel`). CI runs them on PHP 8.1 to 8.5 and
-  Laravel 11, 12 and 13.
+  Laravel 12 and 13.
 - Against the real server: [`tests/sdk/interop.py`](../../tests/sdk/interop.py), checks `php` and `php-burst`
   (`tests/sdk/php_smoke.php`).
 

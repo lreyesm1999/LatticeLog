@@ -18,13 +18,13 @@
     },
     "require-dev": {
         "monolog/monolog": "^3.0",
-        "orchestra/testbench": "^9.0 || ^10.0 || ^11.0",
+        "orchestra/testbench": "^10.0 || ^11.0",
         "phpunit/phpunit": "^10.5 || ^11.0 || ^12.0"
     },
     "suggest": {
         "ext-curl": "faster HTTP; falls back to PHP streams",
         "monolog/monolog": "the LatticeLog\\Monolog\\LatticeLogHandler handler (Monolog 3)",
-        "laravel/framework": "the latticelog log channel, latticelog:ship and the RequestOperation middleware (Laravel 11, 12 and 13)"
+        "laravel/framework": "the latticelog log channel, latticelog:ship and the RequestOperation middleware (Laravel 12 and 13)"
     },
     "provide": {
         "psr/log-implementation": "2.0.0 || 3.0.0"

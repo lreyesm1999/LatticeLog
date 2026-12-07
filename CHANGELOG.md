@@ -22,14 +22,14 @@
 - `LatticeLog\Monolog\LatticeLogHandler` (Monolog 3) maps the level, time, message, context (exceptions included),
   `extra` and channel of each record. A record that cannot be written is reported with `error_log()` and never throws
   into the application.
-- Laravel 11, 12 and 13 (auto-discovered): a `latticelog` log channel (`LOG_CHANNEL=latticelog`, or
+- Laravel 12 and 13 (auto-discovered): a `latticelog` log channel (`LOG_CHANNEL=latticelog`, or
   `LOG_STACK=single,latticelog` next to the current channels), `config/latticelog.php` (`LATTICELOG_ENDPOINT`,
   `LATTICELOG_TOKEN`, `LATTICELOG_NAMESPACE`...), `php artisan latticelog:ship`, shipping in queue and Octane workers,
   and an optional `RequestOperation` middleware that gives a request's records its `X-Request-Id` as `operation_id`.
 - `Logger` gains `notice()`, `alert()` and `emergency()`, accepts `Stringable` messages and an explicit record time.
   Under its special keys, a value of another type is now kept as an attribute: a string `exception`, a non-date
   `time`, or a `trace_id`/`span_id` that is not 32/16 hex digits used to be dropped or sent as is.
-- CI runs the PHP SDK's PHPUnit tests on PHP 8.1 to 8.5 and on Laravel 11, 12 and 13 (Orchestra Testbench), and the
+- CI runs the PHP SDK's PHPUnit tests on PHP 8.1 to 8.5 and on Laravel 12 and 13 (Orchestra Testbench), and the
   PHP interop checks on every runner, macOS included (they were skipped there).
 
 ### Writer goes on after a full disk
