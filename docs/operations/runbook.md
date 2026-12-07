@@ -55,7 +55,10 @@ into its stores, so there are no feedback loops.
 1. `latticelog_ingest_failed == 1` or 503s on ingestion. Producers keep data in their spool.
 2. Free space: a retention dry run (`dry_run=true`) to see what would be deleted, then the real run. Do not delete files
    by hand.
-3. Restart the server: recovery checks every namespace and the namespace accepts writes again.
+3. An append that failed to write (a full disk) is undone, so the namespace accepts writes again once there is room;
+   producers retry after `Retry-After` and resend from their spool. Restart the server only when
+   `latticelog_ingest_failed == 1`: a failed `fsync` or an append that could not be undone stops the writer, and
+   recovery checks every namespace on start.
 
 ### Corruption
 1. `POST /v1/admin/verify?ns=…` or `latticelog verify`. Queries already report `storage_issues` in their coverage.

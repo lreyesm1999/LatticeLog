@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Writer goes on after a full disk
+
+- An append that fails to write (for example on a full disk) is undone, in memory and in the segment file, and the
+  writer keeps accepting appends: the same batch is stored once space is freed, without a restart. A failed `fsync`
+  still stops the writer, since what the file holds is then unknown.
+
 ### MCP 2026-07-28
 
 - `latticelog mcp` speaks MCP 2026-07-28: no `initialize` and no session. Each request states its version and
