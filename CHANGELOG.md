@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Dependencies
+
+- `serde_json` 1.0.157 in the engine, the Rust SDK and the fuzz targets, for RUSTSEC-2026-0649 and RUSTSEC-2026-0650
+  (parsing a `Value` from untrusted input could overflow the stack).
+
 ### Console: the event panel shows the whole event
 
 - The Fields and Attributes tables and the exception box no longer cut their rows when the panel is full; the panel
