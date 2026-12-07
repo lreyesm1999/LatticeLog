@@ -203,6 +203,22 @@ de 16 KiB: estrategia `rare-then-pack`, mismas cargas, binario con MCP-06
 - Límites de §6, más uno: los nombres de evento de esta carga son estables; con mensajes libres sin nombre de evento, la
   rareza depende de la normalización del mensaje.
 
+### Respuestas compactas (MCP-05)
+
+Mismas estrategias con `compact: true` en todas las llamadas de LatticeLog
+([`results/mcp-bench-compact-*.json`](../../research/next-generation/results)):
+
+| eventos · avisos | context-pack | scripted-tools | evidence-delta | rare-then-pack | shell-router |
+|---|---|---|---|---|---|
+| 100 k · 0 | 7/8 · 20,2 k (−21 %) | 7/8 · 19,4 k (−13 %) | 8/8 · 31,5 k (−9 %) | 8/8 · 14,6 k (−9 %) | 8/8 · 8,0 k |
+| 1 M · 0 | 7/8 · 20,2 k (−21 %) | 7/8 · 19,3 k (−12 %) | 7/8 · 32,0 k (−6 %) | 8/8 · 14,5 k (−8 %) | 8/8 · 8,0 k |
+| 1 M · 2 % | 7/8 · 19,8 k (−22 %) | **7/8** · 25,9 k (−10 %) | 7/8 · 34,0 k (−8 %) | **8/8 · 14,4 k** (−10 %) | 8/8 · 24,7 k |
+
+- Un paquete que no llena su presupuesto ocupa ~21 % menos; uno que lo llena ocupa casi lo mismo pero lleva más
+  eventos (en `scripted-tools` con avisos de fondo, 7/8 en lugar de 5/8).
+- `rare-then-pack` compacto: 8/8 con **41 % menos** tokens que la shell cuidadosa cuando hay avisos de fondo; sin ellos,
+  la shell sigue gastando algo más de la mitad (8,0 k frente a 14,5 k).
+
 ## 7. Reproducir
 
 ```sh
@@ -215,6 +231,7 @@ sh flush_trials.sh lab.py work out 12 base=… final=…
 sh mutants.sh <repositorio> <temporal>
 python3 mcp_bench.py --binary …/latticelog --work b --records 1000000 --warn-rate 0.02 --out r.json
 python3 mcp_bench.py --binary …/latticelog --work b --records 1000000 --warn-rate 0.02 --rare-rate 3 --strategies shell-router,rare-then-pack
+python3 mcp_bench.py --binary …/latticelog --work b --records 1000000 --warn-rate 0.02 --compact --strategies context-pack,rare-then-pack
 ```
 
 ## 8. Lo que falta medir

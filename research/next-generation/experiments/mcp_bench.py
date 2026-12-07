@@ -1,7 +1,7 @@
 """Investigation benchmark (MCP-04): what an investigation costs and what it finds, per incident with known truth.
 
     python mcp_bench.py --binary /target/release/latticelog --work /tmp/bench [--records 100000] [--seed 7]
-        [--warn-rate 0.02] [--rare-rate 3] [--strategies a,b] [--out results/mcp-bench.json]
+        [--warn-rate 0.02] [--rare-rate 3] [--strategies a,b] [--compact] [--out results/mcp-bench.json]
 
 Each scenario is a deterministic background workload (four services, ~0.5 % failing requests) with one injected
 incident. Its truth is a list of items; an item is found when one of its events was delivered with its content (a
@@ -268,7 +268,8 @@ def text_router(log, case):
 # LatticeLog strategies: a session with the MCP server.
 
 class Mcp:
-    def __init__(self, binary, store):
+    def __init__(self, binary, store, compact=False):
+        self.compact = compact
         self.process = subprocess.Popen([binary, "mcp", store, "--no-service"], stdin=subprocess.PIPE,
                                         stdout=subprocess.PIPE, text=True, encoding="utf-8")
         self.next = 0
@@ -283,6 +284,8 @@ class Mcp:
         return json.loads(self.process.stdout.readline())
 
     def call(self, name, **arguments):
+        if self.compact:
+            arguments["compact"] = True
         reply = self.request("tools/call", {"name": name, "arguments": arguments})["result"]
         text = reply["content"][0]["text"]
         self.calls += 1
@@ -294,7 +297,8 @@ class Mcp:
         for row in (document.get("timeline") or []) + (document.get("events") or []) + [document.get("event") or {}]:
             reference = row.get("ref") or row.get("evidence_ref") if isinstance(row, dict) else None
             if reference:
-                self.seen.add(int(reference.rsplit("/e/", 1)[1]))
+                # A compact reply (MCP-05) keeps only the sequence; its prefix is in ref_prefix.
+                self.seen.add(int(str(reference).rsplit("/e/", 1)[-1]))
         return document
 
     def close(self):
@@ -394,6 +398,7 @@ def main():
     parser.add_argument("--out", type=Path)
     parser.add_argument("--rare-rate", type=float, default=0.0,
                         help="unrelated one-off events (each a new event name) per minute of log (background noise)")
+    parser.add_argument("--compact", action="store_true", help="LatticeLog calls ask for compact replies (MCP-05)")
     parser.add_argument("--strategies", help="comma-separated subset of the strategies (default: all)")
     args = parser.parse_args()
     if args.strategies:
@@ -425,7 +430,7 @@ def main():
             results.append(row(name, case, "text", strategy, log.calls, log.bytes, found(log.seen, case, tags),
                                log_bytes))
         for strategy, run in LATTICE.items():
-            mcp = Mcp(args.binary, str(store))
+            mcp = Mcp(args.binary, str(store), args.compact)
             try:
                 run(mcp, case)
             finally:
@@ -440,6 +445,7 @@ def main():
     if args.out:
         args.out.write_text(json.dumps({"records": args.records, "seed": args.seed, "warn_rate": args.warn_rate,
                                         "rare_rate": args.rare_rate,
+                                        "compact": args.compact,
                                         "binary": args.binary,
                                         "method": __doc__.strip(), "results": results}, indent=1) + "\n")
 

@@ -100,6 +100,8 @@ To investigate step by step without paying twice for the same events, use `get_e
 everything): an event already delivered is never put in a timeline again, and `total_budget_bytes` (default 256 KiB)
 caps the whole chain. Before a broad query, `explain_query_cost` says how many blocks and bytes it would read.
 
+Every tool that returns events also takes `compact: true`: the same evidence in fewer bytes (the store's reference prefix once, in `ref_prefix`; no repeated fields; only the untrusted paths the reply has). Context packs, traces and deltas compact before spending their budget, so the same budget holds more events. With one source selected, a compact `ref` can be passed to `get_event` as it is.
+
 In your editor's agent chat, for example:
 
 > Which errors did `orders-api` log in the last hour? Group them and show me one full event per group.

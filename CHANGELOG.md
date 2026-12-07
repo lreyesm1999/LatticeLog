@@ -18,6 +18,13 @@
   supported ones. An unknown tool is a protocol error (`-32602`) in that revision.
 - Clients of 2025-11-25, 2025-06-18 and 2025-03-26 keep their handshake and replies unchanged, on the same process.
 
+### MCP: compact replies
+
+- `compact: true` on every tool that returns events: the store's reference prefix once (`ref_prefix`), one source at
+  the top, no fields that repeat another, and only the untrusted paths the reply has. Opt-in; without it, replies are
+  unchanged. Context packs, traces and deltas compact before spending their budget, so the same budget holds more
+  events. In the investigation benchmark: 6 to 22 % fewer tokens with the same or more causes found.
+
 ### MCP: rare events
 
 - `get_rare_events` lists the kinds of event (service and event name, or message shape) seen at most `max_count` times
