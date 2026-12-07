@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Console: the event panel shows the whole event
+
+- The Fields and Attributes tables and the exception box no longer cut their rows when the panel is full; the panel
+  scrolls as a whole instead.
+- Stack traces wrap long lines instead of cutting them at the right edge.
+- Attributes whose value is `null` are left out of the Attributes table and of the event list's summary text. Raw JSON
+  still shows them.
+
 ## 0.3.0-alpha.1 — 2026-12-07
 
 **Compatibility:** stores that receive records through `latticelog-server` now write segments in format 0.4 (compact
