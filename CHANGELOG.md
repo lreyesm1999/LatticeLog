@@ -10,6 +10,13 @@
   supported ones. An unknown tool is a protocol error (`-32602`) in that revision.
 - Clients of 2025-11-25, 2025-06-18 and 2025-03-26 keep their handshake and replies unchanged, on the same process.
 
+### Investigation benchmark (research)
+
+- `research/next-generation/experiments/mcp_bench.py` measures tokens, calls and known causes found for four injected
+  incidents, with text strategies (tail, grep, a careful shell user) against the MCP tools. Scripted, not a language
+  model. Result: the tools find more than tail or grep at 26–56 % fewer tokens, but not more than a careful shell user,
+  who needs one to three times fewer; the −80/−95 % goal is not met. Details in `docs/next-generation/BENCHMARKS.md`.
+
 ### MCP: deliveries without repetition and query costs
 
 - `get_evidence_delta` returns a context pack without the events already delivered in a chain of calls, within a
