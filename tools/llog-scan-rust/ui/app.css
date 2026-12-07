@@ -422,12 +422,14 @@ table.plain tbody tr:hover { background: var(--surface-2); }
 .drawer-nav { display: flex; gap: 2px; flex: none; }
 #detail-time { margin: 6px 22px 0; }
 .drawer-body { overflow: auto; padding: 14px 22px 30px; display: flex; flex-direction: column; gap: 10px; }
+/* The body scrolls as a whole: without this, boxes with overflow: hidden (fields, exception) shrink and cut their rows. */
+.drawer-body > * { flex-shrink: 0; }
 .drawer h3 { margin: 12px 0 0; font-size: 11px; text-transform: uppercase; letter-spacing: .6px; color: var(--muted); }
 .message-box { background: var(--surface-2); border: 1px solid var(--line); border-radius: 10px; padding: 13px 15px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; line-height: 1.55; }
 .message-box:empty { display: none; }
 .exception { border: 1px solid color-mix(in srgb, var(--error) 35%, transparent); background: var(--error-bg); border-radius: 10px; overflow: hidden; }
 .exc-title { padding: 10px 14px; font-family: var(--mono); font-size: 13px; color: var(--error); font-weight: 600; overflow-wrap: anywhere; }
-.exception pre { margin: 0; padding: 10px 14px; background: var(--surface); border-top: 1px solid color-mix(in srgb, var(--error) 22%, transparent); max-height: 320px; overflow: auto; font-size: 12px; white-space: pre; }
+.exception pre { margin: 0; padding: 10px 14px; background: var(--surface); border-top: 1px solid color-mix(in srgb, var(--error) 22%, transparent); max-height: 320px; overflow: auto; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .exception pre:empty { display: none; }
 .actions-row { display: flex; gap: 8px; flex-wrap: wrap; }
 .actions-row:empty { display: none; }
