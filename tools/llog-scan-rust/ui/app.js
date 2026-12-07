@@ -542,7 +542,7 @@ function eventText(e) {
 function rowText(e) {
   if (eventText(e)) return eventText(e);
   if (e.exception?.message) return e.exception.message;
-  return attributePairs(e.attributes).map(([k, v]) => `${k}=${display(v)}`).join("  ");
+  return attributePairs(e.attributes).filter(([, v]) => v !== null && v !== undefined).map(([k, v]) => `${k}=${display(v)}`).join("  ");
 }
 
 function eventRow(e, i) {
@@ -803,7 +803,10 @@ function showEvent(e) {
   f("flags", e.flags);
   $("detail-fields").replaceChildren(...fields);
 
-  const attrs = attributePairs(e.attributes).flatMap(([k, v]) => kvRow(k, v, `${fieldName(k)} = ${literal(v)}`));
+  // Null attributes say nothing (a field the logger always sends, left empty); Raw JSON still has them.
+  const attrs = attributePairs(e.attributes)
+    .filter(([, v]) => v !== null && v !== undefined)
+    .flatMap(([k, v]) => kvRow(k, v, `${fieldName(k)} = ${literal(v)}`));
   $("attr-heading").hidden = attrs.length === 0;
   $("detail-attrs").replaceChildren(...attrs);
   $("detail-json").textContent = JSON.stringify(e, null, 2);
