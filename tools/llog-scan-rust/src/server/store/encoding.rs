@@ -1,10 +1,15 @@
 //! Segment bytes: header, frames, footer index, bloom filter and manifest lines.
 use super::*;
 
-pub(super) fn header(id: u64, created: i64) -> [u8; 40] {
+/// Required feature bit 0 (format 0.4): context entries may be compact contexts `ingest`.
+pub(super) const COMPACT_INGEST: u32 = 1;
+
+/// A segment header. Writers set format_minor 4 when they set a required feature of 0.4, else 3.
+pub(super) fn header(id: u64, created: i64, required: u32) -> [u8; 40] {
     let mut header = [0; 40];
     header[..8].copy_from_slice(b"LLOG\r\n\x1a\n");
-    header[10] = 3;
+    header[10] = if required == 0 { 3 } else { 4 };
+    header[12..16].copy_from_slice(&required.to_le_bytes());
     header[16] = 3;
     header[20..28].copy_from_slice(&id.to_le_bytes());
     header[28..36].copy_from_slice(&created.to_le_bytes());
@@ -167,7 +172,11 @@ pub(super) fn footer(segment: &Segment, keys: &HashSet<u64>) -> Vec<u8> {
         var(&mut out, block.last);
     }
     write_bloom(&mut out, keys);
-    let catalog = catalog_bytes(&segment.schemas, &segment.contexts);
+    let catalog = catalog_bytes(
+        &segment.schemas,
+        &segment.contexts,
+        segment.required & COMPACT_INGEST != 0,
+    );
     let compressed = if catalog.len() > 64 {
         deflate(&catalog, Compression::default())
     } else {
@@ -247,13 +256,15 @@ pub(super) fn write_schemas<'a>(
     }
 }
 
-/// The complete catalog of a segment as the footer stores it (format §7.3), before compression.
-pub(super) fn catalog_bytes(schemas: &Schemas, contexts: &Contexts) -> Vec<u8> {
+/// The complete catalog of a segment as the footer stores it (format §7.3), before compression. With `compact`,
+/// contexts `ingest` take their compact form.
+pub(super) fn catalog_bytes(schemas: &Schemas, contexts: &Contexts, compact: bool) -> Vec<u8> {
     let mut catalog = Vec::new();
     write_schemas(&mut catalog, schemas.iter());
     wire::var(&mut catalog, contexts.len() as u64);
-    for entry in contexts.iter() {
-        entry.write(&mut catalog);
+    let mut writer = wire::ContextWriter::new(compact);
+    for reference in 1..=contexts.len() {
+        writer.write(contexts, reference, &mut catalog);
     }
     catalog
 }

@@ -318,6 +318,18 @@ impl Catalog {
             if depth > 64 {
                 return Err(invalid("context nesting too deep"));
             }
+            if bytes.0.first() == Some(&5) {
+                // A compact context `ingest` (format 0.4): only its depth matters here.
+                bytes.byte()?;
+                if bytes.var()? == 0 {
+                    bytes.take(16)?;
+                    bytes.var()?;
+                } else {
+                    bytes.signed()?;
+                }
+                self.context_depths.push(depth);
+                continue;
+            }
             let fields = bytes.take(2)?;
             if fields[0] > 4 || fields[1] > 1 {
                 return Err(invalid("invalid context fields"));

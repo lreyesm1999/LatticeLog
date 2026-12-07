@@ -446,7 +446,8 @@ fn rotation_and_restarts_never_repeat_or_lose_a_batch() {
             &format!("round {round}"),
         );
     }
-    assert!(fs::read_dir(dir.0.join("segments")).unwrap().count() > 6);
+    let segments = fs::read_dir(dir.0.join("segments")).unwrap().count();
+    assert!(segments > 6, "{segments}");
     let found = stored(&dir.0, StoreOptions::TINY);
     assert_eq!(found.len() as u64, accepted * PER_BATCH * PRODUCERS as u64);
     assert!(found.values().all(|count| *count == 1));
@@ -685,7 +686,7 @@ fn the_writer_goes_on_after_an_append_that_fills_the_disk() {
         send(&mut store, producer, None).unwrap();
     }
     let mut failures = 0;
-    for (round, budget) in [0, 1, 23, 24, 25, 60, 150, 300, 600, 0, 1_000_000]
+    for (round, budget) in [0, 1, 23, 24, 25, 60, 150, 220, 300, 0, 1_000_000]
         .into_iter()
         .enumerate()
     {

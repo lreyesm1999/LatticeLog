@@ -3,8 +3,8 @@ use super::{
     exchange, hex,
     query::Predicate,
     store::{
-        LOSE_A_RECORD, Segment, Snapshot, Store, StoreOptions, plan_compaction, sidecar,
-        stage_rewrite,
+        CLASSIC_INGEST, LOSE_A_RECORD, Segment, Snapshot, Store, StoreOptions, plan_compaction,
+        sidecar, stage_rewrite,
     },
     wire::Batch,
 };
@@ -404,4 +404,123 @@ fn every_golden_codec_is_rewritten_exactly() {
             assert_eq!(exported(&snapshot(&store)), before, "{version}/{codec}");
         }
     }
+}
+
+/// The export of a snapshot as written, with references.
+fn export_text(snapshot: &Snapshot) -> String {
+    let mut export = exchange::Export::new(&"0".repeat(32)).unwrap();
+    for segment in &snapshot.segments {
+        super::store::visit_blocks(segment, |block| {
+            for row in &block.rows {
+                export.write(block, row, segment)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    }
+    String::from_utf8(export.content).unwrap()
+}
+
+/// Stored bytes of the context blocks of a snapshot.
+fn context_bytes(snapshot: &Snapshot) -> u64 {
+    snapshot
+        .segments
+        .iter()
+        .flat_map(|segment| segment.blocks.iter())
+        .filter(|entry| entry.kind == 2)
+        .map(|entry| entry.length)
+        .sum()
+}
+
+/// COMP-06: contexts `ingest` written in their compact form (format 0.4) read, export, deduplicate and compact exactly
+/// as the classic ones, in a fraction of the bytes.
+#[test]
+fn compact_ingest_contexts_read_and_resume_as_the_classic_ones() {
+    const PRODUCERS: u8 = 3;
+    const ROUNDS: u64 = 200;
+    // Two records per batch in two contexts: each batch adds two contexts `ingest`.
+    let batch = |producer: u8, round: u64| {
+        let id = hex(&[producer; 16]);
+        let first = round * 2 + 1;
+        let mut text = line(json!({"type": "header", "format": "latticelog.jsonl", "version": 1}))
+            + &line(
+                json!({"type": "context", "ref": 1, "kind": "Resource", "attributes": [["service.name", "shop"]]}),
+            )
+            + &line(
+                json!({"type": "context", "ref": 2, "parent": 1, "kind": "Scope", "name": "http", "attributes": []}),
+            );
+        for (seq, context) in [(first, 1), (first + 1, 2)] {
+            text += &line(
+                json!({"type": "record", "seq": seq.to_string(), "time": "2026-01-01T00:00:00Z",
+                "severity_number": 9, "event": format!("{producer}:{seq}"), "context": context}),
+            );
+        }
+        let data = exchange::normalize(text.as_bytes(), &id, first, 2).unwrap();
+        Batch {
+            producer: id,
+            first,
+            last: first + 1,
+            count: 2,
+            allow_gap: false,
+            data,
+        }
+    };
+    let send = |store: &mut Store, producer, round| {
+        let batch = batch(producer, round);
+        let ack = store.append(&batch, batch.block().unwrap(), false, 0);
+        ack.unwrap()["status"].clone()
+    };
+    let mut results = Vec::new();
+    for classic in [true, false] {
+        CLASSIC_INGEST.set(classic);
+        let dir = Dir::new();
+        let mut store = dir.open();
+        for round in 0..ROUNDS {
+            for producer in 1..=PRODUCERS {
+                assert_eq!(send(&mut store, producer, round), "stored");
+            }
+        }
+        let active = snapshot(&store);
+        let hot = context_bytes(&active);
+        let header = fs::read(&active.segments[0].path).unwrap()[8..16].to_vec();
+        let written = export_text(&active);
+        // A restart without the checkpoint finds the cursors in the contexts `ingest` of the unsealed segment.
+        drop((active, store));
+        let mut store = dir.open();
+        for producer in 1..=PRODUCERS {
+            assert_eq!(send(&mut store, producer, ROUNDS - 1), "duplicate");
+        }
+        store.finish().unwrap();
+        assert_eq!(export_text(&snapshot(&store)), written);
+        assert_eq!(compact(&mut store), 1);
+        let compacted = snapshot(&store);
+        let cold = context_bytes(&compacted);
+        let header_after = fs::read(&compacted.segments[0].path).unwrap()[8..16].to_vec();
+        assert_eq!(export_text(&compacted), written);
+        drop((compacted, store));
+        fs::remove_file(dir.0.join("INGEST-CHECKPOINT.json")).unwrap();
+        let mut store = dir.open();
+        for producer in 1..=PRODUCERS {
+            assert_eq!(send(&mut store, producer, ROUNDS - 1), "duplicate");
+            assert_eq!(send(&mut store, producer, ROUNDS), "stored");
+        }
+        results.push((written, hot, cold, header, header_after));
+    }
+    CLASSIC_INGEST.set(false);
+    let (classic, compact) = (&results[0], &results[1]);
+    assert_eq!(classic.0, compact.0, "the same export");
+    // format_minor 3 and no required feature, or 4 and bit 0, before and after compaction.
+    assert_eq!(classic.3, [0, 0, 3, 0, 0, 0, 0, 0]);
+    assert_eq!(compact.3, [0, 0, 4, 0, 1, 0, 0, 0]);
+    assert_eq!((&classic.4, &compact.4), (&classic.3, &compact.3));
+    let batches = (ROUNDS * u64::from(PRODUCERS)) as f64;
+    println!(
+        "context bytes per batch: classic {:.1} written, {:.1} compacted; compact {:.1} written, {:.1} compacted",
+        classic.1 as f64 / batches,
+        classic.2 as f64 / batches,
+        compact.1 as f64 / batches,
+        compact.2 as f64 / batches,
+    );
+    assert!(compact.2 as f64 / batches <= 10.0, "{}", compact.2);
+    assert!(compact.1 < classic.1 && compact.2 * 4 < classic.2);
 }
