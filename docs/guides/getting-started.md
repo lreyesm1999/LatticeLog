@@ -165,6 +165,9 @@ finds logs **by service name** instead of by path. See [MCP setup](mcp.md) and
   `logging` integration. See the [Python SDK](../../sdks/python).
 - **Rust, Node.js/TypeScript and PHP:** the [Rust](../../sdks/rust), [TypeScript](../../sdks/typescript) and
   [PHP](../../sdks/php) SDKs (local folders for Rust and Node.js; server shipping for all of them).
+- **Laravel:** `composer require "latticelog/latticelog:^0.1@alpha"`, set `LATTICELOG_ENDPOINT` and `LATTICELOG_TOKEN`, then
+  `LOG_CHANNEL=latticelog` (or `LOG_STACK=single,latticelog` to keep your current channels). PSR-3 and Monolog work
+  without Laravel. See the [PHP SDK](../../sdks/php#laravel-12-and-13).
 - Register the parent folder once (`latticelog roots add logs`) and the CLI, the web console (`llog ui`) and the MCP
   server find each service by name.
 - **Old log files:** convert them on request; the originals are never touched. See

@@ -54,9 +54,9 @@ Prioridad P0–P3; complejidad S/M/L. Las cifras y sus condiciones están en [BE
 | DIFF-01 | Normalización versionada y primera divergencia entre dos trazas | P1 · L | GRAPH-01 | determinista; casos con relojes y trazas incompletas | NOT_STARTED |
 | PAT-01 | Grafo de sucesión directa por operación y su comparación | P2 · L | DIFF-01 | cambio A→F detectado y cuantificado con ejemplos | NOT_STARTED |
 | BIN-01 | Perfil de la ingesta JSONL y prueba de LLIB binario | P1 · M | — | ≥ 2× menos CPU por evento o se descarta | RESEARCHING |
-| PKG-01 | Paquetes en registros | P2 · M | decisión del propietario | | DEFERRED |
+| PKG-01 | Paquetes en registros | P2 · M | decisión del propietario | | IMPLEMENTING | PHP: Packagist aprobado por el propietario el 2026-12-06, como `latticelog/latticelog` desde el espejo `lreyesm1999/latticelog-php` (`php-package.yml`). PyPI, crates.io y npm siguen pendientes |
 
 ## Pendiente del propietario
 
 - Alcance de LatticePattern: por ahora solo eventos estructurados, sin minería de plantillas de texto.
-- Publicación de paquetes (PKG-01) y medidas en una máquina estable.
+- Publicación de paquetes en PyPI, crates.io y npm (PKG-01; Packagist ya decidido) y medidas en una máquina estable.

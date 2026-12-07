@@ -28,6 +28,22 @@
 - Ingest and import compress blocks at DEFLATE level 2 instead of 1: about 11 % fewer bytes on Loghub-2.0 and on the
   synthetic workload, for about 4 % more import CPU. Freshly written Loghub stores go from 10.6 % above to 1.7 % below
   JSONL + zstd-3. Compaction keeps its policy's level. Same format, same dependency (`miniz_oxide`).
+### PHP SDK: PSR-3, Monolog and Laravel
+
+- `LatticeLog\PsrLogger` is a PSR-3 `LoggerInterface` (psr/log 2 or 3) over a `Logger`: every PSR-3 level,
+  `{placeholder}` replacement, `Stringable` messages. The values stay typed attributes.
+- `LatticeLog\Monolog\LatticeLogHandler` (Monolog 3) maps the level, time, message, context (exceptions included),
+  `extra` and channel of each record. A record that cannot be written is reported with `error_log()` and never throws
+  into the application.
+- Laravel 12 and 13 (auto-discovered): a `latticelog` log channel (`LOG_CHANNEL=latticelog`, or
+  `LOG_STACK=single,latticelog` next to the current channels), `config/latticelog.php` (`LATTICELOG_ENDPOINT`,
+  `LATTICELOG_TOKEN`, `LATTICELOG_NAMESPACE`...), `php artisan latticelog:ship`, shipping in queue and Octane workers,
+  and an optional `RequestOperation` middleware that gives a request's records its `X-Request-Id` as `operation_id`.
+- `Logger` gains `notice()`, `alert()` and `emergency()`, accepts `Stringable` messages and an explicit record time.
+  Under its special keys, a value of another type is now kept as an attribute: a string `exception`, a non-date
+  `time`, or a `trace_id`/`span_id` that is not 32/16 hex digits used to be dropped or sent as is.
+- CI runs the PHP SDK's PHPUnit tests on PHP 8.1 to 8.5 and on Laravel 12 and 13 (Orchestra Testbench), and the
+  PHP interop checks on every runner, macOS included (they were skipped there).
 
 ### Writer goes on after a full disk
 
