@@ -10,12 +10,14 @@ thread assigns sequences, resolves contexts and appends whole batches with one `
 
 ```toml
 [dependencies]
-latticelog = { path = "sdks/rust" }                                  # tracing + log bridges (default)
-# latticelog = { path = "sdks/rust", features = ["server"] }        # + shipping over HTTP
-# latticelog = { path = "sdks/rust", features = ["tls"] }           # + HTTPS endpoints (rustls)
+latticelog = { git = "https://github.com/lreyesm1999/LatticeLog", tag = "v0.3.0-alpha.1" }  # tracing + log bridges (default)
+# latticelog = { git = "https://github.com/lreyesm1999/LatticeLog", tag = "v0.3.0-alpha.1", features = ["server"] }  # + shipping over HTTP
+# latticelog = { git = "https://github.com/lreyesm1999/LatticeLog", tag = "v0.3.0-alpha.1", features = ["tls"] }     # + HTTPS endpoints (rustls)
 ```
 
-Not on crates.io yet (see `ROADMAP.md`).
+Not on crates.io yet (see `ROADMAP.md`): depend on a release tag, as above, or on `path = "sdks/rust"` inside this
+repository. Cargo finds the package in the repository by its name. The API has not changed
+since 0.1.0-alpha.9.
 
 ## Local mode: one folder per service, found by name
 
