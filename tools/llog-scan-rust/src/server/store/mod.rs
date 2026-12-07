@@ -272,7 +272,9 @@ pub fn retention_document(plan: Vec<(&Arc<Segment>, Value)>, dry_run: bool) -> V
 }
 
 fn issue(path: &Path, kind: &str, offset: u64, message: &str) -> Value {
-    json!({"kind": kind, "file": path.file_name(), "offset": offset, "length": 0,
+    // As text: an `OsStr` would serialize as `{"Unix": [bytes]}`.
+    let file = path.file_name().map(|name| name.to_string_lossy());
+    json!({"kind": kind, "file": file, "offset": offset, "length": 0,
         "lost_records": null, "message": message})
 }
 
@@ -281,7 +283,11 @@ pub fn verify_file(path: &Path) -> (usize, u64, Vec<Value>) {
         Ok(segment) => (
             1,
             segment.records(),
-            segment.footer_issue().into_iter().collect(),
+            segment
+                .footer_issue()
+                .into_iter()
+                .chain(catalog_issue(path))
+                .collect(),
         ),
         Err(error) => (
             0,
@@ -289,6 +295,11 @@ pub fn verify_file(path: &Path) -> (usize, u64, Vec<Value>) {
             vec![issue(path, "CorruptBlock", 0, &error.to_string())],
         ),
     }
+}
+
+/// A sealed segment whose catalog blocks differ from its footer's copy, or cannot be read (format §3.6).
+pub fn catalog_issue(path: &Path) -> Option<Value> {
+    recovery::catalog_copy_issue(path, &mut Scanner::default())
 }
 
 pub fn inspect_file(path: &Path) -> Result<Value> {

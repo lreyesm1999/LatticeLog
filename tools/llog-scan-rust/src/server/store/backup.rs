@@ -7,6 +7,7 @@ pub fn verify_snapshot(snapshot: &Snapshot) -> (u64, Vec<Value>) {
     let mut scanner = Scanner::default();
     for segment in &snapshot.segments {
         let result = if segment.sealed {
+            issues.extend(recovery::catalog_copy_issue(&segment.path, &mut scanner));
             recover_segment(
                 &segment.path,
                 false,

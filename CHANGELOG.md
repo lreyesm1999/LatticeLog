@@ -8,6 +8,14 @@
   writer keeps accepting appends: the same batch is stored once space is freed, without a restart. A failed `fsync`
   still stops the writer, since what the file holds is then unknown.
 
+### Verify: the footer's catalog copy
+
+- `verify` compares the catalog blocks of every sealed segment with its footer's catalog copy, as format §3.6 requires,
+  and reports `CatalogMismatch` or `CorruptCatalogBlock`, with no record lost.
+- A full scan of a sealed segment (`verify`, server verification) now decodes its records with the footer's copy, as
+  the indexed path already did: a damaged catalog block no longer made the whole segment unreadable to `verify`.
+- Issues name their file as text; they used to show `{"Unix": [bytes]}`.
+
 ### MCP 2026-07-28
 
 - `latticelog mcp` speaks MCP 2026-07-28: no `initialize` and no session. Each request states its version and
