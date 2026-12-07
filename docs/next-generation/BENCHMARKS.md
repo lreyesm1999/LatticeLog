@@ -101,6 +101,34 @@ Referencias con los mismos datos (100.000 eventos): JSONL 420 B/evento; JSONL + 
 carga útil Contextual comprimida con zlib ocupa 35,1 (nivel 1) o 32,6 (nivel 6) B/evento frente a 40,1 con el nivel rápido de
 `miniz_oxide`: hay un 12–19 % por ganar sin tocar el formato (COMP-03).
 
+### Nivel de DEFLATE en escritura (COMP-03, COMP-08)
+
+Cada bloque de los almacenes recién importados, comprimido otra vez a cada nivel con `miniz_oxide` (el que ya usa el motor; sin
+dependencia nueva), un hilo, mejor de tres pasadas; Loghub-2.0 tipado (14 conjuntos, 200.000 líneas cada uno) y la carga sintética de
+1 M ([`level_stores.py`](../../research/next-generation/experiments/level_stores.py), prueba `level_curve`; datos en
+[`results/deflate-levels.jsonl`](../../research/next-generation/results/deflate-levels.jsonl)):
+
+| nivel | Loghub: tamaño frente a nivel 1 | tiempo de compresión | carga 1 M: tamaño | tiempo |
+|---|---:|---:|---:|---:|
+| 1 (antes, escritura) | — | 1× (362 MB/s) | — | 1× (280 MB/s) |
+| **2 (ahora, escritura)** | **−11,3 %** | 1,49× | **−11,1 %** | 1,65× |
+| 3 | −15,5 % | 2,09× | −16,3 % | 2,56× |
+| 4 | −17,7 % | 2,31× | −17,3 % | 2,49× |
+| 6 (compactación `balanced`) | −20,0 % | 5,19× | −18,3 % | 5,96× |
+| 9 | −20,6 % | 13,7× | −18,4 % | 9,87× |
+
+De punta a punta, con el mismo script y el mismo binario salvo el nivel (`import` de la carga de 1 M, cinco veces, 2 CPU):
+
+| | nivel 1 | nivel 2 |
+|---|---:|---:|
+| CPU de usuario de `import` (mediana) | 3,57 s | 3,72 s (**+4,2 %**) |
+| segmentos de la carga 1 M | 40,38 MB | 35,94 MB (−11,0 %) |
+| Loghub recién escrito, total | 9,62 MB | 8,56 MB (−11,1 %) |
+| Loghub recién escrito frente a JSONL + zstd-3 | **+10,6 %** | **−1,7 %** (menor en 9 de 14) |
+
+El nivel 1 reproduce byte a byte los tamaños del informe de COMP-04. La compactación no cambia (ya usa el nivel de su política). El
+nivel 3 ahorraría otro 5 % por unos 11 puntos más de CPU de importación: no compensa en caliente.
+
 ### Compactación de bloques pequeños (COMP-02)
 
 Almacén de ingesta con lotes pequeños en dos ejecuciones del servidor, `compact --policy balanced`, tmpfs, 2 CPU, Debian 12. «Antes»
@@ -232,6 +260,7 @@ sh mutants.sh <repositorio> <temporal>
 python3 mcp_bench.py --binary …/latticelog --work b --records 1000000 --warn-rate 0.02 --out r.json
 python3 mcp_bench.py --binary …/latticelog --work b --records 1000000 --warn-rate 0.02 --rare-rate 3 --strategies shell-router,rare-then-pack
 python3 mcp_bench.py --binary …/latticelog --work b --records 1000000 --warn-rate 0.02 --compact --strategies context-pack,rare-then-pack
+LATTICELOG_LEVEL_CURVE=$(python3 level_stores.py --zips …/loghub-2.0/zip --binary …/latticelog --work /dev/shm/levels) \n  cargo test --release --features server-pilot --lib level_curve -- --ignored --nocapture
 ```
 
 ## 8. Lo que falta medir

@@ -64,6 +64,12 @@ into its stores, so there are no feedback loops.
 1. `POST /v1/admin/verify?ns=…` or `latticelog verify`. Queries already report `storage_issues` in their coverage.
 2. A segment with corrupt blocks is still read up to the damage; it is not repaired in place. Restore that segment from
    a backup or the replica with the server stopped.
+3. If the store does not open because the active segment has damage followed by complete blocks, stop the server and
+   run `latticelog repair <dir>`. It changes nothing and lists what a repair keeps (every readable block, with its
+   sequence numbers) and loses (the damaged bytes, blocks that need catalog entries in them, the missing sequences).
+   Restoring from a backup or replica loses less when one has those records. Otherwise
+   `latticelog repair <dir> --confirm` applies it and keeps the original in `recovered/`. A producer resends a lost
+   batch only when its cursor is still before it.
 
 ### Server down
 1. Start it again; recovery is automatic (it seals the active segment and rebuilds deduplication).
