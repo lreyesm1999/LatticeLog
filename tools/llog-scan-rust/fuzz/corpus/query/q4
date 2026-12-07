@@ -1,0 +1,1 @@
+body ~ 'declined' and attempt in (1, 2, 3)

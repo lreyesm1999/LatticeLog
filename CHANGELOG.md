@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Fuzzing
+
+- Six cargo-fuzz targets cover the readers of untrusted input: segment files, records blocks, block indexes, LLIB
+  ingest bodies, JSONL documents and queries (`tools/llog-scan-rust/fuzz`). CI runs every target on its seeds and damaged
+  copies; the `fuzz` workflow runs them for a set time, a minute on pull requests that change them.
+
 ### Recent records found without a full scan
 
 - Queries over the segment still being written use its block index, which the writer already kept in memory and only
