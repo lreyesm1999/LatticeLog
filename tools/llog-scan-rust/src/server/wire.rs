@@ -5,7 +5,12 @@ use crate::{
 };
 use flate2::read::MultiGzDecoder;
 use serde_json::{Map, Value, json};
-use std::{borrow::Cow, collections::HashSet, io::Read, sync::Arc};
+use std::{
+    borrow::Cow,
+    collections::{HashMap, HashSet},
+    io::Read,
+    sync::Arc,
+};
 
 pub type Schemas = Log<Schema>;
 pub type Contexts = Log<Context>;
@@ -263,15 +268,7 @@ impl Context {
     }
 
     pub fn wrapper(parent: usize, contexts: &Contexts, producer: &str, first: u64) -> Result<Self> {
-        let mut fields = vec![4, 1];
-        string(&mut fields, "ingest");
-        var(&mut fields, 2);
-        string(&mut fields, "ingest.producer");
-        fields.push(6);
-        string(&mut fields, producer);
-        string(&mut fields, "ingest.first_local_seq");
-        fields.push(3);
-        signed(&mut fields, first as i64);
+        let fields = ingest_fields(producer, first);
         let previous = parent.checked_sub(1).map(|i| &contexts[i]);
         let depth = previous.map_or(1, |context| context.depth + 1);
         if depth > 64 {
@@ -326,11 +323,129 @@ impl Context {
     }
 }
 
+/// The fields of a context `ingest` (ingest-protocol.md): kind Custom, name `ingest`, the producer and the first local
+/// sequence number of the records stored with it.
+fn ingest_fields(producer: &str, first: u64) -> Vec<u8> {
+    let mut fields = vec![4, 1];
+    string(&mut fields, "ingest");
+    var(&mut fields, 2);
+    string(&mut fields, "ingest.producer");
+    fields.push(6);
+    string(&mut fields, producer);
+    string(&mut fields, "ingest.first_local_seq");
+    fields.push(3);
+    signed(&mut fields, first as i64);
+    fields
+}
+
+/// Context kind 5 (format 0.4, required feature bit 0): a context `ingest` in a few bytes instead of about 90. Readers
+/// expand it to the Custom context it stands for, so it reads, exports and compares exactly as that one.
+const COMPACT_INGEST: u8 = 5;
+
+/// The producer of a context `ingest` as 16 bytes, when it is written in lowercase hex as ingest writes it.
+fn producer_bytes(producer: &str) -> Option<[u8; 16]> {
+    let text = producer.as_bytes();
+    if text.len() != 32 {
+        return None;
+    }
+    let mut out = [0; 16];
+    for (i, pair) in text.chunks(2).enumerate() {
+        let digit = |c: u8| match c {
+            b'0'..=b'9' => Some(c - b'0'),
+            b'a'..=b'f' => Some(c - b'a' + 10),
+            _ => None,
+        };
+        out[i] = digit(pair[0])? << 4 | digit(pair[1])?;
+    }
+    Some(out)
+}
+
+/// Writes the context entries of a segment, in order. With `compact`, contexts `ingest` take kind 5: a reference to an
+/// earlier one of the same producer and the difference of their first local sequence numbers, or the producer's 16
+/// bytes and the number when there is no earlier one.
+pub struct ContextWriter {
+    compact: bool,
+    /// The latest context `ingest` written for each producer: its reference and first local sequence number.
+    latest: HashMap<String, (usize, u64)>,
+}
+
+impl ContextWriter {
+    pub fn new(compact: bool) -> Self {
+        Self {
+            compact,
+            latest: HashMap::new(),
+        }
+    }
+
+    /// Writes `contexts[reference - 1]`. Every context before it is already written, with this writer or another one.
+    pub fn write(&mut self, contexts: &Contexts, reference: usize, out: &mut Vec<u8>) {
+        let context = &contexts[reference - 1];
+        let compact = self
+            .compact
+            .then_some(context.provenance.as_ref())
+            .flatten()
+            .filter(|(producer, first)| context.fields == ingest_fields(producer, *first))
+            .and_then(|(producer, first)| Some((producer, *first, producer_bytes(producer)?)));
+        let Some((producer, first, id)) = compact else {
+            context.write(out);
+            return;
+        };
+        var(out, context.parent as u64);
+        out.push(COMPACT_INGEST);
+        // A reference from before a failed append was undone may point past the catalog or at another context.
+        match self.latest.get(producer.as_str()) {
+            Some(&(earlier, earlier_first))
+                if earlier < reference
+                    && contexts[earlier - 1].provenance.as_ref()
+                        == Some(&(producer.clone(), earlier_first)) =>
+            {
+                var(out, earlier as u64);
+                signed(out, first as i64 - earlier_first as i64);
+            }
+            _ => {
+                var(out, 0);
+                out.extend_from_slice(&id);
+                var(out, first);
+            }
+        }
+        self.latest.insert(producer.clone(), (reference, first));
+    }
+}
+
 pub fn read_contexts(contexts: &mut Contexts, bytes: &mut Bytes<'_>) -> Result<()> {
+    // Four bytes at least, in either form.
     for _ in 0..bytes.count(4, usize::MAX)? {
         let parent = bytes.var()? as usize;
         if parent > contexts.len() {
             return Err(invalid("context parent not defined"));
+        }
+        if bytes.0.first() == Some(&COMPACT_INGEST) {
+            bytes.byte()?;
+            let (producer, first) = match bytes.var()? as usize {
+                0 => {
+                    let producer = hex(bytes.take(16)?);
+                    (producer, bytes.var()?)
+                }
+                earlier => {
+                    let Some((producer, earlier_first)) = earlier
+                        .checked_sub(1)
+                        .and_then(|i| contexts.get(i))
+                        .and_then(|context| context.provenance.clone())
+                        .filter(|(producer, _)| producer_bytes(producer).is_some())
+                    else {
+                        return Err(invalid(
+                            "compact ingest context refers to no ingest context",
+                        ));
+                    };
+                    let first = i128::from(earlier_first) + i128::from(bytes.signed()?);
+                    (producer, u64::try_from(first).unwrap_or(0))
+                }
+            };
+            if first == 0 || first > i64::MAX as u64 {
+                return Err(invalid("invalid first local sequence in an ingest context"));
+            }
+            contexts.push(Context::wrapper(parent, contexts, &producer, first)?);
+            continue;
         }
         let fields = bytes.0;
         let kind = bytes.byte()?;
@@ -1878,4 +1993,151 @@ fn read_value_payload<'a>(
         15 => friendly_string(dict.unwrap()[bytes.var()? as usize]),
         _ => return Err(invalid("unknown value tag")),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn producer(n: u8) -> String {
+        hex(&[n; 16])
+    }
+
+    fn encode(contexts: &Contexts, compact: bool) -> Vec<u8> {
+        let mut out = Vec::new();
+        var(&mut out, contexts.len() as u64);
+        let mut writer = ContextWriter::new(compact);
+        for reference in 1..=contexts.len() {
+            writer.write(contexts, reference, &mut out);
+        }
+        out
+    }
+
+    fn decode(bytes: &[u8]) -> Result<Contexts> {
+        let mut contexts = Contexts::default();
+        let mut input = Bytes(bytes);
+        read_contexts(&mut contexts, &mut input)?;
+        input.end()?;
+        Ok(contexts)
+    }
+
+    fn same(a: &Contexts, b: &Contexts) -> bool {
+        a.len() == b.len()
+            && a.iter().zip(b.iter()).all(|(a, b)| {
+                (a.parent, &a.fields, &a.service, &a.provenance, a.depth)
+                    == (b.parent, &b.fields, &b.service, &b.provenance, b.depth)
+            })
+    }
+
+    /// COMP-06: compact contexts `ingest` decode to exactly the contexts they were written from, whatever the order of
+    /// their sequence numbers, and contexts that only look like them stay classic.
+    #[test]
+    fn compact_ingest_contexts_decode_to_the_classic_ones() {
+        let mut contexts = Contexts::default();
+        // A resource with a service, then contexts `ingest` of two producers, going back and forth.
+        let mut resource = vec![0, 0];
+        var(&mut resource, 1);
+        string(&mut resource, "service.name");
+        resource.push(6);
+        string(&mut resource, "shop");
+        contexts.push(Context {
+            parent: 0,
+            fields: resource,
+            service: Some("shop".into()),
+            provenance: None,
+            depth: 1,
+        });
+        for (parent, producer_number, first) in [
+            (1, 1, 1),
+            (0, 2, 1 << 40),
+            (1, 1, 3),
+            (2, 1, 3),
+            (1, 2, 5),
+            (0, 1, 2),
+            (1, 1, i64::MAX as u64),
+            (1, 1, 1),
+        ] {
+            let context =
+                Context::wrapper(parent, &contexts, &producer(producer_number), first).unwrap();
+            contexts.push(context);
+        }
+        // An `ingest` context whose producer is not lowercase hex is kept as written.
+        let upper = producer(0xab).to_uppercase();
+        let context = Context::wrapper(1, &contexts, &upper, 9).unwrap();
+        contexts.push(context);
+
+        let classic = encode(&contexts, false);
+        let compact = encode(&contexts, true);
+        assert!(same(&decode(&classic).unwrap(), &contexts));
+        assert!(same(&decode(&compact).unwrap(), &contexts));
+        assert!(
+            compact.len() * 3 < classic.len(),
+            "{} {}",
+            compact.len(),
+            classic.len()
+        );
+        let reencoded = encode(&decode(&compact).unwrap(), true);
+        assert_eq!(reencoded, compact);
+
+        // An append adds producer 1's context at reference 2 and is undone; producer 2's then takes reference 2. The
+        // writer still remembers reference 2 for producer 1, and must not use it.
+        let root = Context {
+            parent: 0,
+            fields: vec![0, 0, 0],
+            service: None,
+            provenance: None,
+            depth: 1,
+        };
+        let mut undone = Contexts::default();
+        undone.push(root.clone());
+        undone.push(Context::wrapper(1, &undone, &producer(1), 5).unwrap());
+        let mut writer = ContextWriter::new(true);
+        let mut scratch = Vec::new();
+        writer.write(&undone, 1, &mut scratch);
+        writer.write(&undone, 2, &mut scratch);
+        let mut after = Contexts::default();
+        after.push(root);
+        after.push(Context::wrapper(1, &after, &producer(2), 7).unwrap());
+        after.push(Context::wrapper(1, &after, &producer(1), 9).unwrap());
+        let mut out = Vec::new();
+        var(&mut out, 2);
+        writer.write(&after, 2, &mut out);
+        writer.write(&after, 3, &mut out);
+        let mut decoded = Contexts::default();
+        decoded.push(after[0].clone());
+        read_contexts(&mut decoded, &mut Bytes(&out)).unwrap();
+        assert!(same(&decoded, &after));
+
+        // Damaged compact entries are refused, never read as another context.
+        let entry = |body: &[u8]| {
+            // Two entries: a root context without attributes, then the damaged one.
+            let mut out = vec![2, 0, 0, 0, 0];
+            out.extend_from_slice(body);
+            out
+        };
+        let id = [1; 16];
+        let mut cut = vec![0, 5, 0];
+        cut.extend_from_slice(&id[..15]);
+        let mut zero = vec![0, 5, 0];
+        zero.extend_from_slice(&id);
+        zero.push(0);
+        let bodies: [&[u8]; 4] = [
+            &[0, 5, 1, 2], // refers to a context that is not `ingest`
+            &[0, 5, 2, 2], // refers to itself
+            &cut,          // producer cut short
+            &zero,         // first sequence 0
+        ];
+        for body in bodies {
+            assert!(decode(&entry(body)).is_err(), "{body:?}");
+        }
+        // Nor may it take its producer from an `ingest` context whose producer is not lowercase hex.
+        let mut upper_contexts = Contexts::default();
+        upper_contexts.push(after[0].clone());
+        upper_contexts.push(Context::wrapper(1, &upper_contexts, &upper, 4).unwrap());
+        let mut out = vec![3];
+        upper_contexts[0].write(&mut out);
+        upper_contexts[1].write(&mut out);
+        out.extend_from_slice(&[1, 5, 2, 2]);
+        assert!(decode(&out).is_err());
+    }
 }

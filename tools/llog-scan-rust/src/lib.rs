@@ -196,6 +196,9 @@ impl Scanner {
     }
 }
 
+/// Required features this reader knows (format §2.1): bit 0, compact contexts `ingest` (format 0.4).
+pub const SUPPORTED_REQUIRED: u32 = 1;
+
 fn open_segment(path: &Path) -> Result<(BufReader<File>, u64, u64)> {
     let mut file = File::open(path)?;
     let length = file.metadata()?.len();
@@ -207,7 +210,7 @@ fn open_segment(path: &Path) -> Result<(BufReader<File>, u64, u64)> {
     if &header[..8] != b"LLOG\r\n\x1a\n" || !valid_crc(&header, 36) {
         return Err(invalid("invalid segment header"));
     }
-    if header[8..10] != [0, 0] || header[12..16] != [0; 4] {
+    if header[8..10] != [0, 0] || le32(&header[12..16]) & !SUPPORTED_REQUIRED != 0 {
         return Err(invalid(
             "unsupported segment major version or required features",
         ));

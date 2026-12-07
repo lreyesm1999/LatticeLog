@@ -90,7 +90,7 @@ fn scan(
     if &header[..8] != b"LLOG\r\n\x1a\n"
         || !valid_crc(&header, 36)
         || header[8..10] != [0, 0]
-        || header[12..16] != [0; 4]
+        || crate::le32(&header[12..16]) & !crate::SUPPORTED_REQUIRED != 0
         || segment_id(path).is_some_and(|name_id| id != name_id)
     {
         return Err(invalid("invalid segment header"));
@@ -109,6 +109,7 @@ fn scan(
         footer_crc: 0,
         length: 40,
         created: i64::from_le_bytes(header[28..36].try_into().unwrap()),
+        required: crate::le32(&header[12..16]),
         live: None,
     };
     let footer = if length >= 60 {
@@ -500,8 +501,8 @@ pub(super) fn catalog_copy_issue(path: &Path, scanner: &mut Scanner) -> Option<V
     };
     let mut found = match from_blocks() {
         Ok((schemas, contexts)) => {
-            if encoding::catalog_bytes(&schemas, &contexts)
-                == encoding::catalog_bytes(&copy.schemas, &copy.contexts)
+            if encoding::catalog_bytes(&schemas, &contexts, false)
+                == encoding::catalog_bytes(&copy.schemas, &copy.contexts, false)
             {
                 return None;
             }

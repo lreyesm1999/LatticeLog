@@ -218,26 +218,61 @@ def read_schema_entries(r, schemas):
         schemas.append((eid, name, version, sev, tmpl, tuple(fields), desc))
 
 
-def decode_contexts(payload, contexts):
+def decode_contexts(payload, contexts, compact=False):
     r = Reader(payload)
-    read_context_entries(r, contexts)
+    read_context_entries(r, contexts, compact)
     if not r.end:
         raise FormatError("trailing bytes in context block")
 
 
-def read_context_entries(r, contexts):
+INT64_MAX = (1 << 63) - 1
+HEX = "0123456789abcdef"
+
+
+def ingest_of(entry):
+    """(producer, first_local_seq) of an `ingest` context that a compact entry may refer to (spec §5), else None."""
+    kind, name, attrs = entry
+    if kind != 4 or name != "ingest" or len(attrs) != 2:
+        return None
+    (k1, v1), (k2, v2) = attrs
+    if k1 != "ingest.producer" or v1[0] != "str" or k2 != "ingest.first_local_seq" or v2[0] != "i64":
+        return None
+    producer, first = v1[1], v2[1]
+    if len(producer) != 32 or any(c not in HEX for c in producer) or not 1 <= first <= INT64_MAX:
+        return None
+    return producer, first
+
+
+def read_context_entries(r, contexts, compact=False):
     for _ in range(r.count(4)):
         parent = r.varint()
         if parent > len(contexts):
             raise FormatError("context parent defined later")
         kind = r.u8()
-        name = r.string() if r.u8() == 1 else None
-        attrs = []
-        for _ in range(r.count(2)):
-            k = r.string()
-            attrs.append((k, read_value(r, None)))
+        if kind == 5:  # compact `ingest` entry (format 0.4, required feature bit 0)
+            if not compact:
+                raise FormatError("compact ingest context without required feature bit 0")
+            earlier = r.varint()
+            if earlier == 0:
+                producer = "".join("%02x" % b for b in r.raw(16))
+                first = r.varint()
+            else:
+                found = ingest_of(contexts[earlier - 1][0]) if earlier <= len(contexts) else None
+                if found is None:
+                    raise FormatError("compact ingest context refers to no ingest context")
+                producer, first = found[0], found[1] + r.svarint()
+            if not 1 <= first <= INT64_MAX:
+                raise FormatError("invalid first_local_seq in a compact ingest context")
+            entry = (4, "ingest", (("ingest.producer", ("str", producer)), ("ingest.first_local_seq", ("i64", first))))
+        else:
+            name = r.string() if r.u8() == 1 else None
+            attrs = []
+            for _ in range(r.count(2)):
+                k = r.string()
+                attrs.append((k, read_value(r, None)))
+            entry = (kind, name, tuple(attrs))
         parent_chain = contexts[parent - 1] if parent else ()
-        contexts.append(((kind, name, tuple(attrs)),) + parent_chain)
+        contexts.append((entry,) + parent_chain)
 
 
 # ---------------------------------------------------------------- records (spec §6)
@@ -342,15 +377,16 @@ def read_segment(data, blocks_out=None):
     if crc32(data[:36]) != struct.unpack("<I", data[36:40])[0]:
         raise FormatError("header crc")
     major, minor, required = struct.unpack("<HHI", data[8:16])
-    if major != 0 or required != 0:
+    if major != 0 or required & ~1:
         raise FormatError("unsupported version/features")
+    compact = bool(required & 1)
     end = len(data)
     footer = None
     if len(data) >= 40 + 24 + 20 and data[-8:-4] == TRAILER_MAGIC and crc32(data[-20:-4]) == struct.unpack("<I", data[-4:])[0]:
         foff = struct.unpack("<Q", data[-20:-12])[0]
         f = parse_frame(data, foff)
         if f and f[0] == 15 and foff + 24 + f[3] == len(data) - 20 and crc32(data[foff + 24:foff + 24 + f[3]]) == f[6]:
-            footer = decode_footer(data[foff + 24:foff + 24 + f[3]])
+            footer = decode_footer(data[foff + 24:foff + 24 + f[3]], compact)
             end = foff
     scanned_schemas, scanned_contexts, records, issues = [], [], [], []
     if footer and "catalog" in footer:
@@ -379,7 +415,7 @@ def read_segment(data, blocks_out=None):
             if btype == 1:
                 decode_schemas(payload, scanned_schemas)
             elif btype == 2:
-                decode_contexts(payload, scanned_contexts)
+                decode_contexts(payload, scanned_contexts, compact)
             if btype in (1, 2) and schemas is not scanned_schemas:
                 if schemas[:len(scanned_schemas)] != scanned_schemas or contexts[:len(scanned_contexts)] != scanned_contexts:
                     issues.append(("catalog_mismatch", off))
@@ -393,7 +429,7 @@ def read_segment(data, blocks_out=None):
     return records, issues, footer
 
 
-def decode_footer(payload):
+def decode_footer(payload, compact=False):
     r = Reader(payload)
     f = {"records": r.varint(), "min": r.svarint(), "max": r.svarint(), "first": r.varint(), "last": r.varint()}
     f["events"] = [(r.varint(), r.string(), r.varint()) for _ in range(r.count(3))]
@@ -419,7 +455,7 @@ def decode_footer(payload):
             c = Reader(body)
             schemas, contexts = [], []
             read_schema_entries(c, schemas)
-            read_context_entries(c, contexts)
+            read_context_entries(c, contexts, compact)
             if not c.end:
                 raise FormatError("trailing bytes in footer catalog")
             f["catalog"] = (schemas, contexts)
@@ -614,7 +650,13 @@ def verify_golden(directory):
     import os
     expected = read_expected(os.path.join(directory, "expected.llog.jsonl"))
     ok = True
-    for name in ["raw", "raw-deflate", "structural", "structural-deflate", "contextual", "contextual-deflate"]:
+    names = ["raw", "raw-deflate", "structural", "structural-deflate", "contextual", "contextual-deflate"]
+    # v0.4 holds only the ingest segment (contextual-deflate): the variants a directory has, at least one.
+    names = [n for n in names if os.path.exists(os.path.join(directory, n + ".llog"))]
+    if not names:
+        print("no segment files in", directory)
+        return False
+    for name in names:
         data = _read_bytes(os.path.join(directory, name + ".llog"))
         blocks = []
         recs, issues, footer = read_segment(data, blocks)

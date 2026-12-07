@@ -235,11 +235,25 @@ pub fn write_seeds(out: &Path) {
     };
     let store = sample_store();
     let segment = fs::read(&segment_paths(store)[0]).unwrap();
+    // The v0.4 golden segment, written by ingest with compact contexts `ingest`, under the sample segment's id.
+    let mut ingest = fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/GoldenFiles/v0.4/contextual-deflate.llog"),
+    )
+    .unwrap();
+    ingest[20..28].copy_from_slice(&segment[20..28]);
+    let crc = crc32fast::hash(&ingest[..36]);
+    ingest[36..40].copy_from_slice(&crc.to_le_bytes());
     for mode in [0u8, 1] {
         write(
             "segment",
             &format!("sample-{mode}"),
             &[&[mode][..], &segment].concat(),
+        );
+        write(
+            "segment",
+            &format!("ingest-v04-{mode}"),
+            &[&[mode][..], &ingest].concat(),
         );
     }
     let index = fs::read(store::fuzz_index_path(store)).unwrap();
@@ -312,6 +326,13 @@ mod tests {
     fn targets_take_their_seeds_and_damaged_copies() {
         let out = super::scratch().join("seeds");
         super::write_seeds(&out);
+        // The v0.4 seed reaches the compact contexts `ingest`: the whole segment reads without issues.
+        let ingest = std::fs::read(out.join("segment").join("ingest-v04-0")).unwrap();
+        let path = out.join("seg-0000000001.llog");
+        std::fs::write(&path, &ingest[1..]).unwrap();
+        let (segments, records, issues) = super::store::verify_file(&path);
+        assert_eq!((segments, issues), (1, Vec::new()));
+        assert!(records > 0);
         for (target, run) in [
             ("segment", super::segment as fn(&[u8])),
             ("block", super::block),

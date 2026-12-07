@@ -1,6 +1,6 @@
-# `.llog` binary format — version 0.3 (draft, normative)
+# `.llog` binary format — version 0.4 (draft, normative)
 
-Status: **draft v0.3** (0.1 and 0.2 files remain readable; see §12 and §13 for the changes). Breaking changes are allowed until 1.0 but every change must bump `format_minor` (compatible)
+Status: **draft v0.4** (0.1, 0.2 and 0.3 files remain readable; see §12, §13 and §14 for the changes). Breaking changes are allowed until 1.0 but every change must bump `format_minor` (compatible)
 or `format_major` (incompatible) and ship new golden files (`tests/GoldenFiles/`). This document is sufficient to
 write an independent reader; `tools/pyllog/llog.py` is such a reader written only from this text (gate G4).
 
@@ -33,8 +33,8 @@ Schema/Context block of the same file.
 |---:|---:|---|---|
 | 0 | 8 | magic | `4C 4C 4F 47 0D 0A 1A 0A` ("LLOG\r\n\x1a\n") |
 | 8 | 2 | format_major | 0 |
-| 10 | 2 | format_minor | 3 (writers of this version); readers accept 1, 2 and 3 |
-| 12 | 4 | required_features | 0 in v0.1. A reader MUST refuse a file with unknown required bits. |
+| 10 | 2 | format_minor | 4 when a 0.4 required feature is set, else 3; readers accept 1 to 4 |
+| 12 | 4 | required_features | bit 0 = context entries may be compact `ingest` entries (§5, format 0.4). A reader MUST refuse a file with unknown required bits. |
 | 16 | 4 | optional_features | bit 0 = footer carries a catalog copy (§7.3); bit 1 = footer carries block summaries (§7.4); unknown bits are ignored |
 | 20 | 8 | segment_id | u64 |
 | 28 | 8 | created_unix_nanos | i64 |
@@ -135,6 +135,24 @@ Context payload: `varint n` then n entries, each assigned the next `context_ref`
 varint parent_ref (0 = root; MUST be < own ref); u8 kind (0 resource,1 scope,2 operation,3 request,4 custom);
 u8 has_name; [string name]; varint attr_count; attr_count × (string key; tagged value)
 ```
+
+In a segment whose header sets required feature bit 0, an entry may instead be a **compact `ingest` entry**, told
+apart by the byte after `parent_ref`:
+
+```
+varint parent_ref; u8 5; varint earlier_ref;
+  earlier_ref = 0: 16 bytes producer; varint first_local_seq (1 ≤ n ≤ 2^63 − 1)
+  earlier_ref > 0: svarint delta  ; earlier_ref < own ref, and that entry is an `ingest` context (compact or not)
+```
+
+It stands for exactly this custom context, which is what a reader stores, exports and compares:
+`kind 4, name "ingest", attributes [["ingest.producer", string: producer as 32 lowercase hex digits],
+["ingest.first_local_seq", int64: n]]`, with the given `parent_ref`. With `earlier_ref > 0`, the producer is that
+entry's producer and `n` = its `first_local_seq` + `delta`, which MUST lie in the same range. An `ingest` context is a
+custom context named `ingest` whose two attributes are exactly those, in that order, with a producer of 32 hex digits
+and n ≥ 1 (ingest-protocol.md). Writers MAY use the compact form only for contexts that expand back to the same bytes;
+any other context, including one with an uppercase producer, keeps the general form. A writer sets bit 0 only in
+segments that may hold compact entries, so other segments stay readable by 0.3 readers.
 
 Context entries are immutable snapshots; a record references only its innermost snapshot. Lookup of an inherited
 attribute walks from the snapshot to the root, innermost value wins. Maximum depth 64.
@@ -320,9 +338,10 @@ offset 28  00 00 00 00 00 00 00 00   created_unix_nanos = 0
 offset 36  9C 8B 6B D2               crc32(bytes 0..35) = 0xD26B8B9C
 ```
 
-Complete vectors: `tests/GoldenFiles/v0.1/` and `tests/GoldenFiles/v0.2/` (frozen) and `tests/GoldenFiles/v0.3/` (current): one file per codec ×
+Complete vectors: `tests/GoldenFiles/v0.1/` and `tests/GoldenFiles/v0.2/` (frozen) and `tests/GoldenFiles/v0.3/`: one file per codec ×
 compression, `expected.llog.jsonl` (decoded records in the lossless exchange format) and two corrupt files that readers
-must report. `tools/pyllog/llog.py verify-golden tests/GoldenFiles/v0.1 tests/GoldenFiles/v0.2 tests/GoldenFiles/v0.3` checks all
+must report. `tests/GoldenFiles/v0.4/` holds an ingest segment with compact `ingest` entries. `tools/pyllog/llog.py
+verify-golden tests/GoldenFiles/v0.1 tests/GoldenFiles/v0.2 tests/GoldenFiles/v0.3 tests/GoldenFiles/v0.4` checks all
 of them, and recomputes the 0.3 block summaries from the decoded records.
 
 ## 12. Changes from 0.1 to 0.2
@@ -340,3 +359,12 @@ of them, and recomputes the 0.3 block summaries from the decoded records.
   individual Records blocks instead of only whole segments.
 - No change to values, records, codecs, catalogs or the trailer. 0.2 segments gain summaries only when rewritten
   (compaction or re-import).
+
+## 14. Changes from 0.3 to 0.4
+
+- Compact `ingest` context entries (§5), behind required feature bit 0 and `format_minor` 4. An ingest server writes
+  one or more `ingest` contexts per stored batch; in the general form each takes about 90 bytes, in the compact form
+  usually 4 to 6 (COMP-06).
+- No change to values, records, codecs, the footer or the trailer. Segments without the bit are 0.3 segments.
+- **Compatibility.** 0.3 and older readers refuse segments with the bit (unknown required feature) instead of
+  misreading them: a store written by an ingest server of this version needs a reader of this version or later.

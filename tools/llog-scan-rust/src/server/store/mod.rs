@@ -67,6 +67,12 @@ impl StoreOptions {
         age: Duration::from_secs(3600),
         min_free_bytes: 0,
     };
+    /// Rotates after about every second small batch.
+    #[cfg(test)]
+    pub const TINIER: Self = Self {
+        bytes: 500,
+        ..Self::TINY
+    };
     pub const BENCHMARK: Self = Self {
         bytes: 512 * 1024,
         age: Duration::from_secs(5),
@@ -417,6 +423,8 @@ pub struct Segment {
     footer_crc: u32,
     created: i64,
     lease: Arc<SegmentLease>,
+    /// Required features of its header (format §2.1).
+    required: u32,
     /// The block index of the active segment, kept by its writer; `None` once sealed, when the index is a file.
     live: Option<Arc<sidecar::Live>>,
 }
@@ -720,6 +728,8 @@ struct Active {
     link_keys: HashSet<u64>,
     /// Shared with the published snapshots of `segment`.
     index: Arc<sidecar::Live>,
+    /// Writes its context entries, compact when the header allows it.
+    context_writer: wire::ContextWriter,
     directory_synced: bool,
     dirty: bool,
 }
@@ -744,6 +754,10 @@ impl From<io::Error> for WriteError {
         Self::Undone(error)
     }
 }
+
+// Tests compare stores written with classic and compact contexts `ingest`.
+#[cfg(test)]
+thread_local!(pub static CLASSIC_INGEST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
 
 // Writes to segments fail after this many more bytes, having written up to it: a disk that fills up mid-append.
 #[cfg(test)]
@@ -792,6 +806,7 @@ impl Active {
         let mut segment = scanned.segment;
         let index = sidecar::Live::new(scanned.index);
         segment.live = Some(index.clone());
+        let context_writer = wire::ContextWriter::new(segment.required & COMPACT_INGEST != 0);
         let mut file = OpenOptions::new()
             .read(true)
             .write(true)
@@ -814,6 +829,7 @@ impl Active {
             context_refs,
             link_keys: scanned.link_keys,
             index,
+            context_writer,
             // The process that wrote the blocks may have died before synchronizing them.
             directory_synced: false,
             dirty: true,
@@ -955,8 +971,10 @@ fn append_block(
     let mut ctx_bytes = Vec::new();
     let new_contexts = catalog.len() - catalog_start;
     wire::var(&mut ctx_bytes, new_contexts as u64);
-    for context in catalog.iter().skip(catalog_start) {
-        context.write(&mut ctx_bytes);
+    for reference in catalog_start + 1..=catalog.len() {
+        active
+            .context_writer
+            .write(catalog, reference, &mut ctx_bytes);
     }
     let ctx = if new_contexts == 0 {
         Vec::new()
@@ -1255,7 +1273,17 @@ impl Store {
             let path = self.dir.join("segments").join(format!("seg-{id:010}.llog"));
             let created = now_nanos();
             let staged = path.with_extension("llog.tmp");
-            File::create(&staged)?.write_all(&header(id, created))?;
+            // Contexts `ingest` are written compact (format 0.4); a segment without them stays readable by 0.3 readers.
+            #[cfg(test)]
+            let classic = CLASSIC_INGEST.get();
+            #[cfg(not(test))]
+            let classic = false;
+            let required = if ingest.is_some() && !classic {
+                COMPACT_INGEST
+            } else {
+                0
+            };
+            File::create(&staged)?.write_all(&header(id, created, required))?;
             fs::rename(staged, &path)?;
             let mut file = OpenOptions::new().read(true).write(true).open(&path)?;
             file.seek(SeekFrom::Start(40))?;
@@ -1275,6 +1303,7 @@ impl Store {
                     footer_crc: 0,
                     length: 40,
                     created,
+                    required,
                     live: Some(index.clone()),
                 }),
                 file,
@@ -1282,6 +1311,7 @@ impl Store {
                 context_refs: HashMap::new(),
                 link_keys: HashSet::new(),
                 index,
+                context_writer: wire::ContextWriter::new(required != 0),
                 directory_synced: false,
                 dirty: false,
             });

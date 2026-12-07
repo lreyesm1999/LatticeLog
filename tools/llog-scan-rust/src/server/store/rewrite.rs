@@ -49,7 +49,11 @@ pub fn stage_rewrite(
         .create_new(true)
         .open(&staging)?;
     let created = now_nanos();
-    file.write_all(&header(rewrite.output, created))?;
+    let required = rewrite
+        .inputs
+        .iter()
+        .fold(0, |required, input| required | input.required);
+    file.write_all(&header(rewrite.output, created, required))?;
     let segment = Segment {
         id: rewrite.output,
         path: rewrite.path.clone(),
@@ -64,6 +68,7 @@ pub fn stage_rewrite(
         footer_crc: 0,
         length: 40,
         created,
+        required,
         live: None,
     };
     let mut output = Output {
@@ -78,6 +83,7 @@ pub fn stage_rewrite(
         records: 0,
         keys: HashSet::new(),
         index: sidecar::Builder::default(),
+        context_writer: wire::ContextWriter::new(required & COMPACT_INGEST != 0),
     };
     let mut input_bytes = 0;
     let mut expected = Sha256::new();
@@ -180,6 +186,7 @@ struct Output {
     records: u64,
     keys: HashSet<u64>,
     index: sidecar::Builder,
+    context_writer: wire::ContextWriter,
 }
 
 impl Output {
@@ -255,8 +262,9 @@ impl Output {
         if new != 0 {
             let mut payload = Vec::new();
             wire::var(&mut payload, new as u64);
-            for context in self.segment.contexts.iter().skip(contexts) {
-                context.write(&mut payload);
+            for reference in contexts + 1..=self.segment.contexts.len() {
+                self.context_writer
+                    .write(&self.segment.contexts, reference, &mut payload);
             }
             self.frame((2, 0, new as u32), &payload)?;
         }

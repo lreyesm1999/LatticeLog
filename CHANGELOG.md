@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Compact ingest contexts (format 0.4)
+
+- Each ingested batch records its producer and first sequence number (the deduplication cursors) as a context. New
+  segments store it as a reference to the previous one plus a difference: about 30 bytes per batch instead of 92
+  before compression, so sealed segments of one-record batches are 29 % smaller (19 % with batches of 20). Cursors,
+  export and queries are unchanged.
+- **Compatibility:** such segments set the first required feature bit and format 0.4. Earlier versions refuse them
+  with an unsupported-feature error, so a store written by this version cannot be opened by an older one. Format 0.3
+  segments are still read and kept as they are. `specs/llog-format-v0.md` §5 and the Python reader describe the new
+  entry; golden files in `tests/GoldenFiles/v0.4/`.
+
 ### Fuzzing
 
 - Six cargo-fuzz targets cover the readers of untrusted input: segment files, records blocks, block indexes, LLIB
