@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Writer goes on after a full disk
+
+- An append that fails to write (for example on a full disk) is undone, in memory and in the segment file, and the
+  writer keeps accepting appends: the same batch is stored once space is freed, without a restart. A failed `fsync`
+  still stops the writer, since what the file holds is then unknown.
+
 ### Verify: the footer's catalog copy
 
 - `verify` compares the catalog blocks of every sealed segment with its footer's catalog copy, as format §3.6 requires,

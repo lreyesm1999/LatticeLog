@@ -621,7 +621,70 @@ struct Active {
     dirty: bool,
 }
 
+/// What an append to the active segment had added in memory when it started.
+struct Undo {
+    schemas: usize,
+    contexts: usize,
+    index: sidecar::Mark,
+}
+
+/// Why an append to the active segment failed.
+enum WriteError {
+    /// Undone: nothing of the append is left in memory or in the file, and the writer can go on.
+    Undone(io::Error),
+    /// Writing or synchronizing failed and could not be undone: what the file holds is unknown, so the writer stops.
+    Fatal(io::Error),
+}
+
+impl From<io::Error> for WriteError {
+    fn from(error: io::Error) -> Self {
+        Self::Undone(error)
+    }
+}
+
+// Writes to segments fail after this many more bytes, having written up to it: a disk that fills up mid-append.
+#[cfg(test)]
+thread_local!(pub static WRITE_BUDGET: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) });
+
+fn write_frame(file: &mut File, bytes: &[u8]) -> Result<()> {
+    #[cfg(test)]
+    if let Some(budget) = WRITE_BUDGET.get() {
+        if bytes.len() > budget {
+            file.write_all(&bytes[..budget])?;
+            WRITE_BUDGET.set(Some(0));
+            return Err(io::Error::from(io::ErrorKind::StorageFull));
+        }
+        WRITE_BUDGET.set(Some(budget - bytes.len()));
+    }
+    file.write_all(bytes)
+}
+
 impl Active {
+    fn undo_point(&self) -> Undo {
+        Undo {
+            schemas: self.segment.schemas.len(),
+            contexts: self.segment.contexts.len(),
+            index: self.index.mark(),
+        }
+    }
+
+    /// Forgets an append that failed: its catalog entries and block-index entries, and its bytes in the file. Blocks
+    /// are added to the segment only once written, and its length with them.
+    fn undo(&mut self, undo: Undo) -> Result<()> {
+        let seg = Arc::make_mut(&mut self.segment);
+        seg.schemas.truncate(undo.schemas);
+        seg.contexts.truncate(undo.contexts);
+        // References count from 1.
+        self.schema_refs
+            .retain(|_, reference| *reference <= undo.schemas);
+        self.context_refs
+            .retain(|_, reference| *reference <= undo.contexts);
+        self.index.rewind(undo.index);
+        self.file.set_len(seg.length)?;
+        self.file.seek(SeekFrom::Start(seg.length))?;
+        Ok(())
+    }
+
     fn resume(scanned: Scanned) -> Result<Self> {
         let segment = scanned.segment;
         let mut file = OpenOptions::new()
@@ -711,6 +774,150 @@ struct IngestMetadata<'a> {
     producer: &'a str,
     first: u64,
     observed: i64,
+}
+
+/// Writes a block and the catalog entries it needs at the end of the active segment. On [`WriteError::Undone`], the
+/// caller undoes what this added in memory and in the file.
+fn append_block(
+    active: &mut Active,
+    decoded: BatchBlock<'_>,
+    skip: usize,
+    first_sequence: u64,
+    fsync: bool,
+    ingest: Option<IngestMetadata<'_>>,
+) -> std::result::Result<(), WriteError> {
+    let seg = Arc::make_mut(&mut active.segment);
+    let BatchBlock {
+        schemas,
+        contexts,
+        block,
+    } = decoded;
+    let schema_start = seg.schemas.len();
+    let mut schema_remap = Vec::new();
+    if !schemas.is_empty() {
+        schema_remap.reserve(schemas.len() + 1);
+        schema_remap.push(0);
+        for schema in schemas.iter() {
+            let reference = *active
+                .schema_refs
+                .entry(schema.encoded.clone())
+                .or_insert_with(|| {
+                    seg.schemas.push(schema.clone());
+                    seg.schemas.len()
+                });
+            schema_remap.push(reference);
+        }
+    }
+    let schema_count = (seg.schemas.len() - schema_start) as u32;
+    let schema_frame = if schema_count == 0 {
+        Vec::new()
+    } else {
+        let mut bytes = Vec::new();
+        write_schemas(&mut bytes, seg.schemas.iter().skip(schema_start));
+        frame(1, 0, schema_count, &bytes)?
+    };
+    let catalog = &mut seg.contexts;
+    let catalog_start = catalog.len();
+    let mut parents = vec![0];
+    for mut ctx in contexts.iter().cloned() {
+        ctx.parent = parents[ctx.parent];
+        let key = (ctx.parent, ctx.fields.clone());
+        let reference = *active.context_refs.entry(key).or_insert_with(|| {
+            catalog.push(ctx);
+            catalog.len()
+        });
+        parents.push(reference);
+    }
+    let observed = ingest.as_ref().map(|input| input.observed);
+    let remap = if let Some(ingest) = ingest {
+        let mut remap = vec![0; parents.len()];
+        for row in &block.rows[skip..] {
+            let reference = &mut remap[row.context];
+            if *reference == 0 {
+                catalog.push(Context::wrapper(
+                    parents[row.context],
+                    catalog,
+                    ingest.producer,
+                    ingest.first,
+                )?);
+                *reference = catalog.len();
+            }
+        }
+        remap
+    } else {
+        parents
+    };
+    let mut ctx_bytes = Vec::new();
+    let new_contexts = catalog.len() - catalog_start;
+    wire::var(&mut ctx_bytes, new_contexts as u64);
+    for context in catalog.iter().skip(catalog_start) {
+        context.write(&mut ctx_bytes);
+    }
+    let ctx = if new_contexts == 0 {
+        Vec::new()
+    } else {
+        frame(2, 0, new_contexts as u32, &ctx_bytes)?
+    };
+    let context_offset = seg.length + schema_frame.len() as u64;
+    let ctx_entry = Entry::new(context_offset, ctx.len() as u64, 2, new_contexts as u32);
+    let mut offset = context_offset + ctx.len() as u64;
+    let mut first = first_sequence;
+    let mut frames = Vec::with_capacity((block.rows.len() - skip).div_ceil(4096));
+    for rows in block.rows[skip..].chunks(4096) {
+        let (codec, records) = block.place(
+            rows,
+            &schemas,
+            &Placement {
+                contexts: &remap,
+                schemas: &schema_remap,
+                observed,
+                first: Some(first),
+            },
+        )?;
+        let data = frame(3, codec, rows.len() as u32, &records)?;
+        let mut entry = Entry::new(offset, data.len() as u64, 3, rows.len() as u32);
+        entry.records(rows, first, &schemas, catalog, &remap);
+        active
+            .index
+            .add(entry.offset, entry.length, &block, rows, &schemas)?;
+        offset += data.len() as u64;
+        first = first.wrapping_add(rows.len() as u64);
+        frames.push((entry, data));
+    }
+    if !schema_frame.is_empty() {
+        write_frame(&mut active.file, &schema_frame)?;
+    }
+    write_frame(&mut active.file, &ctx)?;
+    for (_, data) in &frames {
+        write_frame(&mut active.file, data)?;
+    }
+    if fsync {
+        // After a failed fsync the kernel may have dropped the pages it could not write: the file can no longer be
+        // trusted to hold what was written before.
+        active.file.sync_all().map_err(WriteError::Fatal)?;
+        if !active.directory_synced {
+            sync_dir(seg.path.parent().unwrap()).map_err(WriteError::Fatal)?;
+            active.directory_synced = true;
+        }
+    }
+    block.collect_link_keys(&block.rows[skip..], &mut active.link_keys);
+    active.dirty = !fsync;
+    if !schema_frame.is_empty() {
+        seg.blocks.push(Entry::new(
+            seg.length,
+            schema_frame.len() as u64,
+            1,
+            schema_count,
+        ));
+    }
+    seg.length = offset;
+    if !ctx.is_empty() {
+        seg.blocks.push(ctx_entry);
+    }
+    for (entry, _) in frames {
+        seg.blocks.push(entry);
+    }
+    Ok(())
 }
 
 impl Store {
@@ -904,10 +1111,8 @@ impl Store {
             first: batch.first + skip as u64,
             observed,
         };
-        if let Err(error) = self.write(decoded, skip, first, false, Some(ingest)) {
-            self.failed = true;
-            return Err(AppendError::Persist(error));
-        }
+        self.write(decoded, skip, first, false, Some(ingest))
+            .map_err(AppendError::Persist)?;
         self.last = last;
         if !durable {
             self.publish_active();
@@ -977,143 +1182,21 @@ impl Store {
                 .ok_or_else(|| invalid("segment identifiers exhausted"))?;
         }
         let active = self.active.as_mut().unwrap();
-        let seg = Arc::make_mut(&mut active.segment);
-        let BatchBlock {
-            schemas,
-            contexts,
-            block,
-        } = decoded;
-        let schema_start = seg.schemas.len();
-        let mut schema_remap = Vec::new();
-        if !schemas.is_empty() {
-            schema_remap.reserve(schemas.len() + 1);
-            schema_remap.push(0);
-            for schema in schemas.iter() {
-                let reference = *active
-                    .schema_refs
-                    .entry(schema.encoded.clone())
-                    .or_insert_with(|| {
-                        seg.schemas.push(schema.clone());
-                        seg.schemas.len()
-                    });
-                schema_remap.push(reference);
-            }
-        }
-        let schema_count = (seg.schemas.len() - schema_start) as u32;
-        let schema_frame = if schema_count == 0 {
-            Vec::new()
-        } else {
-            let mut bytes = Vec::new();
-            write_schemas(&mut bytes, seg.schemas.iter().skip(schema_start));
-            frame(1, 0, schema_count, &bytes)?
-        };
-        let catalog = &mut seg.contexts;
-        let catalog_start = catalog.len();
-        let mut parents = vec![0];
-        for mut ctx in contexts.iter().cloned() {
-            ctx.parent = parents[ctx.parent];
-            let key = (ctx.parent, ctx.fields.clone());
-            let reference = *active.context_refs.entry(key).or_insert_with(|| {
-                catalog.push(ctx);
-                catalog.len()
-            });
-            parents.push(reference);
-        }
-        let observed = ingest.as_ref().map(|input| input.observed);
-        let remap = if let Some(ingest) = ingest {
-            let mut remap = vec![0; parents.len()];
-            for row in &block.rows[skip..] {
-                let reference = &mut remap[row.context];
-                if *reference == 0 {
-                    catalog.push(Context::wrapper(
-                        parents[row.context],
-                        catalog,
-                        ingest.producer,
-                        ingest.first,
-                    )?);
-                    *reference = catalog.len();
+        let undo = active.undo_point();
+        match append_block(active, decoded, skip, first_sequence, fsync, ingest) {
+            Ok(()) => Ok(()),
+            Err(WriteError::Undone(error)) => {
+                if let Err(undo_error) = active.undo(undo) {
+                    eprintln!("undoing a failed append: {undo_error}");
+                    self.failed = true;
                 }
+                Err(error)
             }
-            remap
-        } else {
-            parents
-        };
-        let mut ctx_bytes = Vec::new();
-        let new_contexts = catalog.len() - catalog_start;
-        wire::var(&mut ctx_bytes, new_contexts as u64);
-        for context in catalog.iter().skip(catalog_start) {
-            context.write(&mut ctx_bytes);
-        }
-        let ctx = if new_contexts == 0 {
-            Vec::new()
-        } else {
-            frame(2, 0, new_contexts as u32, &ctx_bytes)?
-        };
-        let context_offset = seg.length + schema_frame.len() as u64;
-        let ctx_entry = Entry::new(context_offset, ctx.len() as u64, 2, new_contexts as u32);
-        let mut offset = context_offset + ctx.len() as u64;
-        let mut first = first_sequence;
-        let mut frames = Vec::with_capacity((block.rows.len() - skip).div_ceil(4096));
-        for rows in block.rows[skip..].chunks(4096) {
-            let (codec, records) = block.place(
-                rows,
-                &schemas,
-                &Placement {
-                    contexts: &remap,
-                    schemas: &schema_remap,
-                    observed,
-                    first: Some(first),
-                },
-            )?;
-            let data = frame(3, codec, rows.len() as u32, &records)?;
-            let mut entry = Entry::new(offset, data.len() as u64, 3, rows.len() as u32);
-            entry.records(rows, first, &schemas, catalog, &remap);
-            active
-                .index
-                .add(entry.offset, entry.length, &block, rows, &schemas)?;
-            offset += data.len() as u64;
-            first = first.wrapping_add(rows.len() as u64);
-            frames.push((entry, data));
-        }
-        block.collect_link_keys(&block.rows[skip..], &mut active.link_keys);
-        let result = (|| {
-            if !schema_frame.is_empty() {
-                active.file.write_all(&schema_frame)?;
+            Err(WriteError::Fatal(error)) => {
+                self.failed = true;
+                Err(error)
             }
-            active.file.write_all(&ctx)?;
-            for (_, data) in &frames {
-                active.file.write_all(data)?;
-            }
-            if fsync {
-                active.file.sync_all()?;
-                if !active.directory_synced {
-                    sync_dir(seg.path.parent().unwrap())?;
-                    active.directory_synced = true;
-                }
-            }
-            Ok(())
-        })();
-        if let Err(err) = result {
-            let _ = active.file.set_len(seg.length);
-            return Err(err);
         }
-        active.dirty = !fsync;
-        if !schema_frame.is_empty() {
-            seg.blocks.push(Entry::new(
-                seg.length,
-                schema_frame.len() as u64,
-                1,
-                schema_count,
-            ));
-        }
-        seg.length = offset;
-        if !ctx.is_empty() {
-            seg.blocks.push(ctx_entry);
-        }
-        for (entry, _) in frames {
-            seg.blocks.push(entry);
-        }
-        Ok(())
     }
 
     fn publish_active(&self) {
@@ -1136,10 +1219,7 @@ impl Store {
                 "free disk space is below the store reserve",
             ));
         }
-        if let Err(error) = self.write(decoded, 0, self.last + 1, fsync, None) {
-            self.failed = true;
-            return Err(error);
-        }
+        self.write(decoded, 0, self.last + 1, fsync, None)?;
         self.last = last;
         self.publish_active();
         Ok(())
