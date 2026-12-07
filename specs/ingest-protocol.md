@@ -64,7 +64,8 @@ names with lone surrogates (the binary form would not carry them exactly). Defau
    - `first > C+1` → 409 `sequence_gap` unless `gap_acknowledged`, then store and report `gap_before`.
 
    Each record is stored with its own context wrapped in a context `ingest` with attributes `ingest.producer` (hex)
-   and `ingest.first_local_seq` of the stored part; server sequence numbers are assigned by the server store.
+   and `ingest.first_local_seq` of the stored part (written in the compact form of llog-format-v0.md §5 since format 0.4);
+   server sequence numbers are assigned by the server store.
 5. **Acknowledge.** Requests with `LatticeLog-Ack: os` receive `WrittenToOs` after their append. Durable requests
    in the same namespace share a group opened by the first unsynced append. The group covers appends that reach
    the writer before the scheduled synchronization acquires it. The writer synchronizes its active segment and,

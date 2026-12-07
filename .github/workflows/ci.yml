@@ -58,7 +58,7 @@ jobs:
       - name: Python SDK tests (local mode, structlog)
         run: python -m unittest discover -s sdks/python/tests
       - name: Independent reader on golden files (gate G4)
-        run: python -I tools/pyllog/llog.py verify-golden tests/GoldenFiles/v0.1 tests/GoldenFiles/v0.2 tests/GoldenFiles/v0.3
+        run: python -I tools/pyllog/llog.py verify-golden tests/GoldenFiles/v0.1 tests/GoldenFiles/v0.2 tests/GoldenFiles/v0.3 tests/GoldenFiles/v0.4
       - name: Documented examples (README and getting-started commands)
         run: |
           exe=tools/llog-scan-rust/target/release/latticelog

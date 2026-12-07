@@ -522,5 +522,148 @@ fn compact_ingest_contexts_read_and_resume_as_the_classic_ones() {
         compact.2 as f64 / batches,
     );
     assert!(compact.2 as f64 / batches <= 10.0, "{}", compact.2);
-    assert!(compact.1 < classic.1 && compact.2 * 4 < classic.2);
+    // Each written batch keeps the 24-byte header of its context block; compaction then DEFLATEs the whole catalog, which
+    // already makes the classic form small.
+    assert!(compact.1 * 2 < classic.1 && compact.2 < classic.2);
+}
+
+/// COMP-06 measurement: bytes per event of an ingest store with small batches, with classic and compact contexts
+/// `ingest`, sealed and then compacted. `cargo test --release --features server-pilot --lib ingest_context_sizes --
+/// --ignored --nocapture`.
+#[test]
+#[ignore]
+fn ingest_context_sizes() {
+    let batch = |producer: u8, first: u64, size: u64| {
+        let id = hex(&[producer; 16]);
+        let mut text = line(json!({"type": "header", "format": "latticelog.jsonl", "version": 1}))
+            + &line(
+                json!({"type": "context", "ref": 1, "kind": "Resource", "attributes": [["service.name", "shop"]]}),
+            );
+        for seq in first..first + size {
+            text += &line(
+                json!({"type": "record", "seq": seq.to_string(), "time": "2026-01-01T00:00:00Z",
+                "severity_number": 9, "event": "order.placed", "trace_id": format!("{seq:032x}"),
+                "attributes": [["order", seq]], "context": 1}),
+            );
+        }
+        let data = exchange::normalize(text.as_bytes(), &id, first, size as u32).unwrap();
+        Batch {
+            producer: id,
+            first,
+            last: first + size - 1,
+            count: size as u32,
+            allow_gap: false,
+            data,
+        }
+    };
+    let bytes = |dir: &Dir| -> u64 {
+        fs::read_dir(dir.0.join("segments"))
+            .unwrap()
+            .map(|entry| entry.unwrap().metadata().unwrap().len())
+            .sum()
+    };
+    for size in [1u64, 5, 20, 100] {
+        let events = 8_000u64;
+        let batches = events / size;
+        let mut row = json!({"records_per_batch": size, "events": events});
+        for classic in [true, false] {
+            CLASSIC_INGEST.set(classic);
+            let dir = Dir::new();
+            let mut store = dir.open();
+            for number in 0..batches / 4 {
+                for producer in 1..=4u8 {
+                    let batch = batch(producer, number * size + 1, size);
+                    store
+                        .append(&batch, batch.block().unwrap(), false, 0)
+                        .unwrap();
+                }
+            }
+            let hot_contexts = context_bytes(&snapshot(&store));
+            store.finish().unwrap();
+            let sealed = bytes(&dir);
+            compact(&mut store);
+            let cold_contexts = context_bytes(&snapshot(&store));
+            let compacted = bytes(&dir);
+            row[if classic { "classic" } else { "compact" }] = json!({
+                "sealed_bytes_per_event": sealed as f64 / events as f64,
+                "compacted_bytes_per_event": compacted as f64 / events as f64,
+                "context_bytes_per_batch_written": hot_contexts as f64 / batches as f64,
+                "context_bytes_per_batch_compacted": cold_contexts as f64 / batches as f64,
+            });
+        }
+        CLASSIC_INGEST.set(false);
+        println!("{row}");
+    }
+}
+
+/// Writes `tests/GoldenFiles/v0.4` (format 0.4: compact contexts `ingest`): a sealed segment written by ingest, its
+/// lossless export and two damaged copies. `LATTICELOG_GOLDEN_V04=<dir> cargo test --features server-pilot --lib
+/// write_golden_v04 -- --ignored`.
+#[test]
+#[ignore]
+fn write_golden_v04() {
+    let Ok(out) = std::env::var("LATTICELOG_GOLDEN_V04") else {
+        return;
+    };
+    let out = PathBuf::from(out);
+    let batch = |producer: u8, first: u64| {
+        let id = hex(&[producer * 0x11; 16]);
+        let mut text = line(json!({"type": "header", "format": "latticelog.jsonl", "version": 1}))
+            + &line(json!({"type": "context", "ref": 1, "kind": "Resource",
+                "attributes": [["service.name", format!("golden-{producer}")]]}))
+            + &line(
+                json!({"type": "context", "ref": 2, "parent": 1, "kind": "Request",
+                "attributes": [["http.route", "/orders"]]}),
+            );
+        for seq in first..first + 3 {
+            text += &line(json!({"type": "record", "seq": seq.to_string(),
+                "time": format!("2025-11-17T10:00:{:02}.000000123Z", seq % 60),
+                "severity_number": 9 + 4 * (seq % 3), "event": "order.placed",
+                "trace_id": format!("{seq:032x}"), "attributes": [["order", seq]],
+                "context": 1 + seq % 2}));
+        }
+        let data = exchange::normalize(text.as_bytes(), &id, first, 3).unwrap();
+        Batch {
+            producer: id,
+            first,
+            last: first + 2,
+            count: 3,
+            allow_gap: false,
+            data,
+        }
+    };
+    let dir = Dir::new();
+    let mut store = dir.open();
+    for round in 0..4u64 {
+        for producer in [1u8, 2] {
+            let batch = batch(producer, round * 3 + 1);
+            store
+                .append(&batch, batch.block().unwrap(), false, 0)
+                .unwrap();
+        }
+    }
+    store.finish().unwrap();
+    let snapshot = snapshot(&store);
+    let segment = &snapshot.segments[0];
+    let bytes = fs::read(&segment.path).unwrap();
+    assert_eq!(&bytes[8..16], &[0, 0, 4, 0, 1, 0, 0, 0]);
+    fs::create_dir_all(&out).unwrap();
+    fs::write(out.join("contextual-deflate.llog"), &bytes).unwrap();
+    fs::write(out.join("expected.llog.jsonl"), export_text(&snapshot)).unwrap();
+    // Cut inside the last records block: no footer, the last records lost.
+    let last = segment
+        .blocks
+        .iter()
+        .rfind(|entry| entry.kind == 3)
+        .unwrap();
+    fs::write(
+        out.join("corrupt-truncated.llog"),
+        &bytes[..(last.offset + last.length / 2) as usize],
+    )
+    .unwrap();
+    // A bit of the first context block flipped: its checksum fails and the footer's catalog copy takes its place.
+    let context = segment.blocks.iter().find(|entry| entry.kind == 2).unwrap();
+    let mut flipped = bytes.clone();
+    flipped[context.offset as usize + 24 + 1] ^= 0x10;
+    fs::write(out.join("corrupt-bitflip.llog"), flipped).unwrap();
 }

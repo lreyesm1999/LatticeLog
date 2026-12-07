@@ -431,6 +431,7 @@ pub fn read_contexts(contexts: &mut Contexts, bytes: &mut Bytes<'_>) -> Result<(
                         .checked_sub(1)
                         .and_then(|i| contexts.get(i))
                         .and_then(|context| context.provenance.clone())
+                        .filter(|(producer, _)| producer_bytes(producer).is_some())
                     else {
                         return Err(invalid(
                             "compact ingest context refers to no ingest context",
@@ -2078,6 +2079,35 @@ mod tests {
         let reencoded = encode(&decode(&compact).unwrap(), true);
         assert_eq!(reencoded, compact);
 
+        // An append adds producer 1's context at reference 2 and is undone; producer 2's then takes reference 2. The
+        // writer still remembers reference 2 for producer 1, and must not use it.
+        let root = Context {
+            parent: 0,
+            fields: vec![0, 0, 0],
+            service: None,
+            provenance: None,
+            depth: 1,
+        };
+        let mut undone = Contexts::default();
+        undone.push(root.clone());
+        undone.push(Context::wrapper(1, &undone, &producer(1), 5).unwrap());
+        let mut writer = ContextWriter::new(true);
+        let mut scratch = Vec::new();
+        writer.write(&undone, 1, &mut scratch);
+        writer.write(&undone, 2, &mut scratch);
+        let mut after = Contexts::default();
+        after.push(root);
+        after.push(Context::wrapper(1, &after, &producer(2), 7).unwrap());
+        after.push(Context::wrapper(1, &after, &producer(1), 9).unwrap());
+        let mut out = Vec::new();
+        var(&mut out, 2);
+        writer.write(&after, 2, &mut out);
+        writer.write(&after, 3, &mut out);
+        let mut decoded = Contexts::default();
+        decoded.push(after[0].clone());
+        read_contexts(&mut decoded, &mut Bytes(&out)).unwrap();
+        assert!(same(&decoded, &after));
+
         // Damaged compact entries are refused, never read as another context.
         let entry = |body: &[u8]| {
             // Two entries: a root context without attributes, then the damaged one.
@@ -2100,5 +2130,14 @@ mod tests {
         for body in bodies {
             assert!(decode(&entry(body)).is_err(), "{body:?}");
         }
+        // Nor may it take its producer from an `ingest` context whose producer is not lowercase hex.
+        let mut upper_contexts = Contexts::default();
+        upper_contexts.push(after[0].clone());
+        upper_contexts.push(Context::wrapper(1, &upper_contexts, &upper, 4).unwrap());
+        let mut out = vec![3];
+        upper_contexts[0].write(&mut out);
+        upper_contexts[1].write(&mut out);
+        out.extend_from_slice(&[1, 5, 2, 2]);
+        assert!(decode(&out).is_err());
     }
 }

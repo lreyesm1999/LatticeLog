@@ -67,6 +67,12 @@ impl StoreOptions {
         age: Duration::from_secs(3600),
         min_free_bytes: 0,
     };
+    /// Rotates after about every second small batch.
+    #[cfg(test)]
+    pub const TINIER: Self = Self {
+        bytes: 500,
+        ..Self::TINY
+    };
     pub const BENCHMARK: Self = Self {
         bytes: 512 * 1024,
         age: Duration::from_secs(5),
@@ -650,11 +656,11 @@ impl From<io::Error> for WriteError {
     }
 }
 
-// Writes to segments fail after this many more bytes, having written up to it: a disk that fills up mid-append.
-/// Tests compare stores written with classic and compact contexts `ingest`.
+// Tests compare stores written with classic and compact contexts `ingest`.
 #[cfg(test)]
 thread_local!(pub static CLASSIC_INGEST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
 
+// Writes to segments fail after this many more bytes, having written up to it: a disk that fills up mid-append.
 #[cfg(test)]
 thread_local!(pub static WRITE_BUDGET: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) });
 

@@ -429,7 +429,7 @@ fn rotation_and_restarts_never_repeat_or_lose_a_batch() {
     let mut accepted = 0;
     for round in 0..6u64 {
         // Dropping the store without sealing it is what a killed process leaves.
-        let mut store = Store::open(&dir.0, StoreOptions::TINY).unwrap();
+        let mut store = Store::open(&dir.0, StoreOptions::TINIER).unwrap();
         for number in (round * 4).saturating_sub(3)..round * 4 + 4 {
             for producer in 0..PRODUCERS {
                 append(&mut store, producer, number);
@@ -440,7 +440,7 @@ fn rotation_and_restarts_never_repeat_or_lose_a_batch() {
         let copy = dir.snapshot();
         check(
             &copy,
-            StoreOptions::TINY,
+            StoreOptions::TINIER,
             [accepted; PRODUCERS],
             accepted,
             &format!("round {round}"),
@@ -448,7 +448,7 @@ fn rotation_and_restarts_never_repeat_or_lose_a_batch() {
     }
     let segments = fs::read_dir(dir.0.join("segments")).unwrap().count();
     assert!(segments > 6, "{segments}");
-    let found = stored(&dir.0, StoreOptions::TINY);
+    let found = stored(&dir.0, StoreOptions::TINIER);
     assert_eq!(found.len() as u64, accepted * PER_BATCH * PRODUCERS as u64);
     assert!(found.values().all(|count| *count == 1));
 }
@@ -685,10 +685,26 @@ fn the_writer_goes_on_after_an_append_that_fills_the_disk() {
     for producer in 0..PRODUCERS {
         send(&mut store, producer, None).unwrap();
     }
+    // Cuts inside and between the schema, context and records frames of an append of this size.
+    let before = fs::metadata(dir.newest()).unwrap().len();
+    send(&mut store, 0, None).unwrap();
+    let size = (fs::metadata(dir.newest()).unwrap().len() - before) as usize;
     let mut failures = 0;
-    for (round, budget) in [0, 1, 23, 24, 25, 60, 150, 220, 300, 0, 1_000_000]
-        .into_iter()
-        .enumerate()
+    for (round, budget) in [
+        0,
+        1,
+        23,
+        24,
+        25,
+        60,
+        size / 2,
+        size * 3 / 4,
+        size - 1,
+        0,
+        1_000_000,
+    ]
+    .into_iter()
+    .enumerate()
     {
         let producer = round % PRODUCERS;
         let length = fs::metadata(dir.newest()).unwrap().len();

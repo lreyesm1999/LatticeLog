@@ -148,6 +148,21 @@ El tiempo nuevo incluye releer y comparar cada registro antes de borrar los orig
 búsquedas puntuales empeoran ~0,6 ms, porque decodifican un bloque mayor. En los lotes de 1 queda el coste de un contexto `ingest`
 por lote (A-10), que la compactación conserva porque de él salen los cursores de deduplicación.
 
+### Contextos `ingest` compactos (COMP-06)
+
+Prueba ignorada `ingest_context_sizes`: 8.000 eventos con un productor, Linux en Docker, una ejecución (los tamaños son
+deterministas). Formato 0.3 clásico → 0.4 compacto ([NG-0005](decisions/NG-0005-compact-ingest-contexts.md)).
+
+| registros por lote | 1 | 5 | 20 | 100 |
+|---|---:|---:|---:|---:|
+| contexto por lote, escrito (B) | 91,7 → 30,0 | 91,7 → 30,0 | 91,7 → 29,9 | 91,8 → 31,0 |
+| B/evento en segmentos sellados | 218,5 → 155,6 (−29 %) | 53,2 → 40,6 (−24 %) | 16,6 → 13,5 (−19 %) | 6,9 → 6,3 (−9 %) |
+| contexto por lote tras compactar (B) | 2,6 → 1,4 | 2,9 → 1,6 | 3,5 → 1,9 | 6,5 → 3,0 |
+| B/evento tras compactar | 9,19 → 6,88 (−25 %) | 5,04 → 4,54 (−10 %) | 4,27 → 4,13 (−3 %) | 4,33 → 4,27 (−1 %) |
+
+El formato clásico ya quedaba por debajo de 10 B por lote tras compactar, porque DEFLATE comprime bien contextos casi iguales: la
+mejora está en los segmentos sin compactar. Datos en `research/next-generation/results/ingest-contexts.jsonl`.
+
 ## 5. Corrección
 
 - 8 pruebas diferenciales y de daño en `tests/block_index.rs`; 4 de ingesta y flush; 3 del directorio. Total del crate:

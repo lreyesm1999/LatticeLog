@@ -69,10 +69,41 @@ fn filters_inclusively_and_keeps_file_order() {
     assert_eq!(actual, expected[2..5]);
 }
 
+/// Format 0.4: an ingest segment with compact contexts `ingest` (required feature bit 0).
+#[test]
+fn reads_compact_ingest_contexts_and_refuses_unknown_required_features() {
+    let mut scanner = Scanner::default();
+    let dir = golden("v0.4");
+    let expected = read_expected(&dir);
+    let path = dir.join("contextual-deflate.llog");
+    let mut actual = Vec::new();
+    scanner
+        .scan(&path, Filter::default(), |event| actual.push(event))
+        .unwrap();
+    assert_eq!(actual, expected);
+    let mut indexed = Vec::new();
+    scanner
+        .scan_indexed(&path, Filter::default(), |event| indexed.push(event))
+        .unwrap();
+    assert_eq!(indexed, expected);
+
+    // The same file with required feature bit 1, which no reader knows yet, and a valid header checksum.
+    let mut bytes = std::fs::read(&path).unwrap();
+    bytes[12] |= 2;
+    let crc = crc32fast::hash(&bytes[..36]);
+    bytes[36..40].copy_from_slice(&crc.to_le_bytes());
+    let unknown =
+        std::env::temp_dir().join(format!("latticelog-required-{}.llog", std::process::id()));
+    std::fs::write(&unknown, bytes).unwrap();
+    let result = scanner.scan(&unknown, Filter::default(), |_| {});
+    std::fs::remove_file(&unknown).unwrap();
+    assert!(result.is_err());
+}
+
 #[test]
 fn refuses_corrupt_or_truncated_segments() {
     let mut scanner = Scanner::default();
-    for version in ["v0.1", "v0.2", "v0.3"] {
+    for version in ["v0.1", "v0.2", "v0.3", "v0.4"] {
         for file in ["corrupt-bitflip.llog", "corrupt-truncated.llog"] {
             let path = golden(version).join(file);
             assert!(
