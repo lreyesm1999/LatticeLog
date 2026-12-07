@@ -3,8 +3,8 @@ use super::{
     exchange, hex,
     query::Predicate,
     store::{
-        LOSE_A_RECORD, Segment, Snapshot, Store, StoreOptions, plan_compaction, sidecar,
-        stage_rewrite,
+        LOSE_A_RECORD, Segment, Snapshot, Store, StoreOptions, compaction_groups, plan_compaction,
+        sidecar, stage_rewrite,
     },
     wire::Batch,
 };
@@ -404,4 +404,97 @@ fn every_golden_codec_is_rewritten_exactly() {
             assert_eq!(exported(&snapshot(&store)), before, "{version}/{codec}");
         }
     }
+}
+
+/// The plan before COMP-05: consecutive sealed segments up to the target, merged whatever their sizes.
+fn greedy_groups(sizes: &[(u64, bool)], target: u64) -> Vec<std::ops::Range<usize>> {
+    let mut groups = Vec::new();
+    let mut start = 0;
+    let mut size = 0u64;
+    let close = |range: std::ops::Range<usize>, groups: &mut Vec<_>| {
+        if range.len() > 1 || range.len() == 1 && sizes[range.start].1 {
+            groups.push(range);
+        }
+    };
+    for (i, &(bytes, _)) in sizes.iter().enumerate() {
+        if size.saturating_add(bytes) > target {
+            close(start..i, &mut groups);
+            start = i;
+            size = 0;
+        }
+        if bytes > target {
+            start = i + 1;
+        } else {
+            size += bytes;
+        }
+    }
+    close(start..sizes.len(), &mut groups);
+    groups
+}
+
+/// Bytes written by compaction for every byte ingested, when every round seals four small segments and then compacts.
+/// A merged segment is as large as its inputs.
+type Plan = fn(&[(u64, bool)], u64) -> Vec<std::ops::Range<usize>>;
+
+fn amplification(plan: Plan) -> (f64, usize) {
+    const TARGET: u64 = 256 << 20;
+    let mut sizes: Vec<u64> = Vec::new();
+    let mut random = 0x9e37_79b9_7f4a_7c15u64;
+    let (mut ingested, mut rewritten) = (0u64, 0u64);
+    for _ in 0..2_000 {
+        for _ in 0..4 {
+            random = random
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            let size = (256 << 10) + (random >> 33) % (4 << 20);
+            sizes.push(size);
+            ingested += size;
+        }
+        let flags: Vec<_> = sizes.iter().map(|&size| (size, false)).collect();
+        for range in plan(&flags, TARGET).into_iter().rev() {
+            let total: u64 = sizes[range.clone()].iter().sum();
+            rewritten += total;
+            sizes.splice(range, [total]);
+        }
+    }
+    (rewritten as f64 / ingested as f64, sizes.len())
+}
+
+/// COMP-05: the compaction plan bounds how often a byte is rewritten. Before, a large merged segment was rewritten to
+/// absorb every few small segments sealed after it.
+#[test]
+#[allow(clippy::single_range_in_vec_init)] // one group of segments, not the elements of a range
+fn compaction_rewrites_each_byte_a_bounded_number_of_times() {
+    let (before, segments_before) = amplification(greedy_groups);
+    let (after, segments_after) = amplification(compaction_groups);
+    println!(
+        "write amplification: before {before:.2} ({segments_before} segments), after {after:.2} ({segments_after} segments)"
+    );
+    // log1.5(256 MiB / 256 KiB) ≈ 17: the bound of the rule, far above what a steady stream needs.
+    assert!(after < 8.0, "{after}");
+    assert!(after * 4.0 < before, "{before} {after}");
+    // Merging still happens: segments stay few and large.
+    assert!(
+        segments_after <= segments_before * 4,
+        "{segments_before} {segments_after}"
+    );
+
+    // A large compacted segment is left alone next to small ones, which merge among themselves.
+    let mib = 1 << 20;
+    let sizes = [
+        (200 * mib, false),
+        (5 * mib, false),
+        (5 * mib, false),
+        (6 * mib, false),
+    ];
+    assert_eq!(compaction_groups(&sizes, 256 * mib), [1..4]);
+    // Similar sizes merge; a fragmented segment alone is rewritten.
+    assert_eq!(
+        compaction_groups(&[(10 * mib, false), (9 * mib, false)], 256 * mib),
+        [0..2]
+    );
+    assert_eq!(
+        compaction_groups(&[(200 * mib, true), (mib, false)], 256 * mib),
+        [0..1]
+    );
 }
