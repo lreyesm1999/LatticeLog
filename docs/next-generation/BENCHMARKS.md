@@ -101,6 +101,26 @@ Referencias con los mismos datos (100.000 eventos): JSONL 420 B/evento; JSONL + 
 carga útil Contextual comprimida con zlib ocupa 35,1 (nivel 1) o 32,6 (nivel 6) B/evento frente a 40,1 con el nivel rápido de
 `miniz_oxide`: hay un 12–19 % por ganar sin tocar el formato (COMP-03).
 
+### Índice del segmento activo (INDEX-06)
+
+El escritor ya construía el índice por bloque del segmento activo en memoria y solo lo escribía al sellar; hasta entonces cada
+consulta leía todos sus bloques. Ahora los lectores lo comparten: la primera consulta lo analiza entero y las siguientes solo los
+bloques añadidos desde la anterior. Un append deshecho (CORE-10) invalida la copia de los lectores.
+
+`active_index_latency` (prueba ignorada), Linux en Docker, 2 CPU, `/dev/shm`, tres ejecuciones
+([resultados](../../research/next-generation/results/active-index.jsonl)): 1 M de registros en 20.000 lotes de 50, todos en el
+segmento activo (5,6 MB); una traza de 10 registros, el mejor de cinco intentos.
+
+| | sin índice | con índice |
+|---|---:|---:|
+| tiempo | 134,6–136,9 ms | 3,37–3,48 ms (≈ 40×) |
+| bloques leídos | 20.000 | 154 |
+| bytes descomprimidos | 25,7 MB | 0,20 MB |
+
+Mantenerlo al día cuesta 0,07 ms de mediana (máximo 0,16) por cada 1.000 appends. Si otro lector aún tiene la copia anterior, la
+siguiente se clona primero: 0,94–1,19 ms con 20.000 bloques. Los 153 bloques de más son falsos positivos de los filtros mínimos de
+bloques de 50 registros. No medido: ingesta con consultas concurrentes (el escritor solo toma un mutex sin contención por bloque).
+
 ### Nivel de DEFLATE en escritura (COMP-03, COMP-08)
 
 Cada bloque de los almacenes recién importados, comprimido otra vez a cada nivel con `miniz_oxide` (el que ya usa el motor; sin
@@ -271,6 +291,7 @@ sh mutants.sh <repositorio> <temporal>
 python3 mcp_bench.py --binary …/latticelog --work b --records 1000000 --warn-rate 0.02 --out r.json
 python3 mcp_bench.py --binary …/latticelog --work b --records 1000000 --warn-rate 0.02 --rare-rate 3 --strategies shell-router,rare-then-pack
 python3 mcp_bench.py --binary …/latticelog --work b --records 1000000 --warn-rate 0.02 --compact --strategies context-pack,rare-then-pack
+cargo test --release --features server-pilot --lib active_index_latency -- --ignored --nocapture
 LATTICELOG_LEVEL_CURVE=$(python3 level_stores.py --zips …/loghub-2.0/zip --binary …/latticelog --work /dev/shm/levels) \n  cargo test --release --features server-pilot --lib level_curve -- --ignored --nocapture
 ```
 

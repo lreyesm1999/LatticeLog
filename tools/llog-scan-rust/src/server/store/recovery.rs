@@ -109,6 +109,7 @@ fn scan(
         footer_crc: 0,
         length: 40,
         created: i64::from_le_bytes(header[28..36].try_into().unwrap()),
+        live: None,
     };
     let footer = if length >= 60 {
         input.seek(SeekFrom::End(-20))?;

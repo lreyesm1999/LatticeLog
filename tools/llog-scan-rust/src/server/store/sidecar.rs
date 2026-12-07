@@ -4,6 +4,8 @@
 //!
 //! It only lets a reader skip blocks. A missing, stale or damaged file means nothing is skipped, never a different
 //! result, and it can be rebuilt from the segment at any time.
+//!
+//! The active segment has no file yet: its writer's [`Builder`] is shared with readers through [`Live`] (INDEX-06).
 use super::*;
 use crate::server::wire::{Block, Row, WireValue};
 use std::ops::Range;
@@ -129,6 +131,9 @@ pub struct Builder {
     blocks: Vec<u8>,
     count: u64,
     last_offset: u64,
+    /// Counts the rewinds: an index read from this builder before a rewind may describe blocks that were never
+    /// written.
+    generation: u64,
 }
 
 /// Where a [`Builder`] stood before a write, to go back to if the write fails.
@@ -158,6 +163,7 @@ impl Builder {
         self.blocks.truncate(mark.blocks);
         self.count = mark.count;
         self.last_offset = mark.last_offset;
+        self.generation += 1;
     }
 
     pub fn add(
@@ -329,6 +335,78 @@ impl Builder {
     }
 }
 
+/// The index of the active segment, shared by its writer and the readers of its snapshots.
+///
+/// Readers only probe blocks of their own snapshot, which the writer added before publishing it. Blocks added later
+/// are simply not asked about; blocks undone by a rewind were never published, and the generation keeps them out of
+/// the readers' copy.
+pub struct Live {
+    builder: Mutex<Builder>,
+    cache: Mutex<Option<Cached>>,
+}
+
+struct Cached {
+    generation: u64,
+    /// Bytes of the builder's blocks already parsed into `index`.
+    parsed: usize,
+    index: Arc<BlockIndex>,
+}
+
+impl Live {
+    pub fn new(builder: Builder) -> Arc<Self> {
+        Arc::new(Self {
+            builder: Mutex::new(builder),
+            cache: Mutex::new(None),
+        })
+    }
+
+    pub fn builder(&self) -> std::sync::MutexGuard<'_, Builder> {
+        self.builder.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The index of every block added so far. Only the blocks added since the last call are parsed, unless a rewind
+    /// happened or a reader still holds the previous copy (then the copy is cloned first).
+    pub fn snapshot(&self) -> Option<Arc<BlockIndex>> {
+        let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+        let (generation, names, blocks, total) = {
+            let builder = self.builder();
+            let current = cache
+                .as_ref()
+                .filter(|cached| cached.generation == builder.generation);
+            if let Some(cached) = current
+                && cached.parsed == builder.blocks.len()
+            {
+                return Some(cached.index.clone());
+            }
+            let (known, parsed) =
+                current.map_or((0, 0), |cached| (cached.index.names.len(), cached.parsed));
+            (
+                builder.generation,
+                builder.names[known..].to_vec(),
+                builder.blocks[parsed..].to_vec(),
+                builder.blocks.len(),
+            )
+        };
+        let mut index = match cache.take() {
+            Some(cached) if cached.generation == generation => {
+                Arc::try_unwrap(cached.index).unwrap_or_else(|shared| (*shared).clone())
+            }
+            _ => BlockIndex::empty(),
+        };
+        if index.extend(&names, &blocks).is_err() {
+            // The builder wrote it: this is a bug, and the reader goes without an index rather than without results.
+            return None;
+        }
+        let index = Arc::new(index);
+        *cache = Some(Cached {
+            generation,
+            parsed: total,
+            index: index.clone(),
+        });
+        Some(index)
+    }
+}
+
 impl Attribute {
     fn add(&mut self, value: WireValue<'_>, buffer: &mut Vec<u8>) -> Result<()> {
         let mut number = |number: f64, kinds: &mut u8| {
@@ -431,7 +509,8 @@ pub enum Side {
     Above,
 }
 
-/// A loaded index file.
+/// A loaded index file, or the index of the active segment.
+#[derive(Clone)]
 pub struct BlockIndex {
     body: Vec<u8>,
     hashes: u32,
@@ -442,6 +521,7 @@ pub struct BlockIndex {
     pub bytes: u64,
 }
 
+#[derive(Clone)]
 struct BlockInfo {
     offset: u64,
     flags: u8,
@@ -449,6 +529,7 @@ struct BlockInfo {
     attributes: Range<usize>,
 }
 
+#[derive(Clone)]
 struct AttributeInfo {
     name: u32,
     kinds: u8,
@@ -505,45 +586,12 @@ impl BlockIndex {
         let mut attributes = Vec::new();
         let mut offset = 0u64;
         for entry in records {
-            offset = offset.checked_add(input.var()?).ok_or_else(stale)?;
-            let flags = input.byte()?;
-            let size = input.count(1, MAX_FILE as usize)?;
-            if offset != entry.offset || flags & !(LINKS | NAMES) != 0 {
+            let block = read_block(&mut input, body.len(), offset, names.len(), &mut attributes)?;
+            if block.offset != entry.offset {
                 return Err(stale());
             }
-            let start = body.len() - input.0.len();
-            input.take(size)?;
-            let first = attributes.len();
-            if flags & NAMES != 0 {
-                for _ in 0..input.count(2, MAX_NAMES)? {
-                    let name = input.var()?;
-                    let kinds = input.byte()?;
-                    if name >= names.len() as u64 {
-                        return Err(stale());
-                    }
-                    let mut bound = || -> Result<f64> {
-                        let bytes = input.take(8)?;
-                        Ok(f64::from_le_bytes(bytes.try_into().expect("8 bytes")))
-                    };
-                    let (min, max) = if kinds & RANGED != 0 {
-                        (bound()?, bound()?)
-                    } else {
-                        (f64::NEG_INFINITY, f64::INFINITY)
-                    };
-                    attributes.push(AttributeInfo {
-                        name: name as u32,
-                        kinds,
-                        min,
-                        max,
-                    });
-                }
-            }
-            blocks.push(BlockInfo {
-                offset,
-                flags,
-                filter: start..start + size,
-                attributes: first..attributes.len(),
-            });
+            offset = block.offset;
+            blocks.push(block);
         }
         input.end()?;
         Ok(Self {
@@ -556,6 +604,41 @@ impl BlockIndex {
         })
     }
 
+    fn empty() -> Self {
+        Self {
+            body: Vec::new(),
+            hashes: u32::from(HASHES),
+            names: HashMap::new(),
+            blocks: Vec::new(),
+            attributes: Vec::new(),
+            bytes: 0,
+        }
+    }
+
+    /// Adds the names and blocks a [`Builder`] wrote after the ones already here.
+    fn extend(&mut self, names: &[String], blocks: &[u8]) -> Result<()> {
+        for name in names {
+            let next = self.names.len() as u32;
+            self.names.insert(name.clone(), next);
+        }
+        let start = self.body.len();
+        self.body.extend_from_slice(blocks);
+        let mut input = Bytes(&self.body[start..]);
+        let mut offset = self.blocks.last().map_or(0, |block| block.offset);
+        while !input.0.is_empty() {
+            let block = read_block(
+                &mut input,
+                self.body.len(),
+                offset,
+                self.names.len(),
+                &mut self.attributes,
+            )?;
+            offset = block.offset;
+            self.blocks.push(block);
+        }
+        Ok(())
+    }
+
     pub fn block(&self, entry: &Entry) -> Option<Probe<'_>> {
         let at = self
             .blocks
@@ -566,6 +649,57 @@ impl BlockIndex {
             block: &self.blocks[at],
         })
     }
+}
+
+/// Reads one block's entry; `previous` is the offset of the block before it. `body` is the length of the buffer that
+/// `input` ends.
+fn read_block(
+    input: &mut Bytes<'_>,
+    body: usize,
+    previous: u64,
+    names: usize,
+    attributes: &mut Vec<AttributeInfo>,
+) -> Result<BlockInfo> {
+    let stale = || invalid("block index does not describe this segment");
+    let offset = previous.checked_add(input.var()?).ok_or_else(stale)?;
+    let flags = input.byte()?;
+    let size = input.count(1, MAX_FILE as usize)?;
+    if flags & !(LINKS | NAMES) != 0 {
+        return Err(stale());
+    }
+    let start = body - input.0.len();
+    input.take(size)?;
+    let first = attributes.len();
+    if flags & NAMES != 0 {
+        for _ in 0..input.count(2, MAX_NAMES)? {
+            let name = input.var()?;
+            let kinds = input.byte()?;
+            if name >= names as u64 {
+                return Err(stale());
+            }
+            let mut bound = || -> Result<f64> {
+                let bytes = input.take(8)?;
+                Ok(f64::from_le_bytes(bytes.try_into().expect("8 bytes")))
+            };
+            let (min, max) = if kinds & RANGED != 0 {
+                (bound()?, bound()?)
+            } else {
+                (f64::NEG_INFINITY, f64::INFINITY)
+            };
+            attributes.push(AttributeInfo {
+                name: name as u32,
+                kinds,
+                min,
+                max,
+            });
+        }
+    }
+    Ok(BlockInfo {
+        offset,
+        flags,
+        filter: start..start + size,
+        attributes: first..attributes.len(),
+    })
 }
 
 /// One block of the index. Every answer is conservative: `true` when the block cannot be ruled out.
@@ -727,4 +861,51 @@ pub(super) fn wrap(segment: &Segment, body: Vec<u8>) -> Vec<u8> {
     file.extend(crc.to_le_bytes());
     file.extend(body);
     file
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn traces(names: &[&str]) -> KeySet {
+        names.iter().map(|name| Key::Trace(name).hash()).collect()
+    }
+
+    fn holds(index: &BlockIndex, offset: u64, trace: &str) -> bool {
+        index
+            .block(&Entry::new(offset, 4096, 3, 1))
+            .expect("block in the index")
+            .link(Key::Trace(trace))
+    }
+
+    /// INDEX-06: readers of the active segment see every block added so far, parsed once, and never a block that a
+    /// failed append added and then undid, even when a new block took its offset.
+    #[test]
+    fn the_live_index_follows_its_builder_through_rewinds() {
+        let live = Live::new(Builder::default());
+        live.builder().encode(40, 4096, traces(&["a"]), None);
+        let first = live.snapshot().unwrap();
+        assert!(holds(&first, 40, "a"));
+        assert!(Arc::ptr_eq(&first, &live.snapshot().unwrap()));
+
+        // A reader keeps the first copy: the next one is extended from a clone.
+        live.builder().encode(100, 4096, traces(&["b"]), None);
+        let second = live.snapshot().unwrap();
+        assert!(first.block(&Entry::new(100, 4096, 3, 1)).is_none());
+        assert!(holds(&second, 40, "a") && holds(&second, 100, "b"));
+        drop((first, second));
+
+        // An append adds its block, a reader looks, and the write fails: the block is undone and another one takes its
+        // offset.
+        let mark = live.builder().mark();
+        live.builder().encode(200, 4096, traces(&["undone"]), None);
+        assert!(holds(&live.snapshot().unwrap(), 200, "undone"));
+        live.builder().rewind(mark);
+        live.builder().encode(200, 4096, traces(&["written"]), None);
+        let index = live.snapshot().unwrap();
+        assert!(holds(&index, 200, "written"));
+        assert!(!holds(&index, 200, "undone"));
+        assert!(holds(&index, 40, "a") && holds(&index, 100, "b"));
+        assert_eq!(index.blocks.len(), 3);
+    }
 }

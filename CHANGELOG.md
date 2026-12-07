@@ -8,6 +8,12 @@
   ingest bodies, JSONL documents and queries (`tools/llog-scan-rust/fuzz`). CI runs every target on its seeds and damaged
   copies; the `fuzz` workflow runs them for a set time, a minute on pull requests that change them.
 
+### Recent records found without a full scan
+
+- Queries over the segment still being written use its block index, which the writer already kept in memory and only
+  wrote to disk when sealing. A trace lookup over 1 M records in the active segment goes from 136 ms to 3.4 ms; keeping
+  the index current costs readers about 0.07 ms per 1,000 appends. Answers are the same as a full scan's.
+
 ### Compaction rewrites less
 
 - Compaction no longer rewrites a large segment to absorb a few small ones next to it: a group is merged only when its

@@ -20,7 +20,7 @@ use std::{
     io::{self, BufReader, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::{
-        Arc, RwLock,
+        Arc, Mutex, PoisonError, RwLock,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -417,6 +417,8 @@ pub struct Segment {
     footer_crc: u32,
     created: i64,
     lease: Arc<SegmentLease>,
+    /// The block index of the active segment, kept by its writer; `None` once sealed, when the index is a file.
+    live: Option<Arc<sidecar::Live>>,
 }
 
 struct SegmentLease {
@@ -449,6 +451,21 @@ impl Drop for SegmentLease {
 impl Segment {
     pub(super) fn totals(&self) -> Option<&Totals> {
         self.totals.as_deref()
+    }
+
+    /// The block index of a sealed segment, from its file, or of the active segment, from its writer. `None` when
+    /// there is none: then no block is skipped by it.
+    pub fn block_index(&self) -> Option<Arc<sidecar::BlockIndex>> {
+        match &self.live {
+            Some(live) => live.snapshot(),
+            None if self.sealed => sidecar::BlockIndex::load(self).map(Arc::new),
+            None => None,
+        }
+    }
+
+    /// Whether [`Segment::block_index`] may find an index.
+    pub fn may_have_block_index(&self) -> bool {
+        self.sealed || self.live.is_some()
     }
 
     pub fn records(&self) -> u64 {
@@ -701,7 +718,8 @@ struct Active {
     schema_refs: HashMap<Arc<[u8]>, usize>,
     context_refs: HashMap<(usize, Vec<u8>), usize>,
     link_keys: HashSet<u64>,
-    index: sidecar::Builder,
+    /// Shared with the published snapshots of `segment`.
+    index: Arc<sidecar::Live>,
     directory_synced: bool,
     dirty: bool,
 }
@@ -749,7 +767,7 @@ impl Active {
         Undo {
             schemas: self.segment.schemas.len(),
             contexts: self.segment.contexts.len(),
-            index: self.index.mark(),
+            index: self.index.builder().mark(),
         }
     }
 
@@ -764,14 +782,16 @@ impl Active {
             .retain(|_, reference| *reference <= undo.schemas);
         self.context_refs
             .retain(|_, reference| *reference <= undo.contexts);
-        self.index.rewind(undo.index);
+        self.index.builder().rewind(undo.index);
         self.file.set_len(seg.length)?;
         self.file.seek(SeekFrom::Start(seg.length))?;
         Ok(())
     }
 
     fn resume(scanned: Scanned) -> Result<Self> {
-        let segment = scanned.segment;
+        let mut segment = scanned.segment;
+        let index = sidecar::Live::new(scanned.index);
+        segment.live = Some(index.clone());
         let mut file = OpenOptions::new()
             .read(true)
             .write(true)
@@ -793,7 +813,7 @@ impl Active {
             schema_refs,
             context_refs,
             link_keys: scanned.link_keys,
-            index: scanned.index,
+            index,
             // The process that wrote the blocks may have died before synchronizing them.
             directory_synced: false,
             dirty: true,
@@ -964,6 +984,7 @@ fn append_block(
         entry.records(rows, first, &schemas, catalog, &remap);
         active
             .index
+            .builder()
             .add(entry.offset, entry.length, &block, rows, &schemas)?;
         offset += data.len() as u64;
         first = first.wrapping_add(rows.len() as u64);
@@ -1238,6 +1259,7 @@ impl Store {
             fs::rename(staged, &path)?;
             let mut file = OpenOptions::new().read(true).write(true).open(&path)?;
             file.seek(SeekFrom::Start(40))?;
+            let index = sidecar::Live::new(sidecar::Builder::default());
             self.active = Some(Active {
                 segment: Arc::new(Segment {
                     id,
@@ -1253,12 +1275,13 @@ impl Store {
                     footer_crc: 0,
                     length: 40,
                     created,
+                    live: Some(index.clone()),
                 }),
                 file,
                 schema_refs: HashMap::new(),
                 context_refs: HashMap::new(),
                 link_keys: HashSet::new(),
-                index: sidecar::Builder::default(),
+                index,
                 directory_synced: false,
                 dirty: false,
             });
@@ -1396,11 +1419,10 @@ impl Store {
         }
         if let Some(mut active) = self.active.take() {
             let result = (|| {
-                append_footer(
-                    &mut active.file,
-                    Arc::make_mut(&mut active.segment),
-                    &active.link_keys,
-                )?;
+                let segment = Arc::make_mut(&mut active.segment);
+                append_footer(&mut active.file, segment, &active.link_keys)?;
+                // Sealed snapshots read the index file; they no longer keep the writer's index in memory.
+                segment.live = None;
                 append_manifest(&self.dir, &active.segment, active.file.metadata()?.len())
             })();
             if let Err(error) = result {
@@ -1409,7 +1431,7 @@ impl Store {
             }
             publish(&self.catalog, &active.segment, self.last);
             // Both files only save work later: without them queries read more blocks and the next open more records.
-            if let Err(error) = active.index.write(&active.segment) {
+            if let Err(error) = active.index.builder().write(&active.segment) {
                 eprintln!("block index of segment {}: {error}", active.segment.id);
             }
             if !self.cursors.is_empty()
