@@ -129,7 +129,56 @@ por lote (A-10), que la compactación conserva porque de él salen los cursores 
   real — el CRC del footer no identifica a un segmento, porque dos con distinto contenido pueden tener el mismo footer.
 - Exportación JSONL idéntica byte a byte entre motores; lector independiente en Python sin incidencias sobre ficheros nuevos.
 
-## 6. Reproducir
+## 6. Investigación por MCP (MCP-04)
+
+[`mcp_bench.py`](../../research/next-generation/experiments/mcp_bench.py): cuatro incidentes inyectados en una carga de fondo
+determinista (cuatro servicios, ~0,5 % de peticiones fallidas), cada uno con su verdad conocida de dos elementos:
+
+| incidente | pregunta (lo único que recibe la estrategia) | elementos |
+|---|---|---|
+| `order_failed` | el pedido N falló hacia las HH:MM | aviso de reintento; error con la excepción |
+| `error_burst` | alerta de errores a las HH:MM | aviso `db.pool.exhausted` (la causa); un error de la ráfaga |
+| `config_change` | desde las HH:MM hay más timeouts | evento INFO `config.changed` (la causa); un timeout posterior |
+| `recent_crash` | el servicio acaba de caer | aviso de memoria; la caída |
+
+Las estrategias son **guiones fijos, no un modelo de lenguaje**: miden lo que se lee (tokens ≈ bytes UTF-8 / 4, igual para
+texto y JSON), cuántas llamadas y qué elementos llegan con su contenido. No miden el razonamiento. Las de texto leen el mismo
+contenido escrito como log de aplicación (una línea por evento):
+
+- `tail-200`; `grep-warn-error` (`grep -E ' (WARN|ERROR|FATAL) ' | tail -n 200`);
+- `shell-router`, un usuario cuidadoso: `grep` del id y luego de su traza; o la ventana de −10 a +2 minutos, sus avisos y
+  errores, y los nombres de evento más raros de la ventana (`uniq -c`); o los últimos 2.000 con avisos y errores.
+- LatticeLog: `context-pack` (un paquete con el alcance de la pregunta); `scripted-tools` (buscar y seguir la traza, o grupos
+  de error y un paquete con avisos antes del primero); `evidence-delta` (una cadena que estrecha y luego amplía, 16 KiB por
+  llamada).
+
+Totales de los cuatro incidentes (8 elementos). `avisos` es la fracción de pasos normales escritos como avisos ajenos
+(ruido de fondo):
+
+| eventos · avisos | tail-200 | grep-warn-error | shell-router | context-pack | scripted-tools | evidence-delta |
+|---|---|---|---|---|---|---|
+| 100 k · 0 | 2/8 · 43,7 k | 7/8 · 34,3 k | **8/8 · 8,0 k** | 7/8 · 25,4 k | 7/8 · 22,1 k | 8/8 · 34,7 k |
+| 100 k · 2 % | 2/8 · 43,7 k | 3/8 · 43,5 k | **8/8 · 23,5 k** | 7/8 · 25,3 k | 6/8 · 28,8 k | 7/8 · 36,6 k |
+| 1 M · 0 | 3/8 · 43,7 k | 3/8 · 57,4 k | **8/8 · 8,0 k** | 7/8 · 25,5 k | 7/8 · 21,9 k | 7/8 · 34,1 k |
+| 1 M · 2 % | 3/8 · 43,9 k | 3/8 · 43,1 k | **8/8 · 24,7 k** | 7/8 · 25,3 k | 5/8 · 28,7 k | 7/8 · 36,8 k |
+
+(elementos encontrados · tokens aproximados; por incidente y llamada en
+[`results/mcp-bench-*.json`](../../research/next-generation/results))
+
+- Frente a `tail` y `grep` de avisos, un paquete de contexto encuentra más (7/8 frente a 2–3/8; el `grep` iguala con 100 k
+  sin avisos de fondo) con **26–56 % menos** tokens.
+- Frente a un usuario cuidadoso de la shell **no gana**: este encuentra 8/8 siempre; con pocos avisos de fondo gasta un
+  tercio (8,0 k frente a 25,4 k) y con ruido, lo mismo (24,7 k frente a 25,3 k).
+- La causa INFO (`config.changed`) solo la encuentra la shell, por los nombres raros de la ventana; LatticeLog la entrega
+  en 1 de 12 intentos, por azar del muestreo. No hay herramienta de eventos raros.
+- Coste fijo de cada respuesta: 829 B del bloque `trust` en cada documento de evidencia, ~1,2 KB de `summary` y `coverage`
+  en un paquete, y cada fila de la línea temporal repite la misma referencia en `ref` y `evidence_ref` (~55 B). Una fila
+  ocupa unas tres veces su línea de texto.
+- La cadena `evidence-delta` no repite eventos, pero llena su presupuesto en cada llamada: es la más cara.
+- Límites: guiones y no agentes reales; una sola semilla; una carga sintética cuyo texto es fácil de filtrar con `grep`
+  (ids únicos, nombres de evento estables). Con un modelo real, las llamadas extra y su contexto cambian las cuentas.
+
+## 7. Reproducir
 
 ```sh
 python3 workload.py w1m.jsonl --records 1000000
@@ -139,9 +188,10 @@ python3 lab.py open --server base=… --server final=… --data w1m.jsonl --work
 python3 lab.py refresh --build base=… --build final=… --data w1m.jsonl --work r
 sh flush_trials.sh lab.py work out 12 base=… final=…
 sh mutants.sh <repositorio> <temporal>
+python3 mcp_bench.py --binary …/latticelog --work b --records 1000000 --warn-rate 0.02 --out r.json
 ```
 
-## 7. Lo que falta medir
+## 8. Lo que falta medir
 
 Windows; caché fría; 100 M; datos reales propios (Loghub-2.0 ya está: `reports/loghub2-native.md`); tiempos con zstd; memoria bajo
-carga sostenida; comparación con otros sistemas (ninguna hecha); tokens y calidad por MCP.
+carga sostenida; comparación con otros sistemas (ninguna hecha); investigación por MCP con un modelo de lenguaje real (el banco usa guiones).
