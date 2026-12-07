@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Recent records found without a full scan
+
+- Queries over the segment still being written use its block index, which the writer already kept in memory and only
+  wrote to disk when sealing. A trace lookup over 1 M records in the active segment goes from 136 ms to 3.4 ms; keeping
+  the index current costs readers about 0.07 ms per 1,000 appends. Answers are the same as a full scan's.
+
 ### Smaller blocks on write
 
 - Ingest and import compress blocks at DEFLATE level 2 instead of 1: about 11 % fewer bytes on Loghub-2.0 and on the

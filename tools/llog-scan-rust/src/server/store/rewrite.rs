@@ -64,6 +64,7 @@ pub fn stage_rewrite(
         footer_crc: 0,
         length: 40,
         created,
+        live: None,
     };
     let mut output = Output {
         segment,

@@ -1,4 +1,6 @@
 //! Native LatticeLog server under migration.
+#[cfg(test)]
+mod active_index_tests;
 mod auth;
 mod contextual;
 #[cfg(test)]
@@ -1129,7 +1131,8 @@ fn walk_configured(
             }
             continue;
         }
-        let wants_index = use_index && segment.sealed && predicate.uses_block_index();
+        let wants_index =
+            use_index && segment.may_have_block_index() && predicate.uses_block_index();
         let mut block_index = None;
         if !segment.sealed && segment.blocks.iter().any(|entry| candidate(&entry)) {
             stats.includes_active = true;
@@ -1150,7 +1153,7 @@ fn walk_configured(
                 };
                 if reason.is_none() && wants_index {
                     let index = block_index.get_or_insert_with(|| {
-                        let index = store::sidecar::BlockIndex::load(segment);
+                        let index = segment.block_index();
                         match &index {
                             Some(index) => stats.index_bytes += index.bytes,
                             None => stats.unindexed += 1,
@@ -1158,7 +1161,7 @@ fn walk_configured(
                         index
                     });
                     reason = index.as_ref().and_then(|index| {
-                        predicate.rules_out(entry, true, index.block(entry).as_ref())
+                        predicate.rules_out(entry, segment.sealed, index.block(entry).as_ref())
                     });
                 }
                 if let Some(reason) = reason {
