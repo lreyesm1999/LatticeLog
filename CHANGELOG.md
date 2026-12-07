@@ -239,6 +239,19 @@ Console fixes and a `serde_json` security update. No format or API change since 
   ignored and the service came up on 7462 (or on a random port when 7462 was taken). A port also bypasses the service
   registered with the OS, which listens on its own port; `start` with a port while a service already runs elsewhere
   leaves it there and prints the `restart --port` that moves it.
+### Remote access to the per-user service
+
+- One mode: this machine is always allowed, and other machines are let in by an allowlist of addresses and networks
+  (IPv4 and IPv6, CIDR). With the first entry the service also listens on the network, on the same port; with none it
+  stays on `127.0.0.1`. Connections from other addresses are closed at once.
+- Other machines connect over HTTPS, with a self-signed certificate made by LatticeLog (pinned by its SHA-256) or your
+  own from a PFX file, and an access key (`llk_…`). Keys are stored as hashes, read only, and can be revoked one by
+  one; the console shows when and from where each was last used.
+- The console has an **Access** tab, on the machine that runs LatticeLog, for the allowlist, keys and certificate, with
+  ready-to-copy client settings. Remote browsers sign in with a key. `latticelog access` does the same from the
+  command line.
+- MCP over HTTP: `POST /mcp` with a key. `latticelog mcp --url https://HOST:PORT --fingerprint …` bridges any stdio MCP
+  client to a service on another machine (key in `LATTICELOG_KEY`).
 
 ## 0.3.0-alpha.1 — 2026-12-07
 

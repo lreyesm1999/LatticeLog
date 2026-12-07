@@ -7,7 +7,12 @@
 //! connection and sends one JSON line, `{"latticelog":"service/1","token":"…","op":"…"}`; the service answers one
 //! line. For `mcp` the connection then carries MCP JSON-RPC lines both ways. The endpoint file, the lock and the
 //! token are those of the managed service, so managed and native clients reach either implementation.
+//!
+//! Remote access (`access.rs`): while the allowlist has entries the service listens on every interface. Other
+//! machines must be on the allowlist, speak TLS (detected on the same port by its first byte) and present an access
+//! key; they get the console, the read API and MCP over HTTP (`POST /mcp`), read-only.
 use crate::{
+    access::{Access, Caller},
     catalog::{self, Catalog, Layout, Source},
     mcp_stdio,
 };
@@ -17,8 +22,8 @@ use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     fs::{self, File, OpenOptions},
-    io::{self, BufReader, Read, Write},
-    net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream},
+    io::{self, BufReader, Cursor, Read, Write},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream},
     path::{Path, PathBuf},
     sync::{
         Arc, Condvar, Mutex, MutexGuard,
@@ -33,6 +38,10 @@ pub const DEFAULT_PORT: u16 = 7462;
 const MAX_HANDSHAKE: usize = 64 * 1024;
 const MAX_REPLY: usize = 64 * 1024 * 1024;
 const MAX_HTTP_HEADER: usize = 16 * 1024;
+/// A request body: an MCP message or an access edit (a PFX file in base64 is the largest).
+const MAX_HTTP_BODY: usize = 4 * 1024 * 1024;
+/// The first byte of a TLS handshake record.
+const TLS_HANDSHAKE: u8 = 0x16;
 const REFRESH_INTERVAL: Duration = Duration::from_secs(5);
 const QUERY_REFRESH_INTERVAL: Duration = Duration::from_secs(2);
 const LIVE_REFRESH_INTERVAL: Duration = Duration::from_secs(2);
@@ -138,7 +147,7 @@ fn new_token() -> io::Result<String> {
 }
 
 /// Constant-time comparison of a presented token with the service's.
-fn token_equals(presented: Option<&str>, token: &str) -> bool {
+pub(crate) fn token_equals(presented: Option<&str>, token: &str) -> bool {
     let Some(presented) = presented else {
         return false;
     };
@@ -259,7 +268,11 @@ pub struct Host {
     pub endpoint: Endpoint,
     pub log: ServiceLog,
     paths: Paths,
-    listener_address: SocketAddr,
+    access: Access,
+    listening: Mutex<Listening>,
+    /// Serializes rebinding (an allowlist edit switching between loopback and every interface).
+    rebinding: Mutex<()>,
+    strangers: Mutex<(usize, Option<Instant>)>,
     stopping: AtomicBool,
     gate: Mutex<()>,
     catalogs: Mutex<HashMap<String, Entry>>,
@@ -281,6 +294,76 @@ pub struct Host {
     change: Mutex<Change>,
     change_signal: Condvar,
     prints: Mutex<(HashMap<String, String>, String)>,
+}
+
+/// The sockets the service accepts on: loopback alone, or every interface while the allowlist has entries.
+#[derive(Default)]
+struct Listening {
+    generation: u64,
+    remote: bool,
+    addresses: Vec<SocketAddr>,
+    threads: Vec<JoinHandle<()>>,
+    error: Option<String>,
+}
+
+/// A connection the HTTP side serves: plain TCP (this machine) or TLS over it.
+trait Conn: Read + Write {
+    fn tcp(&self) -> &TcpStream;
+}
+
+impl Conn for TcpStream {
+    fn tcp(&self) -> &TcpStream {
+        self
+    }
+}
+
+impl Conn for rustls::StreamOwned<rustls::ServerConnection, TcpStream> {
+    fn tcp(&self) -> &TcpStream {
+        &self.sock
+    }
+}
+
+fn bind_loopback(port: u16) -> io::Result<TcpListener> {
+    TcpListener::bind((Ipv4Addr::LOCALHOST, port)).or_else(|error| {
+        if port == 0 {
+            Err(error)
+        } else {
+            TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        }
+    })
+}
+
+/// Every interface: IPv4, and IPv6 on its own socket when the machine has it.
+fn bind_everywhere(port: u16) -> io::Result<Vec<TcpListener>> {
+    let mut listeners = vec![TcpListener::bind((Ipv4Addr::UNSPECIFIED, port))?];
+    let v6 = (|| -> io::Result<TcpListener> {
+        use socket2::{Domain, Socket, Type};
+        let socket = Socket::new(Domain::IPV6, Type::STREAM, None)?;
+        socket.set_only_v6(true)?;
+        #[cfg(unix)]
+        socket.set_reuse_address(true)?;
+        socket.bind(&SocketAddr::from((Ipv6Addr::UNSPECIFIED, port)).into())?;
+        socket.listen(128)?;
+        Ok(socket.into())
+    })();
+    if let Ok(v6) = v6 {
+        listeners.push(v6);
+    }
+    Ok(listeners)
+}
+
+/// Connects to a listening address to wake its accept loop.
+fn wake(address: SocketAddr) {
+    let target = match address.ip() {
+        IpAddr::V4(ip) if ip.is_unspecified() => {
+            SocketAddr::from((Ipv4Addr::LOCALHOST, address.port()))
+        }
+        IpAddr::V6(ip) if ip.is_unspecified() => {
+            SocketAddr::from((Ipv6Addr::LOCALHOST, address.port()))
+        }
+        _ => address,
+    };
+    let _ = TcpStream::connect_timeout(&target, Duration::from_secs(1));
 }
 
 /// The newest change the console's live feed reports.
@@ -361,14 +444,24 @@ impl Host {
                 }
             }
         }
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, options.port)).or_else(|error| {
-            if options.port == 0 {
-                Err(error)
-            } else {
-                TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-            }
-        })?;
-        let address = listener.local_addr()?;
+        let rendezvous = paths
+            .endpoint
+            .parent()
+            .map_or_else(|| layout.data.join("service"), Path::to_path_buf);
+        let access = Access::load(&rendezvous)?;
+        let mut listen_error = None;
+        let listeners = if access.remote() {
+            bind_everywhere(options.port).or_else(|error| {
+                listen_error = Some(format!(
+                    "remote access is off: cannot listen on port {} of every interface ({error})",
+                    options.port
+                ));
+                bind_loopback(options.port).map(|listener| vec![listener])
+            })?
+        } else {
+            vec![bind_loopback(options.port)?]
+        };
+        let address = listeners[0].local_addr()?;
         let started = SystemTime::now();
         let endpoint = Endpoint {
             pid: std::process::id(),
@@ -386,7 +479,10 @@ impl Host {
             layout,
             endpoint,
             paths,
-            listener_address: address,
+            access,
+            listening: Mutex::new(Listening::default()),
+            rebinding: Mutex::new(()),
+            strangers: Mutex::new((0, None)),
             stopping: AtomicBool::new(false),
             gate: Mutex::new(()),
             catalogs: Mutex::new(HashMap::new()),
@@ -422,10 +518,7 @@ impl Host {
         if !catalog::same_path(&host.paths.endpoint, &host.paths.legacy_endpoint) {
             let _ = fs::remove_file(&host.paths.legacy_endpoint);
         }
-        let accept = Arc::clone(&host);
-        thread::Builder::new()
-            .name("latticelog-service-accept".into())
-            .spawn(move || accept.accept_loop(listener))?;
+        host.listen(listeners, listen_error)?;
         let background = Arc::clone(&host);
         *host.background.lock().unwrap() = Some(
             thread::Builder::new()
@@ -433,13 +526,19 @@ impl Host {
                 .spawn(move || background.background_loop())?,
         );
         host.log.write(&format!(
-            "started: pid {}, 127.0.0.1:{}, config {}, data {}, version {} (native)",
+            "started: pid {}, {}, config {}, data {}, version {} (native)",
             host.endpoint.pid,
-            host.endpoint.port,
+            host.listen_text(),
             host.layout.config.display(),
             host.layout.data.display(),
             host.endpoint.version
         ));
+        if let Some(error) = host.listening.lock().unwrap().error.clone() {
+            host.error(&error);
+        }
+        if host.listening.lock().unwrap().remote {
+            host.log_remote();
+        }
         if let Some(package) = package {
             host.log.write(&format!(
                 "warning: started from inside the app package {package}; Windows gives this process a private copy \n                 of what it creates under AppData (config.json changes made now reach only that app)"
@@ -752,9 +851,121 @@ impl Host {
 
     // -------------------------------------------------------------- connections
 
-    fn accept_loop(self: Arc<Self>, listener: TcpListener) {
+    /// Starts one accept loop per listener, as the current generation.
+    fn listen(&self, listeners: Vec<TcpListener>, error: Option<String>) -> io::Result<()> {
+        let mut listening = self.listening.lock().unwrap();
+        listening.remote = listeners
+            .first()
+            .and_then(|listener| listener.local_addr().ok())
+            .is_some_and(|address| address.ip().is_unspecified());
+        listening.addresses = listeners
+            .iter()
+            .filter_map(|listener| listener.local_addr().ok())
+            .collect();
+        listening.error = error;
+        let generation = listening.generation;
+        for listener in listeners {
+            let host = self
+                .self_arc()
+                .ok_or_else(|| io::Error::other("the service is shutting down"))?;
+            listening.threads.push(
+                thread::Builder::new()
+                    .name("latticelog-service-accept".into())
+                    .spawn(move || host.accept_loop(listener, generation))?,
+            );
+        }
+        Ok(())
+    }
+
+    fn listen_text(&self) -> String {
+        let listening = self.listening.lock().unwrap();
+        let addresses: Vec<String> = listening
+            .addresses
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        addresses.join(", ")
+    }
+
+    fn log_remote(&self) {
+        let allow = self.access.describe()["allow"].clone();
+        self.log.write(&format!(
+            "remote access on: listening on {}, allowlist {allow}",
+            self.listen_text()
+        ));
+        if let Err(error) = self.access.tls() {
+            self.error(&format!("remote access: {error}"));
+        }
+    }
+
+    /// Listens on every interface while the allowlist has entries, on loopback alone otherwise. The port stays
+    /// the same, so the endpoint file and local clients are unaffected.
+    fn apply_access(&self) {
+        let _rebinding = self.rebinding.lock().unwrap_or_else(|e| e.into_inner());
+        let want = self.access.remote();
+        let (addresses, threads) = {
+            let mut listening = self.listening.lock().unwrap();
+            if listening.remote == want && listening.error.is_none() {
+                return;
+            }
+            listening.generation += 1;
+            (
+                std::mem::take(&mut listening.addresses),
+                std::mem::take(&mut listening.threads),
+            )
+        };
+        for address in addresses {
+            wake(address);
+        }
+        for thread in threads {
+            let _ = thread.join();
+        }
+        let port = self.endpoint.port;
+        let mut error = None;
+        let bound = if want {
+            bind_everywhere(port).or_else(|cause| {
+                error = Some(format!(
+                    "remote access is off: cannot listen on port {port} of every interface ({cause})"
+                ));
+                TcpListener::bind((Ipv4Addr::LOCALHOST, port)).map(|listener| vec![listener])
+            })
+        } else {
+            TcpListener::bind((Ipv4Addr::LOCALHOST, port)).map(|listener| vec![listener])
+        };
+        match bound {
+            Ok(listeners) => {
+                if let Some(error) = &error {
+                    self.error(error);
+                }
+                if let Err(cause) = self.listen(listeners, error) {
+                    self.error(&format!("cannot accept connections: {cause}"));
+                }
+                if want && self.listening.lock().unwrap().remote {
+                    self.log_remote();
+                } else if !want {
+                    self.log.write(&format!(
+                        "remote access off: listening on {} only",
+                        self.listen_text()
+                    ));
+                }
+            }
+            Err(cause) => {
+                // The port was taken between closing and reopening it: clients start a new service.
+                self.error(&format!(
+                    "cannot listen on port {port} again ({cause}); stopping"
+                ));
+                if let Some(host) = self.self_arc() {
+                    thread::spawn(move || host.request_stop());
+                }
+            }
+        }
+    }
+
+    fn accept_loop(self: Arc<Self>, listener: TcpListener, generation: u64) {
         for stream in listener.incoming() {
-            if self.stopping.load(Ordering::Relaxed) {
+            if self.stopping.load(Ordering::Relaxed)
+                || self.listening.lock().unwrap().generation != generation
+            {
                 break;
             }
             let Ok(stream) = stream else {
@@ -778,16 +989,37 @@ impl Host {
     }
 
     fn serve(&self, mut stream: TcpStream) {
-        if !stream.peer_addr().is_ok_and(|a| a.ip().is_loopback()) {
+        let Ok(peer) = stream
+            .peer_addr()
+            .map(|address| address.ip().to_canonical())
+        else {
+            return;
+        };
+        let local = peer.is_loopback();
+        if !local && !self.access.allows(peer) {
+            self.log_stranger(peer);
             return;
         }
         let _ = stream.set_nodelay(true);
         let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
         let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
         let mut first = [0u8; 1];
-        let outcome = match stream.read(&mut first) {
-            Ok(1) if first[0] == b'{' => self.serve_line(&mut stream, first[0]),
-            Ok(1) => self.serve_http(&mut stream, first[0]),
+        let outcome = match stream.peek(&mut first) {
+            Ok(1) if first[0] == TLS_HANDSHAKE => self.serve_tls(&stream, peer),
+            Ok(1) => match stream.read(&mut first) {
+                Ok(1) if !local => respond(
+                    &mut stream,
+                    400,
+                    &problem(
+                        "tls_required",
+                        "connect with https://: other machines must use TLS",
+                    ),
+                    false,
+                ),
+                Ok(1) if first[0] == b'{' => self.serve_line(&mut stream, first[0]),
+                Ok(1) => self.serve_http(&mut stream, first[0], peer, false),
+                _ => Ok(()),
+            },
             _ => Ok(()),
         };
         if let Err(error) = outcome
@@ -806,6 +1038,45 @@ impl Host {
             self.error(&format!("connection failed: {error}"));
         }
         close_gracefully(&mut stream);
+    }
+
+    /// A TLS connection: the handshake with the access certificate, then HTTP.
+    fn serve_tls(&self, stream: &TcpStream, peer: IpAddr) -> io::Result<()> {
+        let tls = match self.access.tls() {
+            Ok(tls) => tls,
+            Err(error) => {
+                self.error(&format!("remote access: {error}"));
+                return Ok(());
+            }
+        };
+        let connection =
+            rustls::ServerConnection::new(Arc::clone(&tls.config)).map_err(io::Error::other)?;
+        let mut tls = rustls::StreamOwned::new(connection, stream.try_clone()?);
+        let mut first = [0u8; 1];
+        if tls.read(&mut first)? != 1 {
+            return Ok(());
+        }
+        let outcome = self.serve_http(&mut tls, first[0], peer, true);
+        tls.conn.send_close_notify();
+        let _ = tls.flush();
+        outcome
+    }
+
+    /// Connections from addresses outside the allowlist are closed at once; logged at most once a minute.
+    fn log_stranger(&self, peer: IpAddr) {
+        let mut strangers = self.strangers.lock().unwrap();
+        strangers.0 += 1;
+        if strangers
+            .1
+            .is_some_and(|time| time.elapsed() < Duration::from_secs(60))
+        {
+            return;
+        }
+        self.log.write(&format!(
+            "refused {} connection(s) from addresses outside the allowlist (latest {peer})",
+            strangers.0
+        ));
+        *strangers = (0, Some(Instant::now()));
     }
 
     fn log_refusal(&self) {
@@ -887,6 +1158,16 @@ impl Host {
                 write_line(stream, &reply)
             }
             "mcp" => self.serve_mcp(stream, &hello),
+            "access" => {
+                let reply = match self.access_edit(&hello["edit"]) {
+                    Ok(mut reply) => {
+                        reply["ok"] = json!(true);
+                        reply
+                    }
+                    Err(error) => fail("bad_request", &error.to_string()),
+                };
+                write_line(stream, &reply)
+            }
             _ => write_line(stream, &fail("unknown_op", &format!("unknown op '{op}'"))),
         }
     }
@@ -979,29 +1260,58 @@ impl Host {
         outcome.map_err(|error| io::Error::other(error.to_string()))
     }
 
-    fn serve_http(&self, stream: &mut TcpStream, first: u8) -> io::Result<()> {
-        let Some(request) = read_request(stream, first)? else {
-            return respond(stream, 400, &problem("bad_request", "bad request"), false);
+    /// HTTP on a plain loopback connection or on TLS (`secure`, any allowed address).
+    fn serve_http(
+        &self,
+        stream: &mut dyn Conn,
+        first: u8,
+        peer: IpAddr,
+        secure: bool,
+    ) -> io::Result<()> {
+        let request = match read_request(stream, first) {
+            Ok(Some(request)) => request,
+            Ok(None) => return respond(stream, 400, &problem("bad_request", "bad request"), false),
+            Err(error) if error.kind() == io::ErrorKind::FileTooLarge => {
+                return respond(
+                    stream,
+                    413,
+                    &problem("too_large", &error.to_string()),
+                    false,
+                );
+            }
+            Err(error) => return Err(error),
         };
         let head = request.method == "HEAD";
-        if request.method != "GET" && !head {
+        let writes = request.path == "/mcp" || request.path.starts_with("/v1/access");
+        let allowed = match request.method.as_str() {
+            "GET" | "HEAD" => true,
+            "POST" => writes,
+            _ => false,
+        };
+        if !allowed {
             return respond(
                 stream,
                 405,
-                &problem("method_not_allowed", "only GET is served"),
+                &problem(
+                    "method_not_allowed",
+                    "only GET is served here (POST for /mcp and /v1/access)",
+                ),
                 false,
             );
         }
+        // A web page that tricks a browser into resolving its own name to 127.0.0.1 (DNS rebinding) cannot reach
+        // plain loopback HTTP. TLS connections carry this service's certificate, which such a page cannot present.
         let port = self.endpoint.port;
-        let host_ok = request.headers.get("host").is_some_and(|host| {
-            [
-                format!("127.0.0.1:{port}"),
-                format!("localhost:{port}"),
-                format!("[::1]:{port}"),
-            ]
-            .iter()
-            .any(|allowed| host == allowed)
-        });
+        let host_ok = secure
+            || request.headers.get("host").is_some_and(|host| {
+                [
+                    format!("127.0.0.1:{port}"),
+                    format!("localhost:{port}"),
+                    format!("[::1]:{port}"),
+                ]
+                .iter()
+                .any(|allowed| host == allowed)
+            });
         if !host_ok {
             let body = problem(
                 "misdirected_request",
@@ -1024,7 +1334,7 @@ impl Host {
             let body = json!({"status": "ok", "service": "latticelog", "version": self.endpoint.version, "implementation": "native"});
             return respond(stream, 200, &body, head);
         }
-        if !request.path.starts_with("/v1/") {
+        if request.path != "/mcp" && !request.path.starts_with("/v1/") {
             return respond(stream, 404, &problem("not_found", "no such path"), head);
         }
         let bearer = request
@@ -1032,20 +1342,272 @@ impl Host {
             .get("authorization")
             .and_then(|value| value.strip_prefix("Bearer "))
             .map(str::trim);
-        if !token_equals(bearer, &self.endpoint.token) {
+        // The endpoint token is only ever read from a file on this machine; other machines need an access key.
+        let caller = if peer.is_loopback() && token_equals(bearer, &self.endpoint.token) {
+            Some(Caller::Local)
+        } else {
+            self.access.verify(bearer, peer)
+        };
+        let Some(caller) = caller else {
             let body = problem(
                 "unauthorized",
-                "missing or wrong bearer token (latticelog service token)",
+                "missing or wrong bearer token (an access key, or on this machine the service token)",
             );
             return respond(stream, 401, &body, head);
+        };
+        if request.path == "/mcp" {
+            return self.serve_mcp_http(stream, &request, &caller, peer);
+        }
+        if request.path.starts_with("/v1/access") {
+            return self.serve_access(stream, &request, &caller, peer, head);
         }
         if request.path == "/v1/changes" && !head {
             return self.changes(stream);
         }
-        match self.api(&request) {
+        let outcome = self.api(&request).map(|mut body| {
+            if request.path == "/v1/status" {
+                body["access"] = json!({"caller": caller.label(), "remote": !peer.is_loopback(),
+                    "manage": caller.manages() && peer.is_loopback()});
+            }
+            body
+        });
+        match outcome {
             Ok(body) => respond(stream, 200, &body, head),
             Err((status, body)) => respond(stream, status, &body, head),
         }
+    }
+
+    /// `POST /mcp`: one JSON-RPC message of MCP's Streamable HTTP transport, answered as JSON (no session, no
+    /// server-initiated stream). Access keys get the read-only tool set, without migration.
+    fn serve_mcp_http(
+        &self,
+        stream: &mut dyn Conn,
+        request: &Request,
+        caller: &Caller,
+        peer: IpAddr,
+    ) -> io::Result<()> {
+        if let Some(origin) = request.headers.get("origin") {
+            let host = request
+                .headers
+                .get("host")
+                .map(String::as_str)
+                .unwrap_or_default();
+            if origin != &format!("https://{host}") && origin != &format!("http://{host}") {
+                let body = problem("forbidden_origin", "cross-origin MCP requests are refused");
+                return respond(stream, 403, &body, false);
+            }
+        }
+        if request.method != "POST" {
+            return respond_bytes(
+                stream,
+                405,
+                "application/json",
+                br#"{"error":"method_not_allowed","message":"this server only accepts POST on /mcp"}"#,
+                false,
+                "Allow: POST\r\n",
+            );
+        }
+        let body = request.body.trim_ascii();
+        if body.first() == Some(&b'[') {
+            let reply = json!({"jsonrpc": "2.0", "id": null,
+                "error": {"code": -32600, "message": "batches are not supported"}});
+            return respond(stream, 400, &reply, false);
+        }
+        let message: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
+        if matches!(
+            message["method"].as_str(),
+            Some("initialize" | "server/discover")
+        ) {
+            self.log.write(&format!(
+                "mcp over http from {peer} ({}, {})",
+                caller.label(),
+                message["params"]["clientInfo"]["name"]
+                    .as_str()
+                    .unwrap_or("unknown client")
+            ));
+        }
+        self.served.fetch_add(1, Ordering::Relaxed);
+        let read_only = !caller.manages();
+        let mut input = Vec::with_capacity(body.len() + 1);
+        input.extend_from_slice(body);
+        input.push(b'\n');
+        let mut output = Vec::new();
+        let outcome = mcp_stdio::run(
+            || {
+                let mut catalog = self.catalog_for(None)?;
+                // Bound: the tool set without migration, and the catalog without local folder paths.
+                catalog.bound |= read_only;
+                Ok(catalog)
+            },
+            "service",
+            Cursor::new(input),
+            &mut output,
+        );
+        if let Err(error) = outcome {
+            return respond(
+                stream,
+                500,
+                &problem("mcp_failed", &error.to_string()),
+                false,
+            );
+        }
+        while output.last() == Some(&b'\n') {
+            output.pop();
+        }
+        if output.is_empty() {
+            return respond_bytes(stream, 202, "application/json", b"", false, "");
+        }
+        respond_bytes(stream, 200, "application/json", &output, false, "")
+    }
+
+    /// `/v1/access`: the allowlist, the keys and the certificate. Reading the certificate is open to every key
+    /// (clients that verify it need the file); anything else only to this machine's user.
+    fn serve_access(
+        &self,
+        stream: &mut dyn Conn,
+        request: &Request,
+        caller: &Caller,
+        peer: IpAddr,
+        head: bool,
+    ) -> io::Result<()> {
+        if request.path == "/v1/access/certificate" && request.method != "POST" {
+            return match self.access.tls() {
+                Ok(tls) => respond_bytes(
+                    stream,
+                    200,
+                    "application/x-pem-file",
+                    tls.pem.as_bytes(),
+                    head,
+                    "Content-Disposition: attachment; filename=\"latticelog-service.pem\"\r\n",
+                ),
+                Err(error) => respond(
+                    stream,
+                    500,
+                    &problem("certificate", &error.to_string()),
+                    head,
+                ),
+            };
+        }
+        if request.path != "/v1/access" {
+            return respond(stream, 404, &problem("not_found", "no such path"), head);
+        }
+        if !caller.manages() || !peer.is_loopback() {
+            let body = problem(
+                "forbidden",
+                "remote access is managed only on the machine that runs the service",
+            );
+            return respond(stream, 403, &body, head);
+        }
+        let edit = if request.method == "POST" {
+            match serde_json::from_slice::<Value>(&request.body) {
+                Ok(edit) if edit.is_object() => edit,
+                _ => {
+                    let body = problem("invalid_request", "the body must be a JSON object");
+                    return respond(stream, 400, &body, false);
+                }
+            }
+        } else {
+            json!({"kind": "get"})
+        };
+        match self.access_edit(&edit) {
+            Ok(body) => respond(stream, 200, &body, head),
+            Err(error) => {
+                let (status, body) = api_error(error);
+                respond(stream, status, &body, head)
+            }
+        }
+    }
+
+    /// Applies one access edit (`get`, `allow`, `create_key`, `revoke_key`, `renew_certificate`, `use_pfx`) and
+    /// returns the access state; `create_key` also returns the new secret, once.
+    fn access_edit(&self, edit: &Value) -> Result<Value, Error> {
+        use base64::Engine;
+        let text = |key: &str| edit[key].as_str().unwrap_or_default();
+        let mut reply = json!({});
+        match edit["kind"].as_str() {
+            Some("get") => {}
+            Some("allow") => {
+                let changed = self.access.allow(text("action"), text("address"))?;
+                if changed {
+                    self.log.write(&format!(
+                        "allowlist: {} {} (by a local client)",
+                        text("action"),
+                        text("address")
+                    ));
+                    self.apply_access();
+                }
+                reply["changed"] = json!(changed);
+            }
+            Some("create_key") => {
+                let (key, secret) = self.access.create_key(text("name"))?;
+                self.log
+                    .write(&format!("access key '{}' created ({})", key.name, key.hint));
+                reply["key"] = json!({"id": key.id, "name": key.name, "hint": key.hint});
+                reply["secret"] = json!(secret);
+            }
+            Some("revoke_key") => {
+                let key = self.access.revoke_key(text("id"))?;
+                self.log
+                    .write(&format!("access key '{}' revoked ({})", key.name, key.hint));
+            }
+            Some("renew_certificate") => {
+                let tls = self.access.renew_self_signed()?;
+                self.log.write(&format!(
+                    "new self-signed certificate, SHA-256 {}",
+                    tls.fingerprint
+                ));
+            }
+            Some("use_pfx") => {
+                let pfx = base64::engine::general_purpose::STANDARD
+                    .decode(text("pfx").trim())
+                    .map_err(|_| Error::usage("'pfx' must be the PFX file in base64"))?;
+                let tls = self.access.use_pfx(&pfx, text("password"))?;
+                self.log.write(&format!(
+                    "certificate from a PFX file: {}, SHA-256 {}",
+                    tls.subject, tls.fingerprint
+                ));
+            }
+            other => {
+                return Err(Error::usage(format!(
+                    "unknown access edit '{}'",
+                    other.unwrap_or("")
+                )));
+            }
+        }
+        reply["access"] = self.access_document();
+        Ok(reply)
+    }
+
+    fn access_document(&self) -> Value {
+        let tls = self.access.tls();
+        let mut value = self.access.describe();
+        if let Err(error) = tls {
+            value["certificate"]["error"] = json!(error.to_string());
+        }
+        let port = self.endpoint.port;
+        let listening = self.listening.lock().unwrap();
+        value["listening"] = json!({"remote": listening.remote, "port": port, "error": listening.error,
+            "addresses": listening.addresses.iter().map(ToString::to_string).collect::<Vec<_>>()});
+        drop(listening);
+        let hosts: Vec<String> = value["certificate"]["names"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter(|name| !matches!(*name, "localhost" | "127.0.0.1" | "::1"))
+            .map(|name| {
+                if name.contains(':') {
+                    format!("[{name}]")
+                } else {
+                    name.to_owned()
+                }
+            })
+            .collect();
+        value["urls"] = json!(hosts
+            .iter()
+            .map(|host| json!({"console": format!("https://{host}:{port}/ui"), "mcp": format!("https://{host}:{port}/mcp")}))
+            .collect::<Vec<_>>());
+        value
     }
 
     /// The read routes of the console, with the shapes of the server's read API.
@@ -1169,7 +1731,7 @@ impl Host {
     /// `/v1/changes`: Server-Sent Events for the console. `hello` carries the current version; each `change` names
     /// the sources whose events, size, newest event or status changed, and whether the list itself changed. A comment
     /// every 20 s keeps the connection open and notices a closed tab.
-    fn changes(&self, stream: &mut TcpStream) -> io::Result<()> {
+    fn changes(&self, stream: &mut dyn Conn) -> io::Result<()> {
         struct Watching<'a>(&'a AtomicUsize);
         impl Drop for Watching<'_> {
             fn drop(&mut self) {
@@ -1178,7 +1740,7 @@ impl Host {
         }
         self.watchers.fetch_add(1, Ordering::Relaxed);
         let _watching = Watching(&self.watchers);
-        stream.set_read_timeout(None)?;
+        stream.tcp().set_read_timeout(None)?;
         stream.write_all(
             b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nConnection: close\r\n\
               X-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n\r\n",
@@ -1414,7 +1976,12 @@ impl Host {
             "version": self.endpoint.version,
             "started": self.endpoint.started,
             "uptime_seconds": self.uptime.elapsed().as_secs(),
-            "listen": format!("127.0.0.1:{}", self.endpoint.port),
+            "listen": self.listen_text(),
+            "remote_access": {
+                "on": self.listening.lock().unwrap().remote,
+                "allow": self.access.describe()["allow"],
+                "error": self.listening.lock().unwrap().error,
+            },
             "console": self.endpoint.console(),
             "config_dir": self.layout.config,
             "data_dir": self.layout.data,
@@ -1443,8 +2010,11 @@ impl Host {
         }
         self.stopped.1.notify_all();
         self.change_signal.notify_all();
-        // Wakes the accept loop, which then sees the flag.
-        let _ = TcpStream::connect_timeout(&self.listener_address, Duration::from_secs(1));
+        // Wakes the accept loops, which then see the flag.
+        let addresses = self.listening.lock().unwrap().addresses.clone();
+        for address in addresses {
+            wake(address);
+        }
         for (_, connection) in self.connections.lock().unwrap().drain() {
             let _ = connection.shutdown(Shutdown::Both);
         }
@@ -1476,8 +2046,8 @@ impl Host {
 pub fn run(layout: Layout, options: Options) -> Result<(), Error> {
     let host = Host::start(layout, options)?;
     eprintln!(
-        "LatticeLog service listening on 127.0.0.1:{} (pid {}); log {}. Ctrl+C stops it.",
-        host.endpoint.port,
+        "LatticeLog service listening on {} (pid {}); log {}. Ctrl+C stops it.",
+        host.listen_text(),
         host.endpoint.pid,
         host.log.path.display()
     );
@@ -1521,10 +2091,12 @@ struct Request {
     path: String,
     query: HashMap<String, String>,
     headers: HashMap<String, String>,
+    body: Vec<u8>,
 }
 
-/// Reads the request head (up to 16 KiB) after its first byte. `None` for a malformed request.
-fn read_request(stream: &mut TcpStream, first: u8) -> io::Result<Option<Request>> {
+/// Reads the request head (up to 16 KiB) after its first byte, and a body of `Content-Length` bytes (up to
+/// 4 MiB; chunked bodies are refused). `None` for a malformed request.
+fn read_request(stream: &mut dyn Conn, first: u8) -> io::Result<Option<Request>> {
     let mut head = vec![first];
     let mut byte = [0u8; 1];
     while !head.ends_with(b"\r\n\r\n") {
@@ -1546,6 +2118,24 @@ fn read_request(stream: &mut TcpStream, first: u8) -> io::Result<Option<Request>
         };
         headers.insert(key.trim().to_ascii_lowercase(), value.trim().to_owned());
     }
+    if headers.contains_key("transfer-encoding") {
+        return Ok(None);
+    }
+    let length = match headers.get("content-length") {
+        None => 0,
+        Some(text) => match text.parse::<usize>() {
+            Ok(length) if length <= MAX_HTTP_BODY => length,
+            Ok(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::FileTooLarge,
+                    format!("the request body is larger than {MAX_HTTP_BODY} bytes"),
+                ));
+            }
+            Err(_) => return Ok(None),
+        },
+    };
+    let mut body = vec![0u8; length];
+    stream.read_exact(&mut body)?;
     let (path, query_text) = parts[1].split_once('?').unwrap_or((parts[1], ""));
     let query = query_text
         .split('&')
@@ -1563,6 +2153,7 @@ fn read_request(stream: &mut TcpStream, first: u8) -> io::Result<Option<Request>
         path: path.to_owned(),
         query,
         headers,
+        body,
     }))
 }
 
@@ -1589,13 +2180,13 @@ fn percent_decode(text: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-fn respond(stream: &mut TcpStream, status: u16, body: &Value, head: bool) -> io::Result<()> {
+fn respond(stream: &mut dyn Conn, status: u16, body: &Value, head: bool) -> io::Result<()> {
     let body = serde_json::to_vec(body)?;
     respond_bytes(stream, status, "application/json", &body, head, "")
 }
 
 fn respond_bytes(
-    stream: &mut TcpStream,
+    stream: &mut dyn Conn,
     status: u16,
     content_type: &str,
     body: &[u8],
@@ -1604,10 +2195,13 @@ fn respond_bytes(
 ) -> io::Result<()> {
     let reason = match status {
         200 => "OK",
+        202 => "Accepted",
         400 => "Bad Request",
         401 => "Unauthorized",
+        403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
+        413 => "Content Too Large",
         421 => "Misdirected Request",
         503 => "Service Unavailable",
         _ => "Error",

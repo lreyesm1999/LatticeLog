@@ -50,6 +50,33 @@ test("an error search finds only errors, and an event opens with its fields", as
   await expect(page.locator("#detail")).toBeHidden();
 });
 
+test("Access allows an address and creates a key that is shown once, then both are taken back", async ({ page }) => {
+  page.on("dialog", (dialog) => dialog.accept());
+  await page.goto(state.url);
+  await page.locator("#tabs").getByRole("button", { name: "Access" }).click();
+  const view = page.locator("#view-access");
+  await expect(view).toContainText("Only this machine can connect");
+
+  await page.locator("#allow-input").fill("192.0.2.0/24");
+  await view.getByRole("button", { name: "Allow" }).click();
+  await expect(view.locator("code", { hasText: "192.0.2.0/24" })).toBeVisible();
+  await expect(view).toContainText("Other machines on the allowlist can connect");
+
+  await page.locator("#key-name").fill("console-test");
+  await view.getByRole("button", { name: "Create key" }).click();
+  const secret = view.locator(".secret-box pre");
+  await expect(secret).toHaveText(/^llk_[0-9a-f]{64}$/);
+  await view.getByRole("button", { name: "Done, I stored it" }).click();
+  await expect(view.locator(".secret-box")).toHaveCount(0);
+  const row = view.locator("tr", { hasText: "console-test" });
+  await expect(row).toContainText("never");
+
+  await row.getByRole("button", { name: "Revoke" }).click();
+  await expect(view).toContainText("No keys yet.");
+  await view.locator("tr", { hasText: "192.0.2.0/24" }).getByRole("button", { name: "Remove" }).click();
+  await expect(view).toContainText("Only this machine can connect");
+});
+
 test("Overview and Storage show the store's numbers", async ({ page }) => {
   await page.goto(state.url);
   await page.locator("#tabs").getByRole("button", { name: "Overview" }).click();

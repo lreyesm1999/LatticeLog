@@ -4,7 +4,8 @@
 
 Like Redis or Ollama: install one file per user, connect your AI tools once, and from then on every service that
 writes LatticeLog format into its folder can be asked about **by name**. No runtime to install, no administrator rights, nothing
-system-wide, and nothing listens beyond `127.0.0.1`.
+system-wide, and nothing listens beyond `127.0.0.1` until you allow other machines
+([remote access](mcp.md#from-another-machine)).
 
 **Windows installer (MSI).** Releases after 0.1.0-alpha.7 include `latticelog-win-x64.msi`, a setup wizard like any
 other Windows program: welcome, license, a *Custom Setup* tree, install, finish. It installs for your user only, so it

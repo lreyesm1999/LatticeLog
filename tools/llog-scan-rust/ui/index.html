@@ -20,6 +20,7 @@
     <button type="button" data-view="stats">Overview</button>
     <button type="button" data-view="catalog">Storage</button>
     <button type="button" data-view="admin" hidden>Admin</button>
+    <button type="button" data-view="access" id="tab-access" hidden>Access</button>
   </nav>
   <div class="spacer"></div>
   <span id="status" class="conn" role="status"><span class="dot"></span><span id="status-text">Not connected</span></span>
@@ -33,10 +34,10 @@
 <section id="connect" class="connect" hidden>
   <form id="auth" class="card connect-card" autocomplete="off">
     <h1>Connect to LatticeLog</h1>
-    <p class="muted">Paste a token with read access. <code>llog ui</code> opens this page already connected.</p>
+    <p class="muted">Paste your access key (<code>llk_…</code>) or a token with read access. On the machine that runs LatticeLog, <code>llog ui</code> opens this page already connected.</p>
     <label class="field">
-      <span>Access token</span>
-      <input id="token" type="password" placeholder="Paste token" aria-label="Token" autofocus>
+      <span>Access key or token</span>
+      <input id="token" type="password" placeholder="Paste key or token" aria-label="Access key or token" autofocus>
     </label>
     <p id="connect-error" class="error-text" role="alert"></p>
     <div class="row-end">
@@ -250,6 +251,7 @@
   </section>
 
   <section id="view-admin" aria-label="Administration" hidden></section>
+  <section id="view-access" class="access-view" hidden></section>
 </main>
 
 <aside id="detail" class="drawer" hidden aria-labelledby="detail-title">

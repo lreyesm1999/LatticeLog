@@ -401,4 +401,211 @@ fn start_and_restart_listen_on_the_port_asked_for() {
     let bad = fixture.run(&["service", "start", "--port", "70000"]);
     assert!(!bad.status.success());
     assert!(String::from_utf8_lossy(&bad.stderr).contains("--port needs a number"));
+
+/// This machine's address on its primary network, as another machine would reach it; `None` without a network.
+fn primary_address() -> Option<std::net::IpAddr> {
+    let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    socket.connect("192.0.2.1:9").ok()?;
+    let ip = socket.local_addr().ok()?.ip();
+    (!ip.is_unspecified() && !ip.is_loopback()).then_some(ip)
+}
+
+/// One HTTPS request to `ip`; returns the status, the body and the SHA-256 of the certificate presented.
+fn https(
+    ip: std::net::IpAddr,
+    port: u16,
+    method: &str,
+    path: &str,
+    key: Option<&str>,
+    body: &str,
+) -> (u16, String, String) {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let tcp = std::net::TcpStream::connect((ip, port)).unwrap();
+    tcp.set_read_timeout(Some(std::time::Duration::from_secs(20)))
+        .unwrap();
+    let connector = native_tls::TlsConnector::builder()
+        .danger_accept_invalid_certs(true)
+        .danger_accept_invalid_hostnames(true)
+        .build()
+        .unwrap();
+    let mut tls = connector.connect("latticelog", tcp).unwrap();
+    let der = tls.peer_certificate().unwrap().unwrap().to_der().unwrap();
+    let fingerprint = Sha256::digest(&der)
+        .iter()
+        .map(|b| format!("{b:02X}"))
+        .collect::<Vec<_>>()
+        .join(":");
+    let auth = key.map_or(String::new(), |k| format!("Authorization: Bearer {k}\r\n"));
+    write!(
+        tls,
+        "{method} {path} HTTP/1.1\r\nHost: {ip}:{port}\r\n{auth}Content-Type: application/json\r\n\
+         Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+    .unwrap();
+    let mut data = Vec::new();
+    let _ = tls.read_to_end(&mut data);
+    let text = String::from_utf8_lossy(&data).into_owned();
+    let (head, body) = text.split_once("\r\n\r\n").unwrap();
+    let status = head.split(' ').nth(1).unwrap().parse().unwrap();
+    (status, body.to_owned(), fingerprint)
+}
+
+#[test]
+fn other_machines_need_the_allowlist_tls_and_a_key() {
+    let Some(ip) = primary_address() else {
+        eprintln!("skipped: this machine has no network address");
+        return;
+    };
+    let fixture = Fixture::new();
+    fixture.ok(&["roots", "add", fixture.root.join("logs").to_str().unwrap()]);
+    let access: Value = serde_json::from_str(&fixture.ok(&["access", "--format", "json"])).unwrap();
+    assert_eq!(access["access"]["listening"]["remote"], false, "{access}");
+    let endpoint: Value = serde_json::from_slice(&fs::read(fixture.endpoint()).unwrap()).unwrap();
+    let (port, token) = (
+        endpoint["port"].as_u64().unwrap() as u16,
+        endpoint["token"].as_str().unwrap().to_owned(),
+    );
+    // Loopback only: nothing listens on the network address.
+    assert!(std::net::TcpStream::connect((ip, port)).is_err());
+
+    let address = ip.to_string();
+    fixture.ok(&["access", "allow", "add", &address]);
+    let created: Value = serde_json::from_str(&fixture.ok(&[
+        "access",
+        "keys",
+        "create",
+        "test-client",
+        "--format",
+        "json",
+    ]))
+    .unwrap();
+    let secret = created["secret"].as_str().unwrap().to_owned();
+    let access = &created["access"];
+    assert_eq!(access["listening"]["remote"], true, "{access}");
+    assert_eq!(access["allow"], json!([address]));
+    let fingerprint = access["certificate"]["fingerprint"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Plain HTTP from the network is turned away.
+    {
+        use std::io::Read;
+        let mut plain = std::net::TcpStream::connect((ip, port)).unwrap();
+        write!(plain, "GET /v1/health HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+        let mut reply = String::new();
+        let _ = plain.read_to_string(&mut reply);
+        assert!(reply.contains("tls_required"), "{reply}");
+    }
+    // TLS with the key: the read API, with the certificate the console shows.
+    let (status, body, presented) = https(ip, port, "GET", "/v1/namespaces", Some(&secret), "");
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(presented, fingerprint);
+    assert_eq!(
+        serde_json::from_str::<Value>(&body).unwrap()["namespaces"],
+        json!(["orders"])
+    );
+    // The service token is for this machine only, and access is managed only here.
+    assert_eq!(
+        https(ip, port, "GET", "/v1/namespaces", Some(&token), "").0,
+        401
+    );
+    assert_eq!(https(ip, port, "GET", "/v1/namespaces", None, "").0, 401);
+    assert_eq!(
+        https(ip, port, "GET", "/v1/access", Some(&secret), "").0,
+        403
+    );
+    let (status, body, _) = https(ip, port, "GET", "/v1/status", Some(&secret), "");
+    assert_eq!(status, 200);
+    let status_body: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(status_body["access"]["manage"], false);
+    assert_eq!(status_body["access"]["caller"], "key 'test-client'");
+    let (status, body, _) = https(ip, port, "GET", "/v1/access/certificate", Some(&secret), "");
+    assert_eq!(status, 200);
+    assert!(body.starts_with("-----BEGIN CERTIFICATE-----"));
+
+    // MCP over HTTP: read-only tools, no migration.
+    let list = json!({"jsonrpc": "2.0", "id": 7, "method": "tools/list"}).to_string();
+    let (status, body, _) = https(ip, port, "POST", "/mcp", Some(&secret), &list);
+    assert_eq!(status, 200, "{body}");
+    let tools: Vec<String> = serde_json::from_str::<Value>(&body).unwrap()["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap().to_owned())
+        .collect();
+    assert!(tools.contains(&"search_events".to_owned()));
+    assert!(!tools.contains(&"migrate_logs".to_owned()), "{tools:?}");
+    let notification = json!({"jsonrpc": "2.0", "method": "notifications/initialized"}).to_string();
+    assert_eq!(
+        https(ip, port, "POST", "/mcp", Some(&secret), &notification).0,
+        202
+    );
+
+    // The stdio bridge of another machine, pinned to the certificate.
+    let url = format!(
+        "https://{}:{port}",
+        if ip.is_ipv6() {
+            format!("[{ip}]")
+        } else {
+            address.clone()
+        }
+    );
+    let bridge = |pin: &str| {
+        let mut child = fixture
+            .command()
+            .args(["mcp", "--url", &url, "--fingerprint", pin])
+            .env("LATTICELOG_KEY", &secret)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut input = child.stdin.take().unwrap();
+        writeln!(input, "{}", json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "bridge-test", "version": "1"}}})).unwrap();
+        writeln!(
+            input,
+            "{}",
+            json!({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        )
+        .unwrap();
+        writeln!(
+            input,
+            "{}",
+            json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": {"name": "list_sources", "arguments": {}}})
+        )
+        .unwrap();
+        drop(input);
+        let output = child.wait_with_output().unwrap();
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let lines = bridge(&fingerprint);
+    let replies: Vec<Value> = lines
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(replies.len(), 2, "{lines}");
+    assert_eq!(replies[0]["result"]["serverInfo"]["name"], "latticelog");
+    assert!(
+        replies[1]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("orders")
+    );
+    let wrong = bridge(&"00".repeat(32));
+    assert!(wrong.contains("not the pinned one"), "{wrong}");
+
+    // A revoked key stops working at once; an empty allowlist closes the network again.
+    fixture.ok(&["access", "keys", "revoke", "test-client"]);
+    assert_eq!(
+        https(ip, port, "GET", "/v1/namespaces", Some(&secret), "").0,
+        401
+    );
+    fixture.ok(&["access", "allow", "remove", &address]);
+    assert!(std::net::TcpStream::connect((ip, port)).is_err());
+    assert_eq!(get(port, "/v1/namespaces", Some(&token), None).0, 200);
 }
