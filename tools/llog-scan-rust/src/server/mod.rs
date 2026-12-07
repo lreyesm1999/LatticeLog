@@ -6,6 +6,8 @@ mod crash_tests;
 mod evidence;
 mod exchange;
 mod formats;
+#[cfg(feature = "fuzzing")]
+pub mod fuzz;
 pub mod local;
 mod local_index;
 mod log;

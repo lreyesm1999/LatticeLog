@@ -1,0 +1,1 @@
+severity >= 13 and service = 'checkout'

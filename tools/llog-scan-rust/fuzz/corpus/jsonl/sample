@@ -1,0 +1,7 @@
+{"type":"header","format":"latticelog.jsonl","version":1}
+{"type":"context","ref":1,"kind":"Resource","attributes":[["service.name","checkout"]]}
+{"type":"context","ref":2,"kind":"Scope","parent":1,"name":"http","attributes":[["route","/pay"]]}
+{"type":"schema","ref":1,"id":7,"name":"order.placed","version":1,"severity_number":9,"fields":[{"name":"order","kind":"Int64"},{"name":"amount","kind":"Double"}]}
+{"type":"record","seq":"1","time":"2026-01-01T00:00:00Z","severity_number":9,"context":2,"schema":1,"attributes":[["order",41],["amount",9.5]],"trace_id":"0123456789abcdef0123456789abcdef"}
+{"type":"record","seq":"2","time":"2026-01-01T00:00:01Z","severity_number":17,"context":1,"event":"payment.failed","body":"card declined for {order}","attributes":[["order",41],["exception.type","PaymentDeclined"],["note",{"$bytes":"AAEC"}]]}
+{"type":"record","seq":"3","time":"2026-01-01T00:00:02Z","severity_number":13,"event":"retry","attributes":[["attempt",2],["tags",["a","b"]],["map",{"k":true}]]}
