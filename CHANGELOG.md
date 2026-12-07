@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Compaction rewrites less
+
+- Compaction no longer rewrites a large segment to absorb a few small ones next to it: a group is merged only when its
+  largest segment is at most twice the others together. In a simulation of a steady stream of small segments, bytes
+  written by compaction per byte ingested drop from 15.1 to 3.6; segments end up smaller on average (about 90 MB
+  instead of about 255 MB with the default 256 MB target).
+
 ### Writer goes on after a full disk
 
 - An append that fails to write (for example on a full disk) is undone, in memory and in the segment file, and the
