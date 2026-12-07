@@ -141,6 +141,8 @@ pub enum Evidence<'a> {
     Context,
     Trace(&'a str),
     Related(&'a str),
+    /// Kinds of event seen at most `limit` times in the scope (default 3), the first occurrence of each.
+    Rare,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -510,6 +512,7 @@ impl LocalStore {
                     Evidence::Overview => Report::Overview,
                     Evidence::Errors => Report::Errors,
                     Evidence::Context => Report::Context,
+                    Evidence::Rare => Report::Rare,
                     Evidence::Trace(id) => {
                         if id.len() != 32
                             || !id.bytes().all(|b| b.is_ascii_hexdigit())

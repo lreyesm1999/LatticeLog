@@ -84,6 +84,16 @@ index) and counts what would be read, without opening a record block: `segments_
 `blocks_pruned` and `pruned_by`, `records_to_decode_at_most`, `bytes_to_read`, `index_bytes_read`. The query itself
 reads exactly these blocks when it is not stopped early by its limit (`tests/evidence_delta.rs` compares both).
 
+## Rare events (`get_rare_events`, kind `rare_events`)
+
+A kind is the service with the event name, or, for an event without a name, the service with the normalized message
+(numbers, quoted strings, long hex and UUIDs replaced, as in error groups). Each `timeline` row is the first occurrence
+of a kind seen at most `max_count` times (1 to 1,000, default 3) in the scope, with `occurrences`. The `top` kinds (1 to
+200, default 20) are the rarest, then the most severe, then the earliest; never ordered by what the text says. Rows are
+then listed in time order. `summary` gives `events_scanned`, `distinct_kinds`, `rare_kinds` and
+`kinds_untracked_events`: past 10,000 kinds, new kinds are counted there but not tracked, and `coverage.truncated` is
+true. Rare is counted within the scope only: it says neither that a kind is new nor that it matters.
+
 ## Guarantees
 
 - All numbers are computed from data; there is no generated prose.

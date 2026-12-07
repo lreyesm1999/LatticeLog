@@ -74,6 +74,7 @@ VS Code files use a top-level `"servers"` key instead of `"mcpServers"`; `mcp in
 | `get_context_pack` | A budgeted evidence pack: errors first, then bounds, warnings, neighbours, samples |
 | `get_evidence_delta` | The same pack without the events already delivered in a chain of calls, within a total budget for the chain |
 | `explain_query_cost` | What a query would read (blocks, records at most, bytes) and which index rules out what; reads no event |
+| `get_rare_events` | The kinds of event seen at most `max_count` times (default 3) in a scope, first occurrence and count of each: one-offs such as a configuration change among routine traffic |
 | `get_event_schema` | Declared event contracts: ids, names, field types, sensitivity |
 | `get_overview` | Counts by severity, event and service, plus top error groups |
 | `preview_migration` | What converting a text/JSON log file would keep (read-only) |
