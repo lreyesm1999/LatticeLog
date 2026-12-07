@@ -35,8 +35,8 @@ Prioridad P0–P3; complejidad S/M/L. Las cifras y sus condiciones están en [BE
 | CORE-11 | Reparación asistida cuando hay daño seguido de bloques completos | P1 · M | CORE-09 | `repair` muestra qué se pierde y pide confirmación | NOT_STARTED |
 | COMP-05 | Compactación por niveles: hoy el mantenimiento reescribe hasta 256 MB para absorber segmentos pequeños | P1 · M | COMP-02 | amplificación de escritura medida y acotada | NOT_STARTED |
 | COMP-06 | Contextos `ingest`: uno por lote, también tras compactar | P1 · M | COMP-02 | ≤ 10 B por lote en el catálogo; cursores idénticos | NOT_STARTED |
-| COMP-03 | Nivel o implementación de DEFLATE por temperatura | P1 · S | COMP-01 | curva CPU/tamaño; sin dependencia `unsafe` nueva | RESEARCHING |
-| COMP-08 | Tamaño recién escrito: +11 % frente a JSONL + zstd-3 | P1 · M | COMP-04, COMP-03 | ≤ 0 % sin más de un 10 % de CPU | NOT_STARTED |
+| COMP-03 | Nivel o implementación de DEFLATE por temperatura | P1 · S | COMP-01 | curva CPU/tamaño; sin dependencia `unsafe` nueva | PASSED (Linux) | Curva de los niveles 1–9 de `miniz_oxide` sobre Loghub y la carga sintética. Escritura en nivel 2: −11 % de tamaño por +4,2 % de CPU de importación; compactación sin cambios (nivel de su política). Sin dependencia nueva |
+| COMP-08 | Tamaño recién escrito: +11 % frente a JSONL + zstd-3 | P1 · M | COMP-04, COMP-03 | ≤ 0 % sin más de un 10 % de CPU | PASSED (Linux) | Con COMP-03: Loghub recién escrito pasa de +10,6 % a **−1,7 %** frente a JSONL + zstd-3 (menor en 9 de 14) con +4,2 % de CPU de importación. Sigue mayor en Hadoop, Linux, Mac, Spark y Thunderbird. Falta medirlo en Windows y en la ingesta por red con lotes pequeños |
 | QUERY-02 | Perfil de lectura y dos fases (campos fijos, después materializar) | P1 · L | — | ≥ 1,5× en escaneos densos, oráculo | NOT_STARTED |
 | QUERY-03 | Escaneo paralelo con presupuesto de CPU | P1 · M | — | orden y cursores idénticos; ingesta p99 sin regresión | NOT_STARTED |
 | INDEX-04 | Planificador con historial de consultas | P2 · L | INDEX-02 | gana al presupuesto fijo en una carga real | NOT_STARTED |

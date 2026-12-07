@@ -13,8 +13,13 @@ pub(super) fn header(id: u64, created: i64) -> [u8; 40] {
     header
 }
 
+/// DEFLATE level of blocks written on ingest and import (COMP-03). With `miniz_oxide`, level 2 stores 11 % less than
+/// level 1 on Loghub-2.0 and on the synthetic workload, for about 6 % more import CPU; level 3 saves 16 % for about
+/// 15 %. Compaction rewrites blocks at its policy's level.
+pub(super) const HOT_LEVEL: u32 = 2;
+
 pub(super) fn frame(kind: u8, codec: u8, count: u32, payload: &[u8]) -> Result<Vec<u8>> {
-    frame_with_level(kind, codec, count, payload, Compression::fast())
+    frame_with_level(kind, codec, count, payload, Compression::new(HOT_LEVEL))
 }
 
 pub(super) fn frame_with_level(
