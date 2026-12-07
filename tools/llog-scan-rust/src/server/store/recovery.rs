@@ -173,6 +173,15 @@ fn scan(
     let schemas = &mut segment.schemas;
     let contexts = &mut segment.contexts;
     let end = footer.unwrap_or(length);
+    // A sealed segment's records are decoded with its footer's catalog copy (format §3.6): its catalog blocks are
+    // skipped here, so a damaged one loses no record; `catalog_copy_issue` compares them with the copy.
+    let copied = match footer {
+        Some(offset) => {
+            let (index, _) = read_index(&mut input, scanner, offset, length)?;
+            read_catalog_copy(&index.totals, schemas, contexts)?
+        }
+        None => false,
+    };
     input.seek(SeekFrom::Start(40))?;
     while end - segment.length >= 24 {
         let frame = match Frame::read(&mut input) {
@@ -189,6 +198,13 @@ fn scan(
                 return Err(invalid("bad frame in sealed segment"));
             }
             break;
+        }
+        if copied && frame.kind != 3 {
+            input.seek_relative(frame.stored as i64)?;
+            let entry = Entry::new(segment.length, size, frame.kind, frame.records);
+            segment.length += size;
+            segment.blocks.push(entry);
+            continue;
         }
         let data = match scanner.payload(&mut input, &frame) {
             Ok(data) => data,
@@ -455,4 +471,53 @@ pub(super) fn open_indexed(path: &Path, scanner: &mut Scanner, checkpoint: u64) 
             .iter()
             .all(|context| context.provenance.is_none());
     covered.then_some(segment)
+}
+
+/// Format §3.6: the catalog blocks of a sealed segment against its footer's copy. Records are read with the copy, so
+/// a difference or an unreadable catalog block loses none; both are reported. Nothing when the segment has no
+/// readable footer (reported elsewhere); without a copy, the catalog comes from the blocks and nothing differs.
+pub(super) fn catalog_copy_issue(path: &Path, scanner: &mut Scanner) -> Option<Value> {
+    let copy = scan_segment(path, SegmentAccess::Footer, scanner, None).ok()?;
+    let mut from_blocks = || -> Result<(Schemas, Contexts)> {
+        let mut input = BufReader::new(File::open(path)?);
+        let (mut schemas, mut contexts) = (Schemas::default(), Contexts::default());
+        for entry in copy.blocks.iter().filter(|entry| entry.kind != 3) {
+            input.seek(SeekFrom::Start(entry.offset))?;
+            let frame = Frame::read(&mut input)?;
+            if frame.kind != entry.kind || 24 + frame.stored as u64 != entry.length {
+                return Err(invalid("catalog frame disagrees with directory"));
+            }
+            let mut bytes = Bytes(scanner.payload(&mut input, &frame)?);
+            if entry.kind == 1 {
+                read_schemas(&mut schemas, &mut bytes)?;
+            } else {
+                read_contexts(&mut contexts, &mut bytes)?;
+            }
+            bytes.end()?;
+        }
+        Ok((schemas, contexts))
+    };
+    let mut found = match from_blocks() {
+        Ok((schemas, contexts)) => {
+            if encoding::catalog_bytes(&schemas, &contexts)
+                == encoding::catalog_bytes(&copy.schemas, &copy.contexts)
+            {
+                return None;
+            }
+            issue(
+                path,
+                "CatalogMismatch",
+                0,
+                "the catalog blocks differ from the footer's catalog copy; records are read with the copy (format §3.6)",
+            )
+        }
+        Err(error) => issue(
+            path,
+            "CorruptCatalogBlock",
+            0,
+            &format!("{error}; records are read with the footer's catalog copy (format §3.6)"),
+        ),
+    };
+    found["lost_records"] = json!(0);
+    Some(found)
 }

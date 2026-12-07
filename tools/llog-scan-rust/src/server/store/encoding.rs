@@ -162,12 +162,7 @@ pub(super) fn footer(segment: &Segment, keys: &HashSet<u64>) -> Vec<u8> {
         var(&mut out, block.last);
     }
     write_bloom(&mut out, keys);
-    let mut catalog = Vec::new();
-    write_schemas(&mut catalog, segment.schemas.iter());
-    var(&mut catalog, segment.contexts.len() as u64);
-    for entry in segment.contexts.iter() {
-        entry.write(&mut catalog);
-    }
+    let catalog = catalog_bytes(&segment.schemas, &segment.contexts);
     let compressed = if catalog.len() > 64 {
         deflate(&catalog, Compression::default())
     } else {
@@ -245,4 +240,15 @@ pub(super) fn write_schemas<'a>(
     for schema in schemas {
         out.extend_from_slice(&schema.encoded);
     }
+}
+
+/// The complete catalog of a segment as the footer stores it (format §7.3), before compression.
+pub(super) fn catalog_bytes(schemas: &Schemas, contexts: &Contexts) -> Vec<u8> {
+    let mut catalog = Vec::new();
+    write_schemas(&mut catalog, schemas.iter());
+    wire::var(&mut catalog, contexts.len() as u64);
+    for entry in contexts.iter() {
+        entry.write(&mut catalog);
+    }
+    catalog
 }

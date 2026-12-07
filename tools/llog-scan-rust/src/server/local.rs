@@ -601,6 +601,13 @@ pub fn verify(path: &Path) -> Result<Value, Error> {
                 .filter(|segment| Some(segment.id) != open)
                 .filter_map(|segment| segment.footer_issue()),
         );
+        issues.extend(
+            data.snapshot
+                .segments
+                .iter()
+                .filter(|segment| segment.sealed)
+                .filter_map(|segment| store::catalog_issue(&segment.path)),
+        );
         let records = data
             .snapshot
             .segments
