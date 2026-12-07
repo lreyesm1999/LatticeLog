@@ -1,0 +1,64 @@
+# QA-01: cargo-fuzz over the readers of untrusted input (tools/llog-scan-rust/fuzz/README.md). Pull requests that touch
+# the fuzz targets run each one for a minute; a manual run takes the time per target as input (one hour for QA-01).
+# Inputs that fail are uploaded as artifacts, and so is the corpus each run grows.
+name: fuzz
+on:
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: Seconds per target
+        default: '3600'
+  pull_request:
+    paths:
+      - tools/llog-scan-rust/fuzz/**
+      - tools/llog-scan-rust/src/server/fuzz.rs
+      - .github/workflows/fuzz.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fuzz-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NIGHTLY: nightly-2026-12-05
+  CARGO_FUZZ: 0.13.2
+
+jobs:
+  fuzz:
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [segment, block, index, batch, jsonl, query]
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+      - name: Nightly Rust and cargo-fuzz
+        run: |
+          rustup toolchain install "$NIGHTLY" --profile minimal
+          cargo +"$NIGHTLY" install cargo-fuzz --locked --version "$CARGO_FUZZ"
+      - name: Fuzz ${{ matrix.target }}
+        working-directory: tools/llog-scan-rust
+        env:
+          REQUESTED: ${{ github.event.inputs.seconds }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          seconds="${REQUESTED:-60}"
+          case "$seconds" in ''|*[!0-9]*) echo "seconds must be a number"; exit 1;; esac
+          cargo +"$NIGHTLY" fuzz run -O "$TARGET" "fuzz/corpus/$TARGET" -- \
+            -max_total_time="$seconds" -rss_limit_mb=2048 -timeout=10 -print_final_stats=1
+      - name: Failing inputs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: fuzz-artifacts-${{ matrix.target }}
+          path: tools/llog-scan-rust/fuzz/artifacts/${{ matrix.target }}
+      - name: Corpus
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: fuzz-corpus-${{ matrix.target }}
+          path: tools/llog-scan-rust/fuzz/corpus/${{ matrix.target }}
+          retention-days: 14

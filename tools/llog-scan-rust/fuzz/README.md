@@ -28,7 +28,9 @@ machine: an input that does not fail again points to the machine, not to the cod
 
 ## Corpus
 
-`fuzz/corpus` holds the seeds and a minimized corpus from the QA-01 runs (`cargo fuzz cmin`), kept small. Regenerate the
-seeds with `LATTICELOG_FUZZ_SEEDS=<dir> cargo test --features fuzzing fuzz::tests -- --ignored`. The test
+`fuzz/corpus` holds the seeds, kept small. The `fuzz` workflow uploads the corpus each run grows as an artifact; merge it
+with `cargo fuzz cmin` before committing any of it.
+
+Regenerate the seeds with `LATTICELOG_FUZZ_SEEDS=<dir> cargo test --features fuzzing fuzz::tests -- --ignored`. The test
 `targets_take_their_seeds_and_damaged_copies` runs every target on its seeds and damaged copies; CI runs it with
 `cargo test --features fuzzing --lib fuzz::tests`.

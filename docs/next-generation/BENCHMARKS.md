@@ -157,6 +157,17 @@ por lote (A-10), que la compactación conserva porque de él salen los cursores 
   real — el CRC del footer no identifica a un segmento, porque dos con distinto contenido pueden tener el mismo footer.
 - Exportación JSONL idéntica byte a byte entre motores; lector independiente en Python sin incidencias sobre ficheros nuevos.
 
+### Fuzzing (QA-01)
+
+Seis objetivos de cargo-fuzz ([guía](../../tools/llog-scan-rust/fuzz/README.md)): segmento, bloque de registros, índice por
+bloque, lote LLIB, documento JSONL y consulta. Las semillas pasan, con copias dañadas, en la CI de cada cambio.
+
+En el equipo de referencia (Docker, ASan, un objetivo por CPU, 2–3 CPU ocupadas) hubo cinco caídas en 15–20 minutos, en cinco
+objetivos y en tres CPU distintas: dos escrituras salvajes dentro de `fuzzer::MallocHook` de libFuzzer y tres saltos a direcciones
+casi nulas. Ninguna se reproduce al repetir su entrada (tres veces cada una), el motor no tiene código `unsafe` en esos caminos y
+la máquina se reinició sola durante la tanda. Se atribuyen a la inestabilidad conocida del equipo, no al motor, pero no cuentan
+como horas limpias: la hora por objetivo se corre en GitHub Actions (`.github/workflows/fuzz.yml`, `workflow_dispatch`).
+
 ## 6. Investigación por MCP (MCP-04)
 
 [`mcp_bench.py`](../../research/next-generation/experiments/mcp_bench.py): cuatro incidentes inyectados en una carga de fondo
