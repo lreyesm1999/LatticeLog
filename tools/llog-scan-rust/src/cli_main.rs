@@ -34,7 +34,7 @@ const HELP: &str = "latticelog — native local log tools
   stats <dir> [--by FIELD] [--bucket DURATION] [--top N] [--where Q] [--format json]
   verify <dir|file.llog> [--format json]
   backup <dir> <destination>
-  repair <dir>
+  repair <dir> [--confirm]
   compact <dir> [--policy fast|balanced|compact] [--target-mb N]
   index <dir> [--rebuild | --check]
   retention <dir> [--max-age TIME] [--max-mb N] [--dry-run] [--format json]
@@ -254,7 +254,7 @@ fn run(
             &["format", "service"],
         ),
         "backup" => Args::parse(tokens.into_iter(), &[], &[]),
-        "repair" => Args::parse(tokens.into_iter(), &[], &[]),
+        "repair" => Args::parse(tokens.into_iter(), &["confirm"], &[]),
         "compact" => Args::parse(tokens.into_iter(), &[], &["policy", "target-mb"]),
         "index" => Args::parse(tokens.into_iter(), &["rebuild", "check"], &[]),
         "retention" => Args::parse(
@@ -426,7 +426,15 @@ fn run(
     }
     match command {
         "repair" => {
-            let count = local::repair(path)?;
+            let report = local::repair_assisted(path, args.has("confirm"))?;
+            if report["damaged_segments"]
+                .as_array()
+                .is_some_and(|damaged| !damaged.is_empty())
+            {
+                write_json(output, &report, true)?;
+                return Ok(if report["applied"] == true { 0 } else { 3 });
+            }
+            let count = report["recovered_segments"].as_u64().unwrap_or(0);
             if count == 0 {
                 writeln!(output, "Nothing to repair.")?;
             } else {

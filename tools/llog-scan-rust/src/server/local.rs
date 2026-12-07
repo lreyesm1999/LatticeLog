@@ -819,6 +819,31 @@ pub fn repair(path: &Path) -> Result<usize, Error> {
     Ok(active)
 }
 
+/// Recovers the unsealed segments of a store, as [`repair`] does, and repairs those whose damage is followed by complete
+/// blocks (CORE-11), which opening refuses. Without `confirm`, nothing changes: the report says what a repair would
+/// keep and lose. With it, each damaged segment keeps its readable blocks as they are, its original goes to
+/// `recovered/`, and the store is opened to seal it.
+pub fn repair_assisted(path: &Path, confirm: bool) -> Result<Value, Error> {
+    require_store(path)?;
+    let plans = store::plan_repair(path)?;
+    let damaged: Vec<Value> = plans.iter().map(|plan| plan.document.clone()).collect();
+    if !plans.is_empty() && !confirm {
+        return Ok(json!({
+            "applied": false,
+            "damaged_segments": damaged,
+            "confirm": "nothing was changed; run again with --confirm to keep the blocks listed as kept, lose the rest and set each original aside in recovered/",
+        }));
+    }
+    let originals = store::apply_repair(path, &plans)?;
+    let recovered = repair(path)?;
+    Ok(json!({
+        "applied": true,
+        "damaged_segments": damaged,
+        "originals": originals.iter().map(|copy| copy.to_string_lossy()).collect::<Vec<_>>(),
+        "recovered_segments": recovered,
+    }))
+}
+
 fn require_store(path: &Path) -> Result<(), Error> {
     if path.join("STORE.json").is_file() {
         Ok(())

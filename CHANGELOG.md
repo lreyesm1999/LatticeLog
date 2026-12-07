@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Assisted repair
+
+- `latticelog repair <dir>` handles an active segment with damage followed by complete blocks, which the store refuses
+  to open. Without `--confirm` nothing changes: it reports the blocks a repair keeps, the stretches it loses, the
+  missing sequence numbers and the records lost, and exits with 3. With `--confirm`, the readable blocks stay as they
+  are, with their sequence numbers, and the original file goes to `recovered/`. A block that needs catalog entries
+  from the damaged bytes is lost rather than kept with the wrong context.
+
 ### Smaller blocks on write
 
 - Ingest and import compress blocks at DEFLATE level 2 instead of 1: about 11 % fewer bytes on Loghub-2.0 and on the
