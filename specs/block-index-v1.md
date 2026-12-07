@@ -90,5 +90,6 @@ is also looked up as text, because the query language compares it with strings b
 
 ## Limits
 
-The active segment is not indexed. There is no index for text search, `ctx.*`, spans or parent operations. The filter
-holds hashes of attribute values, so the `index` folder needs the same access control as the segments.
+The active segment has no file. Its writer builds the same entries in memory, and a server reads them from there until
+the segment is sealed and the file written; nothing of it is persisted before. There is no index for text search,
+`ctx.*`, spans or parent operations. The filter holds hashes of attribute values, so the `index` folder needs the same access control as the segments.

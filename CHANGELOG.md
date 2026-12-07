@@ -13,6 +13,19 @@
   segments are still read and kept as they are. `specs/llog-format-v0.md` §5 and the Python reader describe the new
   entry; golden files in `tests/GoldenFiles/v0.4/`.
 
+### Recent records found without a full scan
+
+- Queries over the segment still being written use its block index, which the writer already kept in memory and only
+  wrote to disk when sealing. A trace lookup over 1 M records in the active segment goes from 136 ms to 3.4 ms; keeping
+  the index current costs readers about 0.07 ms per 1,000 appends. Answers are the same as a full scan's.
+
+### Compaction rewrites less
+
+- Compaction no longer rewrites a large segment to absorb a few small ones next to it: a group is merged only when its
+  largest segment is at most twice the others together. In a simulation of a steady stream of small segments, bytes
+  written by compaction per byte ingested drop from 15.1 to 3.6; segments end up smaller on average (about 90 MB
+  instead of about 255 MB with the default 256 MB target).
+
 ### Assisted repair
 
 - `latticelog repair <dir>` handles an active segment with damage followed by complete blocks, which the store refuses

@@ -20,7 +20,7 @@ use std::{
     io::{self, BufReader, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::{
-        Arc, RwLock,
+        Arc, Mutex, PoisonError, RwLock,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -185,31 +185,85 @@ impl ReadSnapshot {
 
 /// Adjacent sealed segments that fit the target together, and single ones whose blocks are small.
 pub fn plan_compaction(snapshot: &Snapshot, target: u64) -> Result<Vec<Vec<Arc<Segment>>>> {
-    let worthwhile = |group: &[Arc<Segment>]| {
-        group.len() > 1 || group.first().is_some_and(|segment| segment.fragmented())
-    };
-    let mut groups = Vec::new();
-    let mut current = Vec::new();
-    let mut size = 0u64;
-    for segment in snapshot.segments.iter().filter(|segment| segment.sealed) {
-        let bytes = fs::metadata(&segment.path)?.len();
-        if size.saturating_add(bytes) > target {
-            if worthwhile(&current) {
-                groups.push(std::mem::take(&mut current));
-            } else {
-                current.clear();
+    let sealed: Vec<_> = snapshot
+        .segments
+        .iter()
+        .filter(|segment| segment.sealed)
+        .collect();
+    let sizes = sealed
+        .iter()
+        .map(|segment| Ok((fs::metadata(&segment.path)?.len(), segment.fragmented())))
+        .collect::<Result<Vec<_>>>()?;
+    Ok(compaction_groups(&sizes, target)
+        .into_iter()
+        .map(|range| {
+            sealed[range]
+                .iter()
+                .map(|segment| Arc::clone(segment))
+                .collect()
+        })
+        .collect())
+}
+
+/// A group is merged only when its largest segment is at most this many times the rest together (COMP-05).
+const LARGEST_TO_REST: u64 = 2;
+
+/// Which consecutive segments to merge, given their sizes and whether each is fragmented. Segments are taken in order
+/// up to `target` bytes; within that window, a segment larger than `LARGEST_TO_REST` times the others together is left
+/// alone and splits the window. A merge therefore makes its largest input at least 1.5 times bigger, so a byte is
+/// rewritten at most about log1.5(target / smallest segment) times, instead of once for every small segment that
+/// arrives next to a large one. A fragmented segment on its own is rewritten to merge its blocks.
+pub(super) fn compaction_groups(sizes: &[(u64, bool)], target: u64) -> Vec<std::ops::Range<usize>> {
+    fn split(
+        sizes: &[(u64, bool)],
+        range: std::ops::Range<usize>,
+        groups: &mut Vec<std::ops::Range<usize>>,
+    ) {
+        match range.len() {
+            0 => {}
+            1 => {
+                if sizes[range.start].1 {
+                    groups.push(range);
+                }
             }
+            _ => {
+                let window = &sizes[range.clone()];
+                let total: u64 = window.iter().map(|size| size.0).sum();
+                let (at, largest) = window
+                    .iter()
+                    .enumerate()
+                    .max_by_key(|(i, size)| (size.0, std::cmp::Reverse(*i)))
+                    .map(|(i, size)| (range.start + i, size.0))
+                    .unwrap();
+                if largest <= (total - largest).saturating_mul(LARGEST_TO_REST) {
+                    groups.push(range);
+                } else {
+                    split(sizes, range.start..at, groups);
+                    if sizes[at].1 {
+                        groups.push(at..at + 1);
+                    }
+                    split(sizes, at + 1..range.end, groups);
+                }
+            }
+        }
+    }
+    let mut groups = Vec::new();
+    let mut start = 0;
+    let mut size = 0u64;
+    for (i, &(bytes, _)) in sizes.iter().enumerate() {
+        if size.saturating_add(bytes) > target {
+            split(sizes, start..i, &mut groups);
+            start = i;
             size = 0;
         }
-        if bytes <= target {
-            current.push(segment.clone());
+        if bytes > target {
+            start = i + 1;
+        } else {
             size += bytes;
         }
     }
-    if worthwhile(&current) {
-        groups.push(current);
-    }
-    Ok(groups)
+    split(sizes, start..sizes.len(), &mut groups);
+    groups
 }
 
 pub fn plan_retention<'a>(
@@ -344,6 +398,8 @@ pub struct Segment {
     lease: Arc<SegmentLease>,
     /// Required features of its header (format §2.1).
     required: u32,
+    /// The block index of the active segment, kept by its writer; `None` once sealed, when the index is a file.
+    live: Option<Arc<sidecar::Live>>,
 }
 
 struct SegmentLease {
@@ -376,6 +432,21 @@ impl Drop for SegmentLease {
 impl Segment {
     pub(super) fn totals(&self) -> Option<&Totals> {
         self.totals.as_deref()
+    }
+
+    /// The block index of a sealed segment, from its file, or of the active segment, from its writer. `None` when
+    /// there is none: then no block is skipped by it.
+    pub fn block_index(&self) -> Option<Arc<sidecar::BlockIndex>> {
+        match &self.live {
+            Some(live) => live.snapshot(),
+            None if self.sealed => sidecar::BlockIndex::load(self).map(Arc::new),
+            None => None,
+        }
+    }
+
+    /// Whether [`Segment::block_index`] may find an index.
+    pub fn may_have_block_index(&self) -> bool {
+        self.sealed || self.live.is_some()
     }
 
     pub fn records(&self) -> u64 {
@@ -628,7 +699,8 @@ struct Active {
     schema_refs: HashMap<Arc<[u8]>, usize>,
     context_refs: HashMap<(usize, Vec<u8>), usize>,
     link_keys: HashSet<u64>,
-    index: sidecar::Builder,
+    /// Shared with the published snapshots of `segment`.
+    index: Arc<sidecar::Live>,
     /// Writes its context entries, compact when the header allows it.
     context_writer: wire::ContextWriter,
     directory_synced: bool,
@@ -682,7 +754,7 @@ impl Active {
         Undo {
             schemas: self.segment.schemas.len(),
             contexts: self.segment.contexts.len(),
-            index: self.index.mark(),
+            index: self.index.builder().mark(),
         }
     }
 
@@ -697,14 +769,16 @@ impl Active {
             .retain(|_, reference| *reference <= undo.schemas);
         self.context_refs
             .retain(|_, reference| *reference <= undo.contexts);
-        self.index.rewind(undo.index);
+        self.index.builder().rewind(undo.index);
         self.file.set_len(seg.length)?;
         self.file.seek(SeekFrom::Start(seg.length))?;
         Ok(())
     }
 
     fn resume(scanned: Scanned) -> Result<Self> {
-        let segment = scanned.segment;
+        let mut segment = scanned.segment;
+        let index = sidecar::Live::new(scanned.index);
+        segment.live = Some(index.clone());
         let context_writer = wire::ContextWriter::new(segment.required & COMPACT_INGEST != 0);
         let mut file = OpenOptions::new()
             .read(true)
@@ -727,7 +801,7 @@ impl Active {
             schema_refs,
             context_refs,
             link_keys: scanned.link_keys,
-            index: scanned.index,
+            index,
             context_writer,
             // The process that wrote the blocks may have died before synchronizing them.
             directory_synced: false,
@@ -901,6 +975,7 @@ fn append_block(
         entry.records(rows, first, &schemas, catalog, &remap);
         active
             .index
+            .builder()
             .add(entry.offset, entry.length, &block, rows, &schemas)?;
         offset += data.len() as u64;
         first = first.wrapping_add(rows.len() as u64);
@@ -1185,6 +1260,7 @@ impl Store {
             fs::rename(staged, &path)?;
             let mut file = OpenOptions::new().read(true).write(true).open(&path)?;
             file.seek(SeekFrom::Start(40))?;
+            let index = sidecar::Live::new(sidecar::Builder::default());
             self.active = Some(Active {
                 segment: Arc::new(Segment {
                     id,
@@ -1201,12 +1277,13 @@ impl Store {
                     length: 40,
                     created,
                     required,
+                    live: Some(index.clone()),
                 }),
                 file,
                 schema_refs: HashMap::new(),
                 context_refs: HashMap::new(),
                 link_keys: HashSet::new(),
-                index: sidecar::Builder::default(),
+                index,
                 context_writer: wire::ContextWriter::new(required != 0),
                 directory_synced: false,
                 dirty: false,
@@ -1345,11 +1422,10 @@ impl Store {
         }
         if let Some(mut active) = self.active.take() {
             let result = (|| {
-                append_footer(
-                    &mut active.file,
-                    Arc::make_mut(&mut active.segment),
-                    &active.link_keys,
-                )?;
+                let segment = Arc::make_mut(&mut active.segment);
+                append_footer(&mut active.file, segment, &active.link_keys)?;
+                // Sealed snapshots read the index file; they no longer keep the writer's index in memory.
+                segment.live = None;
                 append_manifest(&self.dir, &active.segment, active.file.metadata()?.len())
             })();
             if let Err(error) = result {
@@ -1358,7 +1434,7 @@ impl Store {
             }
             publish(&self.catalog, &active.segment, self.last);
             // Both files only save work later: without them queries read more blocks and the next open more records.
-            if let Err(error) = active.index.write(&active.segment) {
+            if let Err(error) = active.index.builder().write(&active.segment) {
                 eprintln!("block index of segment {}: {error}", active.segment.id);
             }
             if !self.cursors.is_empty()

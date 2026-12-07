@@ -69,6 +69,7 @@ pub fn stage_rewrite(
         length: 40,
         created,
         required,
+        live: None,
     };
     let mut output = Output {
         segment,
