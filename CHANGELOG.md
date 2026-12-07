@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.3.0-alpha.2 — 2026-12-07
+
+Console fixes and a `serde_json` security update. No format or API change since 0.3.0-alpha.1.
+
 ### Dependencies
 
 - `serde_json` 1.0.157 in the engine, the Rust SDK and the fuzz targets, for RUSTSEC-2026-0649 and RUSTSEC-2026-0650
