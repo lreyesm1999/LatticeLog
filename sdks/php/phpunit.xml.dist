@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<phpunit xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:noNamespaceSchemaLocation="vendor/phpunit/phpunit/phpunit.xsd"
+         bootstrap="vendor/autoload.php"
+         colors="true"
+         cacheDirectory=".phpunit.cache"
+         failOnWarning="true"
+         failOnRisky="true">
+    <testsuites>
+        <!-- Needs only the SDK's own dependencies and monolog/monolog. -->
+        <testsuite name="sdk">
+            <directory>tests</directory>
+            <exclude>tests/Laravel</exclude>
+        </testsuite>
+        <!-- Needs orchestra/testbench (Laravel 11, 12 or 13). -->
+        <testsuite name="laravel">
+            <directory>tests/Laravel</directory>
+        </testsuite>
+    </testsuites>
+</phpunit>

@@ -89,27 +89,44 @@ final class Logger
     }
 
     /**
-     * @param array<string,mixed> $attributes special keys: 'exception' (Throwable), 'trace_id', 'span_id', 'event', 'time' (DateTimeInterface)
+     * Levels: trace, debug, info, notice, warn/warning, error, critical, alert, emergency, fatal (any case).
+     * The message is stored as given: no placeholder is replaced (PsrLogger and the Monolog handler do that).
+     * @param array<string,mixed> $attributes special keys: 'exception' (a Throwable), 'event' (a string), 'trace_id' (32 hex
+     *        digits), 'span_id' (16 hex digits), 'time' (a DateTimeInterface, used when $time is null). A value of another
+     *        type or shape under one of those keys stays an ordinary attribute.
+     * @param \DateTimeInterface|null $time the record time; null means the 'time' attribute, or now
      * @return int|null local sequence, or null when filtered or refused (spool full)
      */
-    public function log(string $level, ?string $message, array $attributes = []): ?int
+    public function log(string $level, string|\Stringable|null $message, array $attributes = [], ?\DateTimeInterface $time = null): ?int
     {
         $sev = Values::SEVERITY[strtolower($level)] ?? throw new \InvalidArgumentException("unknown level $level");
         if ($sev < $this->minLevel) {
             return null;
         }
-        $time = $attributes['time'] ?? null;
-        $record = ['type' => 'record', 'time' => Values::rfc3339($time instanceof \DateTimeInterface ? Values::nanos($time) : Values::nowNanos()), 'severity_number' => $sev];
-        foreach (['event' => 'event', 'trace_id' => 'trace_id', 'span_id' => 'span_id'] as $k => $field) {
-            if (isset($attributes[$k])) {
-                $record[$field] = $k === 'event' ? (string)$attributes[$k] : strtolower((string)$attributes[$k]);
+        if ($time === null && ($attributes['time'] ?? null) instanceof \DateTimeInterface) {
+            $time = $attributes['time'];
+            unset($attributes['time']);
+        }
+        $record = ['type' => 'record', 'time' => Values::rfc3339($time !== null ? Values::nanos($time) : Values::nowNanos()), 'severity_number' => $sev];
+        $event = $attributes['event'] ?? null;
+        if (is_string($event) || $event instanceof \Stringable) {
+            $record['event'] = (string)$event;
+            unset($attributes['event']);
+        }
+        foreach (['trace_id' => 32, 'span_id' => 16] as $k => $hexDigits) {
+            $id = $attributes[$k] ?? null;
+            if (is_string($id) && strlen($id) === $hexDigits && ctype_xdigit($id)) {
+                $record[$k] = strtolower($id);
+                unset($attributes[$k]);
             }
         }
         if ($message !== null) {
-            $record['body'] = Values::encode($message);
+            $record['body'] = Values::encode((string)$message);
         }
         $exception = $attributes['exception'] ?? null;
-        unset($attributes['time'], $attributes['event'], $attributes['trace_id'], $attributes['span_id'], $attributes['exception']);
+        if ($exception instanceof \Throwable) {
+            unset($attributes['exception']);
+        }
         if ($attributes !== []) {
             $record['attributes'] = Values::attributes($attributes);
         }
@@ -128,11 +145,14 @@ final class Logger
         return $this->spool->append($record);
     }
 
-    public function debug(string $m, array $a = []): ?int { return $this->log('debug', $m, $a); }
-    public function info(string $m, array $a = []): ?int { return $this->log('info', $m, $a); }
-    public function warning(string $m, array $a = []): ?int { return $this->log('warn', $m, $a); }
-    public function error(string $m, array $a = []): ?int { return $this->log('error', $m, $a); }
-    public function critical(string $m, array $a = []): ?int { return $this->log('fatal', $m, $a); }
+    public function debug(string|\Stringable $m, array $a = []): ?int { return $this->log('debug', $m, $a); }
+    public function info(string|\Stringable $m, array $a = []): ?int { return $this->log('info', $m, $a); }
+    public function notice(string|\Stringable $m, array $a = []): ?int { return $this->log('notice', $m, $a); }
+    public function warning(string|\Stringable $m, array $a = []): ?int { return $this->log('warn', $m, $a); }
+    public function error(string|\Stringable $m, array $a = []): ?int { return $this->log('error', $m, $a); }
+    public function critical(string|\Stringable $m, array $a = []): ?int { return $this->log('fatal', $m, $a); }
+    public function alert(string|\Stringable $m, array $a = []): ?int { return $this->log('alert', $m, $a); }
+    public function emergency(string|\Stringable $m, array $a = []): ?int { return $this->log('emergency', $m, $a); }
 
     /** Ships now (blocking up to $budgetSeconds). Returns true when everything written so far is acknowledged. */
     public function flush(float $budgetSeconds = 10.0): bool
