@@ -786,10 +786,7 @@ fn serve(
             .route("/v1/admin/backups/verify", post(admin::verify_backup))
             .route("/metrics", get(ops::metrics))
             .route("/ui", get(ops::html))
-            .route("/ui/app.js", get(ops::script))
-            .route("/ui/admin.js", get(ops::admin_script))
-            .route("/ui/i18n.js", get(ops::i18n_script))
-            .route("/ui/app.css", get(ops::stylesheet))
+            .route("/ui/{file}", get(ops::ui_file))
             .layer(DefaultBodyLimit::max(wire::MAX_REQUEST))
             .layer(axum::middleware::from_fn_with_state(
                 state.clone(),

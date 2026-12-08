@@ -254,27 +254,67 @@ fn asset(content_type: &'static str, body: &'static str) -> Response {
 
 /// The web console, shared with the native per-user service.
 pub(crate) const CONSOLE_HTML: &str = include_str!("../../ui/index.html");
-pub(crate) const CONSOLE_SCRIPT: &str = include_str!("../../ui/app.js");
-pub(crate) const CONSOLE_ADMIN: &str = include_str!("../../ui/admin.js");
 /// English and Spanish text of the console, loaded before the other scripts.
 pub(crate) const CONSOLE_I18N: &str = include_str!("../../ui/i18n.js");
-pub(crate) const CONSOLE_STYLES: &str = include_str!("../../ui/app.css");
+
+const JS: &str = "text/javascript; charset=utf-8";
+const CSS: &str = "text/css; charset=utf-8";
+
+/// Every file of the console under `/ui/`: name, content type and body. The administration modules load only on a
+/// server; the per-user service serves them too, and they stay idle there (no administrative API).
+pub(crate) const CONSOLE_FILES: &[(&str, &str, &str)] = &[
+    ("index.html", "text/html; charset=utf-8", CONSOLE_HTML),
+    ("i18n.js", JS, CONSOLE_I18N),
+    ("app.js", JS, include_str!("../../ui/app.js")),
+    ("admin.js", JS, include_str!("../../ui/admin.js")),
+    (
+        "admin-system.js",
+        JS,
+        include_str!("../../ui/admin-system.js"),
+    ),
+    ("admin-data.js", JS, include_str!("../../ui/admin-data.js")),
+    (
+        "admin-protect.js",
+        JS,
+        include_str!("../../ui/admin-protect.js"),
+    ),
+    ("admin-ops.js", JS, include_str!("../../ui/admin-ops.js")),
+    ("app.css", CSS, include_str!("../../ui/app.css")),
+    ("admin.css", CSS, include_str!("../../ui/admin.css")),
+];
+
+/// A console file by name.
+pub(crate) fn console_file(name: &str) -> Option<(&'static str, &'static str)> {
+    CONSOLE_FILES
+        .iter()
+        .find(|(file, ..)| *file == name)
+        .map(|(_, kind, body)| (*kind, *body))
+}
 pub(crate) const CONSOLE_POLICY: &str = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'";
 
 pub async fn html() -> Response {
-    asset("text/html; charset=utf-8", CONSOLE_HTML)
+    console("index.html")
 }
-pub async fn script() -> Response {
-    asset("text/javascript; charset=utf-8", CONSOLE_SCRIPT)
+
+pub async fn ui_file(axum::extract::Path(name): axum::extract::Path<String>) -> Response {
+    console(&name)
 }
-pub async fn admin_script() -> Response {
-    asset("text/javascript; charset=utf-8", CONSOLE_ADMIN)
-}
-pub async fn i18n_script() -> Response {
-    asset("text/javascript; charset=utf-8", CONSOLE_I18N)
-}
-pub async fn stylesheet() -> Response {
-    asset("text/css; charset=utf-8", CONSOLE_STYLES)
+
+/// A console file. A debug build started with `LATTICELOG_CONSOLE_DIR` reads it from that directory instead, so the
+/// console can be changed without rebuilding; release builds always serve the copy compiled in.
+fn console(name: &str) -> Response {
+    let Some((kind, body)) = console_file(name) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    #[cfg(debug_assertions)]
+    if let Some(dir) = std::env::var_os("LATTICELOG_CONSOLE_DIR")
+        && let Ok(text) = std::fs::read_to_string(std::path::Path::new(&dir).join(name))
+    {
+        let mut response = asset(kind, "");
+        *response.body_mut() = axum::body::Body::from(text);
+        return response;
+    }
+    asset(kind, body)
 }
 
 pub async fn metrics(State(server): State<Arc<Server>>, headers: HeaderMap) -> ApiResult<Response> {
@@ -546,8 +586,9 @@ pub async fn verify(
 
 #[cfg(test)]
 mod console_text {
-    //! Every text of the console has its Spanish translation in `ui/i18n.js`, and the catalog holds nothing else.
-    use super::{CONSOLE_ADMIN, CONSOLE_HTML, CONSOLE_I18N, CONSOLE_SCRIPT};
+    //! Every text of the console has its Spanish translation (in `ui/i18n.js` or in a module's `I18N.add({...})`),
+    //! and the catalogs hold nothing else.
+    use super::{CONSOLE_FILES, CONSOLE_HTML};
     use std::collections::BTreeSet;
 
     /// Shown the same in every language: names, commands and examples.
@@ -650,39 +691,51 @@ mod console_text {
     #[test]
     fn every_console_text_has_its_spanish_translation() {
         let mut used = BTreeSet::new();
-        for source in [CONSOLE_SCRIPT, CONSOLE_ADMIN, CONSOLE_I18N] {
+        let scripts: Vec<&str> = CONSOLE_FILES
+            .iter()
+            .filter(|(name, ..)| name.ends_with(".js"))
+            .map(|(.., body)| *body)
+            .collect();
+        for source in &scripts {
             calls(source, &mut used);
         }
         markup(CONSOLE_HTML, &mut used);
         for same in SAME_IN_EVERY_LANGUAGE {
             used.remove(*same);
         }
-        let start = CONSOLE_I18N.find("const ES = {").expect("Spanish catalog");
-        let end = start
-            + CONSOLE_I18N[start..]
-                .find("\n  };")
-                .expect("end of the catalog");
         let mut catalog = BTreeSet::new();
-        for line in CONSOLE_I18N[start..end]
-            .lines()
-            .map(str::trim_start)
-            .filter(|l| l.starts_with('"'))
-        {
-            let at = CONSOLE_I18N.len() - CONSOLE_I18N[start..].len()
-                + CONSOLE_I18N[start..].find(line).unwrap();
-            let (key, after) = literal(CONSOLE_I18N, at).expect("catalog key");
-            let value_at = skip_space(CONSOLE_I18N, after + 1);
-            let (value, _) = literal(CONSOLE_I18N, value_at).expect("catalog value");
-            assert_eq!(
-                placeholders(&key),
-                placeholders(&value),
-                "the same {{values}} in {key:?} and {value:?}"
-            );
-            assert!(!value.trim().is_empty(), "{key:?} has an empty translation");
-            assert!(
-                catalog.insert(key.clone()),
-                "{key:?} is in the catalog twice"
-            );
+        for source in &scripts {
+            for marker in ["const ES = {", "I18N.add({"] {
+                for (block, _) in source.match_indices(marker) {
+                    // The entries are the lines right after the marker that start with a string.
+                    let mut at = block + source[block..].find('\n').expect("catalog line") + 1;
+                    loop {
+                        let line_end = source[at..].find('\n').map_or(source.len(), |n| at + n);
+                        let line = source[at..line_end].trim_start();
+                        if line.is_empty() || line.starts_with("//") {
+                            at = line_end + 1;
+                            continue;
+                        }
+                        let indent = source[at..line_end].len() - line.len();
+                        let Some((key, after)) = literal(source, at + indent) else {
+                            break;
+                        };
+                        let value_at = skip_space(source, after + 1);
+                        let (value, _) = literal(source, value_at).expect("catalog value");
+                        assert_eq!(
+                            placeholders(&key),
+                            placeholders(&value),
+                            "the same {{values}} in {key:?} and {value:?}"
+                        );
+                        assert!(!value.trim().is_empty(), "{key:?} has an empty translation");
+                        assert!(
+                            catalog.insert(key.clone()),
+                            "{key:?} is in the catalogs twice"
+                        );
+                        at = line_end + 1;
+                    }
+                }
+            }
         }
         let missing: Vec<_> = used.difference(&catalog).collect();
         let unused: Vec<_> = catalog.difference(&used).collect();

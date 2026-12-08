@@ -780,6 +780,8 @@ const I18N = (() => {
       location.reload();
     });
   }
-  return { lang, tx, txn, translateDom };
+  /** A module's own Spanish text (`I18N.add({...})` at its top), checked by the same test as the catalog above. */
+  const add = (entries) => { Object.assign(ES, entries); };
+  return { lang, tx, txn, translateDom, add };
 })();
 const { tx, txn } = I18N;
