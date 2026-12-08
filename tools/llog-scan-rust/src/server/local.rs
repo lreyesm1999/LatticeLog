@@ -694,15 +694,9 @@ pub fn import_format(
     }
 }
 
-/// A file of the web console (`index.html`, `app.js`, `app.css`): its content type and body.
+/// A file of the web console (see `ops::CONSOLE_FILES`): its content type and body.
 pub fn console_asset(name: &str) -> Option<(&'static str, &'static str)> {
-    use super::ops::{CONSOLE_HTML, CONSOLE_SCRIPT, CONSOLE_STYLES};
-    Some(match name {
-        "index.html" => ("text/html; charset=utf-8", CONSOLE_HTML),
-        "app.js" => ("text/javascript; charset=utf-8", CONSOLE_SCRIPT),
-        "app.css" => ("text/css; charset=utf-8", CONSOLE_STYLES),
-        _ => return None,
-    })
+    super::ops::console_file(name)
 }
 
 /// The console's Content-Security-Policy.

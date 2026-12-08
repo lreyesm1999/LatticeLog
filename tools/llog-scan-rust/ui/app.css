@@ -104,6 +104,7 @@ button.ghost { background: transparent; border-color: transparent; color: var(--
 button.ghost:hover { background: var(--surface-3); color: var(--fg); border-color: transparent; }
 button.small { padding: 2px 8px; font-size: 12px; }
 .icon-btn { padding: 6px 8px; line-height: 1; font-size: 16px; display: inline-flex; align-items: center; justify-content: center; }
+.lang-btn { padding: 6px 8px; min-width: 34px; font-size: 12px; font-weight: 600; letter-spacing: .04em; line-height: 1; }
 .icon-btn svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
 kbd { font-size: 11px; color: var(--muted); background: var(--surface-2); border: 1px solid var(--line-strong); border-bottom-width: 2px; border-radius: 5px; padding: 0 5px; }
 
@@ -360,6 +361,8 @@ table.events { table-layout: fixed; }
 }
 .empty h2 { margin: 12px 0 0; font: 650 17px/1.3 var(--font-display); }
 .empty p { margin: 0 0 10px; max-width: 560px; }
+.empty-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
+.bars .view-state, #catalog-state .view-state { padding: 40px 20px 32px; }
 /* infinite scroll */
 .sentinel { height: 1px; }
 .feed-end { display: flex; justify-content: center; align-items: center; gap: 10px; flex-wrap: wrap; padding: 6px 0 2px; font-size: 12px; color: var(--muted); }
@@ -536,7 +539,7 @@ table.ex-list { table-layout: auto; }
 .dot.bad { background: var(--error); box-shadow: 0 0 0 3px color-mix(in srgb, var(--error) 22%, transparent); }
 
 .ex-preview { border-left: 1px solid var(--line); overflow: auto; padding: 18px; display: flex; flex-direction: column; gap: 12px; }
-.ex-preview > * { animation: rise .2s var(--ease) both; }
+.ex-preview > * { animation: rise .2s var(--ease) both; flex-shrink: 0; } /* scroll the panel, never squeeze its boxes */
 .pv-head { display: flex; align-items: center; gap: 12px; }
 .pv-icon {
   width: 46px; height: 46px; border-radius: 13px; display: flex; align-items: center; justify-content: center; flex: none; color: var(--folder);
@@ -613,9 +616,9 @@ table.ex-list { table-layout: auto; }
 
 @media (max-width: 1180px) {
   .explorer { grid-template-columns: 220px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; height: auto; min-height: 0; }
-  .ex-tree { grid-row: 1 / span 2; max-height: calc(100vh - 150px); }
+  .ex-tree { grid-row: 1 / span 2; }
   .ex-main { height: max(300px, calc(100vh - 430px)); }
-  .ex-preview { border-left: 0; border-top: 1px solid var(--line); max-height: 280px; }
+  .ex-preview { border-left: 0; border-top: 1px solid var(--line); max-height: none; overflow: visible; }
   .ex-list th:nth-child(3), .ex-list td.type { display: none; }
   .ex-list td.loc { max-width: 180px; }
 }
@@ -650,3 +653,12 @@ table.ex-list { table-layout: auto; }
   .bars .track, .bars .pct { display: none; }
   .custom-since { width: 100%; }
 }
+
+/* ---------------------------------------------------------------- shared by the administration (admin.css has the rest) */
+.badge.ok { background: color-mix(in srgb, var(--ok) 14%, var(--surface)); color: var(--ok); border-color: color-mix(in srgb, var(--ok) 30%, transparent); }
+.badge.warn { background: var(--warn-bg); color: var(--warn); border-color: color-mix(in srgb, var(--warn) 30%, transparent); }
+.badge.bad { background: var(--error-bg); color: var(--error); border-color: color-mix(in srgb, var(--error) 30%, transparent); }
+button.danger { color: var(--error); border-color: color-mix(in srgb, var(--error) 40%, var(--line-strong)); }
+button.danger:hover:not(:disabled) { background: var(--error-bg); border-color: var(--error); }
+button:disabled { opacity: .5; cursor: not-allowed; }
+.adm-secret { display: block; padding: 10px 12px; font-size: 13px; overflow-wrap: anywhere; user-select: all; }

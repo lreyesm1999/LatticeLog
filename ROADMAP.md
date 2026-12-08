@@ -16,7 +16,7 @@ are history; the .NET code remains in git history up to commit `c59fa10`.
 
 ## Phase status
 
-Updated 2026-11-29. This is the source of truth for the status of each phase; details are in
+Updated 2026-12-08. This is the source of truth for the status of each phase; details are in
 `docs/decisions/PHASE-XX-REVIEW.md`.
 Statuses: PASS · CONDITIONAL (gate met with explicit open items) · NOT PASSED · NOT STARTED · N/A.
 
@@ -39,14 +39,14 @@ Statuses: PASS · CONDITIONAL (gate met with explicit open items) · NOT PASSED 
 | P14 | Local v1.0: production-ready local engine and SDKs | NOT PASSED (its 2026-11-18 evidence was measured on the .NET SDK; to repeat on the native build) |
 | P15 | CLI and local tools | CONDITIONAL (native CLI since 0.2.0-alpha.1) |
 | P16 | Remote ingestion protocol and collector | CONDITIONAL (binary body, multi-producer, TLS tested end to end; real network between machines pending) |
-| P17 | Query server and multi-tenancy | CONDITIONAL (online admin, retention, Docker image built and smoke-tested in CI; other hardware pending) |
-| P18 | Security, privacy and auditability | NOT PASSED (audit, erasure, brake, headers; no encryption at rest or pentest) |
-| P19 | Horizontal scalability and replication | NOT PASSED (async replica + manual failover; no cluster) |
-| P20 | Tiered storage and object storage | NOT STARTED |
+| P17 | Query server and multi-tenancy | CONDITIONAL (online admin, retention, Docker image built and smoke-tested in CI; managed namespaces with lifecycle and quotas since the enterprise foundation; other hardware pending) |
+| P18 | Security, privacy and auditability | NOT PASSED (audit, erasure, brake, headers, managed hashed tokens with expiry, rotation and no escalation, legal hold, encrypted backups and archives; no encryption of live data or pentest) |
+| P19 | Horizontal scalability and replication | NOT PASSED (one replica with epochs, fencing, control-plane replication, manual promotion and an opt-in replicated ack; no automatic failover, quorum or cluster) |
+| P20 | Tiered storage and object storage | NOT STARTED (backups and retention archives can be copied to S3-compatible storage; queries do not read from it) |
 | P21 | SDKs in other languages | CONDITIONAL (Python, Rust, TypeScript/Node.js and PHP; Java/Go out of scope for now) |
 | P22 | Read-only MCP adapter | CONDITIONAL |
 | P23 | Web console | CONDITIONAL (minimal, secure console; browser tests of the main flows in `tests/console`; no user testing) |
-| P24 | Operations, SRE, backup and DR | CONDITIONAL (metrics, verified backup, runbooks; no real drills) |
+| P24 | Operations, SRE, backup and DR | CONDITIONAL (metrics, verified incremental backups, scheduled jobs with retries and restore tests, runbooks, remote copies on S3-compatible storage tested against SeaweedFS; no real drills) |
 | P25 | Commercial product, licensing and SaaS | N/A (decision: free project under the MIT license; `docs/product/commercial-decisions.md`) |
 | P26 | Quality, chaos and internal certification | NOT PASSED (practices in place; stable hardware missing) |
 | P27 | Launch, documentation and support | CONDITIONAL (public repository under MIT; packages not published) |
@@ -68,7 +68,7 @@ Statuses: PASS · CONDITIONAL (gate met with explicit open items) · NOT PASSED 
 
 ## Next
 - P16–P17 open items: a real network between machines; publishing the image to a registry.
-- P18: encryption at rest, external pentest (`docs/security/pentest-scope.md`).
+- P18: encryption of live data, external pentest (`docs/security/pentest-scope.md`).
 - P24: run the runbooks on real infrastructure (restoring on another OS and CPU architecture already runs in CI).
 - **Platform**: the reference machine corrupts memory under all-core load (old BIOS/microcode); repeat the measurements
   on stable hardware, this time with the native build.
@@ -76,6 +76,10 @@ Statuses: PASS · CONDITIONAL (gate met with explicit open items) · NOT PASSED 
   x64 only.
 - External AI-friendly evaluation (P12-T17..T19) with an external model and human review.
 - Real datasets of our own in the lab (Loghub-2.0 measured with the native engine: `reports/loghub2-native.md`).
+- Enterprise administration program (`docs/enterprise/README.md`): phase 1 implemented, unreleased
+  (control plane, namespaces, managed tokens, operations engine, retention with archive, incremental backups, Admin
+  console) and encrypted backups and archives. Encryption of live data, object storage/tiers and HA are proposals
+  waiting for owner decisions (ADR-0015..0017).
 - The next-generation program (block index, crash tests, compaction, Loghub on the native build) keeps its own task
   list: `docs/next-generation/IMPLEMENTATION-STATUS.md`.
 

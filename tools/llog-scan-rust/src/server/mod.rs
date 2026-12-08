@@ -1,26 +1,36 @@
 //! Native LatticeLog server under migration.
 #[cfg(test)]
 mod active_index_tests;
+mod admin;
+pub mod admin_cli;
 mod auth;
+mod backups;
 mod contextual;
+mod control;
 #[cfg(test)]
 mod crash_tests;
+mod crypt;
 mod evidence;
 mod exchange;
 mod formats;
 #[cfg(feature = "fuzzing")]
 pub mod fuzz;
+mod ha;
+mod insight;
 pub mod local;
 mod local_index;
 mod log;
 pub mod migrate;
+mod operations;
 mod ops;
 mod query;
 mod read;
+mod remote;
 mod replica;
 mod reports;
 #[cfg(test)]
 mod rewrite_tests;
+mod s3;
 mod store;
 mod transport;
 mod wire;
@@ -45,7 +55,10 @@ use std::{
     io::{self, BufReader, Seek, SeekFrom, Write},
     net::{Ipv4Addr, SocketAddr},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, RwLock},
+    sync::{
+        Arc, Mutex, RwLock,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::{
@@ -55,7 +68,7 @@ use tokio::{
 };
 
 use crate::{Frame, Scanner};
-use auth::{ADMIN, Auth, INGEST, READ};
+use auth::{ADMIN, Auth, READ};
 use store::{AppendError, Catalog, Snapshot, Store, StoreOptions};
 use wire::{Batch, Block};
 
@@ -66,6 +79,11 @@ type DurableConfirmation = watch::Receiver<bool>;
 struct ApiError(StatusCode, Value, Option<u64>);
 
 impl ApiError {
+    /// The human-readable part, never a credential.
+    fn message(&self) -> String {
+        self.1["message"].as_str().unwrap_or_default().to_owned()
+    }
+
     fn new(status: StatusCode, code: &str, detail: impl ToString) -> Self {
         Self(
             status,
@@ -113,6 +131,13 @@ impl ApiError {
     }
 }
 
+/// An I/O failure answers `storage_error` without its details, which are only logged.
+impl From<io::Error> for ApiError {
+    fn from(error: io::Error) -> Self {
+        Self::storage(error)
+    }
+}
+
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let mut response = (self.0, Json(self.1)).into_response();
@@ -145,8 +170,27 @@ struct Server {
     audit: ops::Audit,
     brake: ops::Brake,
     backup_dir: Option<PathBuf>,
+    archive_dir: Option<PathBuf>,
+    /// Encrypts backups and archives when set (`--encryption-key-file`).
+    keys: Option<Arc<crypt::Keyring>>,
+    /// Copies backups and archives to S3-compatible storage when set (`--remote-backup`).
+    remote: Option<Arc<remote::Target>>,
     replication: replica::Statuses,
+    /// Role and epoch of this server between a primary and a replica (`ha`).
+    ha: ha::Ha,
+    /// How long `LatticeLog-Ack: replicated` waits for the replica.
+    replicated_ack_timeout: std::time::Duration,
     metrics_anonymous: bool,
+    control: control::Control,
+    operations: operations::Engine,
+    /// When this process started (nanoseconds since the epoch).
+    started: i64,
+    /// Started with `--certificate` (HTTPS).
+    tls: bool,
+    /// Started with `--allow-insecure-http`.
+    insecure_http_allowed: bool,
+    /// Counters, history and measurements for the console (`insight`).
+    insight: insight::Insight,
 }
 
 struct Namespace {
@@ -157,6 +201,8 @@ struct Namespace {
     catalog: Catalog,
     store_id: String,
     name: String,
+    /// Bytes of its segments, refreshed every few seconds and after maintenance (storage quotas, console).
+    size: AtomicU64,
 }
 
 impl Namespace {
@@ -170,7 +216,20 @@ impl Namespace {
             pending_commit: Mutex::default(),
             flushing: Mutex::default(),
             admin: Mutex::default(),
+            size: AtomicU64::new(0),
         })
+        .inspect(Self::refresh_size)
+    }
+
+    fn refresh_size(&self) {
+        let bytes = self
+            .snapshot()
+            .segments
+            .iter()
+            .filter_map(|segment| fs::metadata(&segment.path).ok())
+            .map(|metadata| metadata.len())
+            .sum();
+        self.size.store(bytes, Ordering::Relaxed);
     }
 
     fn snapshot(&self) -> Arc<Snapshot> {
@@ -278,6 +337,11 @@ impl Server {
         Ok((permit, token_permit))
     }
 
+    /// Scratch space on the data volume for plaintext that must not land next to encrypted backups.
+    fn work_dir(&self) -> PathBuf {
+        self.data.join("ops").join("work")
+    }
+
     fn store_path(&self, namespace: &str) -> PathBuf {
         self.data.join("ns").join(namespace.replace('/', "~"))
     }
@@ -297,6 +361,26 @@ impl Server {
         let mut stores = self.stores.write().expect("namespace registry");
         if let Some(store) = stores.get(ns) {
             return Ok(store.clone());
+        }
+        // A deletion marks the namespace before it takes the store out of the registry: a request that admitted
+        // the namespace earlier must not reopen, or create again, what is being moved to the trash.
+        if self
+            .control
+            .read()
+            .namespaces
+            .get(ns)
+            .is_some_and(|config| {
+                matches!(
+                    config.state,
+                    control::NamespaceState::Deleting | control::NamespaceState::Deleted
+                )
+            })
+        {
+            return Err(ApiError::new(
+                StatusCode::GONE,
+                "namespace_deleted",
+                "the namespace was deleted; recover it first",
+            ));
         }
         let store =
             Arc::new(Namespace::open(ns, &path, self.storage_options).map_err(ApiError::storage)?);
@@ -392,6 +476,8 @@ pub fn run(data: &Path, namespace: String, token: String, readers: usize) -> io:
         None,
         None,
         StoreOptions::BENCHMARK,
+        control::Control::memory(),
+        ha::Ha::memory(),
     )
 }
 
@@ -402,7 +488,17 @@ pub struct RunOptions {
     pub readers: usize,
     pub stdin_shutdown: bool,
     pub backup_dir: Option<PathBuf>,
+    /// Where retention copies segments before removing them, for policies with `archive`.
+    pub archive_dir: Option<PathBuf>,
+    /// Key file that encrypts backups and retention archives (`crypt`).
+    pub encryption_key_file: Option<PathBuf>,
+    /// `s3://bucket/prefix` for remote copies of backups and archives; endpoint and credentials from the environment.
+    pub remote_backup: Option<String>,
     pub replica_target: Option<(String, String)>,
+    /// Receives replication from a primary (`--replica`): refuses producers until promoted.
+    pub replica: bool,
+    /// How long `LatticeLog-Ack: replicated` waits for the replica (default 10 s).
+    pub replicated_ack_timeout: std::time::Duration,
     pub certificate: Option<(PathBuf, String)>,
     pub allow_insecure_http: bool,
     pub metrics_anonymous: bool,
@@ -417,12 +513,22 @@ impl Default for RunOptions {
             readers: 8,
             stdin_shutdown: false,
             backup_dir: None,
+            archive_dir: None,
+            encryption_key_file: None,
+            remote_backup: None,
             replica_target: None,
+            replica: false,
+            replicated_ack_timeout: std::time::Duration::from_secs(10),
             certificate: None,
             allow_insecure_http: false,
             metrics_anonymous: false,
         }
     }
+}
+
+/// `latticelog-server ha rejoin`: see `ha::rejoin`.
+pub fn ha_rejoin(data: &Path) -> io::Result<Value> {
+    ha::rejoin(data)
 }
 
 pub fn run_with_file(mut options: RunOptions) -> io::Result<()> {
@@ -449,14 +555,29 @@ pub fn run_with_file(mut options: RunOptions) -> io::Result<()> {
         None
     };
     fs::create_dir_all(options.data.join("ns"))?;
+    // Held until the server stops: a second server, or `ha rejoin`, on the same directory is refused.
+    let _data_lock = lock_data(&options.data)?;
     let cursor_key = persistent_key(&options.data)?;
     let auth = Auth::from_file(&options.tokens, cursor_key)?;
+    let control = control::Control::open(&options.data)?;
+    auth.set_managed(&control.read().tokens);
     let audit = ops::Audit::open(&options.data)?;
     let replica = options
         .replica_target
         .take()
         .map(|(target, token)| replica::Config::parse(&target, token))
         .transpose()?;
+    let ha = ha::Ha::open(&options.data, replica.is_some(), options.replica)?;
+    if let Some(config) = &replica
+        && ha.role() == ha::Role::Primary
+        && let Some(newer) = replica::newer_epoch(config, ha.epoch())
+    {
+        // The replica was promoted while this server was away: never accept a write as the old primary.
+        ha.fence(newer)?;
+        eprintln!(
+            "the replica follows a newer primary (epoch {newer}): this server starts fenced; run `latticelog-server ha rejoin`"
+        );
+    }
     serve(
         options,
         auth,
@@ -467,7 +588,31 @@ pub fn run_with_file(mut options: RunOptions) -> io::Result<()> {
         replica,
         tls,
         StoreOptions::SERVER,
+        control,
+        ha,
     )
+}
+
+/// Locks `data/server.lock` for as long as the returned file lives; fails at once if another process holds it.
+pub fn lock_data(data: &Path) -> io::Result<fs::File> {
+    fs::create_dir_all(data)?;
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(data.join("server.lock"))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(fs::TryLockError::WouldBlock) => Err(io::Error::new(
+            io::ErrorKind::WouldBlock,
+            format!(
+                "{} is in use by a running server: stop it first",
+                data.display()
+            ),
+        )),
+        Err(fs::TryLockError::Error(error)) => Err(error),
+    }
 }
 
 fn new_key() -> io::Result<[u8; 32]> {
@@ -511,8 +656,33 @@ fn serve(
     replica: Option<replica::Config>,
     tls: Option<tokio_native_tls::TlsAcceptor>,
     storage_options: StoreOptions,
+    control: control::Control,
+    ha: ha::Ha,
 ) -> io::Result<()> {
     let readers = options.readers;
+    let keys = match &options.encryption_key_file {
+        Some(path) => Some(Arc::new(crypt::Keyring::load(path).map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                format!("encryption key file {}: {error}", path.display()),
+            )
+        })?)),
+        None => None,
+    };
+    let remote = match &options.remote_backup {
+        Some(target) => {
+            if options.backup_dir.is_none() {
+                return Err(crate::invalid(
+                    "--remote-backup needs --backup-dir (backups are made locally first)",
+                ));
+            }
+            Some(Arc::new(remote::Target::from_env(target)?))
+        }
+        None => None,
+    };
+    let scheduled = control.persistent();
+    let operations = operations::Engine::new(scheduled.then_some(options.data.as_path()));
+    let https = tls.is_some();
     let state = Arc::new(Server {
         data: options.data,
         storage_options,
@@ -527,9 +697,23 @@ fn serve(
         audit,
         brake: ops::Brake::default(),
         backup_dir: options.backup_dir,
+        archive_dir: options.archive_dir,
+        keys,
+        remote,
         replication: replica::Statuses::default(),
+        ha,
+        replicated_ack_timeout: options.replicated_ack_timeout,
         metrics_anonymous: options.metrics_anonymous,
+        control,
+        operations,
+        started: now_nanos(),
+        tls: https,
+        insecure_http_allowed: options.allow_insecure_http,
+        insight: insight::Insight::default(),
     });
+    if scheduled {
+        operations::recover(&state)?;
+    }
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .max_blocking_threads(readers + 16)
@@ -543,6 +727,8 @@ fn serve(
         } else {
             None
         };
+        let scheduler = scheduled.then(|| tokio::spawn(operations::run(state.clone())));
+        let measurer = scheduled.then(|| tokio::spawn(insight::measure_dirs(state.clone())));
         let app = Router::new()
             .route("/v1/ingest", post(ingest))
             .route("/v1/search", get(search))
@@ -558,15 +744,67 @@ fn serve(
             .route("/v1/catalog", get(catalog))
             .route("/v1/namespaces", get(namespaces))
             .route("/v1/health", get(health))
+            .route("/v1/ha/status", get(ha::status))
+            .route("/v1/ha/control", post(ha::receive_control))
+            .route("/v1/admin/ha", get(ha::admin_status))
+            .route("/v1/admin/ha/promote", post(ha::promote))
             .route("/v1/admin/verify", post(ops::verify))
-            .route("/v1/admin/backup", post(ops::backup))
+            .route("/v1/admin/backup", post(admin::backup_now))
             .route("/v1/admin/retention", post(ops::retention))
             .route("/v1/admin/compact", post(ops::compact))
             .route("/v1/admin/erase", post(ops::erase))
+            .route("/v1/whoami", get(admin::whoami))
+            .route("/v1/admin/overview", get(admin::overview))
+            .route(
+                "/v1/admin/namespaces",
+                get(admin::list_namespaces).post(admin::create_namespace),
+            )
+            .route(
+                "/v1/admin/namespace",
+                get(admin::get_namespace).patch(admin::update_namespace),
+            )
+            .route(
+                "/v1/admin/namespace/disable",
+                post(admin::disable_namespace),
+            )
+            .route("/v1/admin/namespace/enable", post(admin::enable_namespace))
+            .route("/v1/admin/namespace/delete", post(admin::delete_namespace))
+            .route(
+                "/v1/admin/namespace/recover",
+                post(admin::recover_namespace),
+            )
+            .route("/v1/admin/namespace/purge", post(admin::purge_namespace))
+            .route("/v1/admin/namespace/restore", post(admin::restore_backup))
+            .route(
+                "/v1/admin/tokens",
+                get(admin::list_tokens).post(admin::create_token),
+            )
+            .route("/v1/admin/tokens/{id}/revoke", post(admin::revoke_token))
+            .route("/v1/admin/tokens/{id}/rotate", post(admin::rotate_token))
+            .route(
+                "/v1/admin/settings",
+                get(admin::get_settings).put(admin::put_settings),
+            )
+            .route("/v1/admin/audit", get(admin::audit))
+            .route(
+                "/v1/admin/jobs",
+                get(admin::list_jobs).post(admin::create_job),
+            )
+            .route(
+                "/v1/admin/jobs/{id}",
+                axum::routing::patch(admin::update_job).delete(admin::delete_job),
+            )
+            .route("/v1/admin/jobs/{id}/run", post(admin::run_job))
+            .route("/v1/admin/jobs/{id}/cancel", post(admin::cancel_job))
+            .route("/v1/admin/runs", get(admin::runs))
+            .route("/v1/admin/backups", get(admin::list_backups))
+            .route("/v1/admin/backups/verify", post(admin::verify_backup))
+            .route("/v1/admin/metrics/history", get(insight::metrics_history))
+            .route("/v1/admin/schedule/preview", get(insight::schedule_preview))
+            .route("/v1/admin/remote/check", post(insight::remote_check))
             .route("/metrics", get(ops::metrics))
             .route("/ui", get(ops::html))
-            .route("/ui/app.js", get(ops::script))
-            .route("/ui/app.css", get(ops::stylesheet))
+            .route("/ui/{file}", get(ops::ui_file))
             .layer(DefaultBodyLimit::max(wire::MAX_REQUEST))
             .layer(axum::middleware::from_fn_with_state(
                 state.clone(),
@@ -582,6 +820,9 @@ fn serve(
         .with_graceful_shutdown(transport::shutdown(options.stdin_shutdown))
         .await?;
         drop(replicator);
+        for task in [scheduler, measurer].into_iter().flatten() {
+            task.abort();
+        }
         for namespace in state.stores.read().expect("namespace registry").values() {
             namespace.writer.lock().expect("writer lock").finish()?;
         }
@@ -604,8 +845,32 @@ fn valid_namespace(value: &str) -> bool {
 }
 
 async fn ingest(State(server): State<Arc<Server>>, request: Request) -> ApiResult<Json<Value>> {
+    let result = ingest_request(&server, request).await;
+    if let Err(error) = &result {
+        // Refusals are counted for the console: one atomic increment, on the error path only.
+        server
+            .insight
+            .rejected
+            .count(error.0, error.1["error"].as_str().unwrap_or_default());
+    }
+    result
+}
+
+async fn ingest_request(server: &Arc<Server>, request: Request) -> ApiResult<Json<Value>> {
     let headers = request.headers();
-    let token = server.auth.require(headers, INGEST)?;
+    let (scope, epoch) = ha::ingest_scope(server, headers)?;
+    let token = server.auth.require(headers, scope)?;
+    if let Some(epoch) = epoch {
+        // Only a primary's replicate token for every namespace may move this server's epoch.
+        if !token.global() {
+            return Err(ApiError::new(
+                StatusCode::FORBIDDEN,
+                "forbidden",
+                "replication needs a replicate token for every namespace",
+            ));
+        }
+        server.ha.accept_epoch(epoch)?;
+    }
     let ns = token
         .namespace(
             headers
@@ -632,9 +897,16 @@ async fn ingest(State(server): State<Arc<Server>>, request: Request) -> ApiResul
             "expected a LatticeLog ingest envelope",
         ));
     }
-    let fsync = headers
-        .get("latticelog-ack")
-        .is_none_or(|value| value != "os");
+    let ack_mode = headers.get("latticelog-ack");
+    let fsync = ack_mode.is_none_or(|value| value != "os");
+    let replicated = ack_mode.is_some_and(|value| value == "replicated");
+    if replicated && !server.replication.active() {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "replication_not_configured",
+            "LatticeLog-Ack: replicated needs a primary started with --replicate-to",
+        ));
+    }
     let slot = server.ingesters.clone().try_acquire_owned().map_err(|_| {
         ApiError::new(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -645,7 +917,7 @@ async fn ingest(State(server): State<Arc<Server>>, request: Request) -> ApiResul
     })?;
     let body = tokio::time::timeout(
         std::time::Duration::from_secs(15),
-        Bytes::from_request(request, &server),
+        Bytes::from_request(request, server.as_ref()),
     )
     .await
     .map_err(|_| {
@@ -681,11 +953,15 @@ async fn ingest(State(server): State<Arc<Server>>, request: Request) -> ApiResul
         }
     }
     let observed = now_nanos();
-    let (mut ack, confirmation, _slot) = spawn_blocking(move || {
+    let ns_name = ns.clone();
+    let waiter = server;
+    let server = server.clone();
+    let (mut ack, confirmation, slot, namespace) = spawn_blocking(move || {
         let batch = Batch::read(&body).map_err(ApiError::invalid)?;
         server
             .auth
             .authorize_batch(&token, &batch.producer, batch.count)?;
+        admin::admit(&server, &ns, batch.count)?;
         let decoded = batch.block().map_err(ApiError::invalid)?;
         if batch.first > 1
             && !batch.allow_gap
@@ -694,6 +970,7 @@ async fn ingest(State(server): State<Arc<Server>>, request: Request) -> ApiResul
             return Err(ApiError::gap(0));
         }
         let namespace = server.open(&ns, true)?;
+        admin::over_quota(&server, &namespace)?;
         let (ack, confirmation) =
             namespace
                 .append(&batch, decoded, fsync, observed)
@@ -711,7 +988,11 @@ async fn ingest(State(server): State<Arc<Server>>, request: Request) -> ApiResul
                     .retry_after(30),
                     AppendError::Gap(cursor) => ApiError::gap(cursor),
                 })?;
-        Ok((ack, confirmation, slot))
+        server.insight.accepted.fetch_add(
+            ack["stored"].as_u64().unwrap_or_default(),
+            Ordering::Relaxed,
+        );
+        Ok((ack, confirmation, slot, namespace))
     })
     .await
     .map_err(ApiError::storage)??;
@@ -724,7 +1005,50 @@ async fn ingest(State(server): State<Arc<Server>>, request: Request) -> ApiResul
         }
         ack["ack"] = json!("FsyncConfirmed");
     }
+    // Waiting for the replica takes no ingest slot: a slow replica must not block `fsync` producers.
+    drop(slot);
+    if replicated {
+        // The batch's last record in this server's store; a batch made only of duplicates waits for everything
+        // stored so far, which includes it.
+        let target = ack["server_seq_last"]
+            .as_str()
+            .and_then(|text| text.parse::<u64>().ok())
+            .filter(|last| *last > 0)
+            .unwrap_or_else(|| namespace.snapshot().last);
+        if !waiter
+            .replication
+            .wait_replicated(
+                &ns_name,
+                &namespace.store_id,
+                target,
+                waiter.replicated_ack_timeout,
+                || waiter.ha.role() == ha::Role::Fenced,
+            )
+            .await
+        {
+            return Err(replicated_failure(waiter));
+        }
+        ack["ack"] = json!("ReplicatedConfirmed");
+        ack["replicated_through"] = json!(target.to_string());
+    }
     Ok(Json(ack))
+}
+
+fn replicated_failure(waiter: &Server) -> ApiError {
+    if waiter.ha.role() == ha::Role::Fenced {
+        ApiError::new(
+            StatusCode::CONFLICT,
+            "fenced",
+            "this server was replaced by a newer primary; the batch is stored here but not on the replica",
+        )
+    } else {
+        ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "replication_timeout",
+            "the batch is durable on this server but the replica did not confirm it in time; resend it",
+        )
+        .retry_after(1)
+    }
 }
 
 #[derive(Deserialize)]

@@ -28,7 +28,9 @@ jobs:
       - name: Code style (rustfmt)
         run: cargo fmt --check --manifest-path "$CRATE"
       - name: Lints (clippy, warnings are errors)
-        run: cargo clippy --locked --all-targets --features server-pilot --manifest-path "$CRATE" -- -D warnings
+        run: |
+          cargo clippy --locked --all-targets --features server-pilot --manifest-path "$CRATE" -- -D warnings
+          cargo clippy --locked --all-targets --features server-pilot,encryption --manifest-path "$CRATE" -- -D warnings
       - name: Fuzz targets on their seeds and damaged copies (QA-01)
         run: cargo test --locked --features fuzzing --lib --manifest-path "$CRATE" fuzz::tests
 
@@ -59,10 +61,21 @@ jobs:
           tools: none
       - name: Rust toolchain
         run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal && rustup default "$RUST_TOOLCHAIN"
+      - name: S3-compatible storage for the remote backup tests (SeaweedFS 4.57, SigV4 enforced; Linux x64 only)
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          docker run -d --name seaweed -p 8333:8333 -p 8888:8888 -v "$PWD/tools/llog-scan-rust/tests/s3:/cfg:ro"             chrislusf/seaweedfs@sha256:ac75168c58bd25cb9a01ae7e41647373c53a20894ed5696f3aa2d17f12a29e6f             server -dir=/data -s3 -s3.config=/cfg/seaweedfs-s3.json -ip.bind=0.0.0.0
+          for i in $(seq 60); do curl -s -o /dev/null http://127.0.0.1:8333 && curl -s -o /dev/null http://127.0.0.1:8888 && break; sleep 1; done
+          {
+            echo "LATTICELOG_TEST_S3=http://127.0.0.1:8333"
+            echo "LATTICELOG_TEST_S3_FILER=http://127.0.0.1:8888"
+            echo "AWS_ACCESS_KEY_ID=llog-test-access"
+            echo "AWS_SECRET_ACCESS_KEY=llog-test-secret-not-for-production"
+          } >> "$GITHUB_ENV"
       - name: Engine, CLI, MCP and service tests
-        run: cargo test --locked --release --features server-pilot --manifest-path "$CRATE"
+        run: cargo test --locked --release --features server-pilot,encryption --manifest-path "$CRATE"
       - name: Build the CLI and the server
-        run: cargo build --locked --release --features server-pilot --bins --manifest-path "$CRATE"
+        run: cargo build --locked --release --features server-pilot,encryption --bins --manifest-path "$CRATE"
       - name: Python SDK tests (local mode, structlog)
         run: python -m unittest discover -s sdks/python/tests
       - name: Independent reader on golden files (gate G4)
@@ -78,6 +91,30 @@ jobs:
           ext=""; if [ "$RUNNER_OS" = Windows ]; then ext=.exe; fi
           # Python, Rust, Node.js and PHP are installed above: every check must run.
           python -I tests/sdk/interop.py --require --server "$bin/latticelog-server$ext" --cli "$bin/latticelog$ext"
+
+  upgrade:
+    # Upgrade and rollback against the previous release (tests/upgrade/README.md): the previous release's server writes
+    # data, tokens, a replica and a backup; this build opens them; the previous release opens what this build wrote.
+    # PREVIOUS_RELEASE is moved forward with each release.
+    runs-on: ubuntu-latest
+    env:
+      PREVIOUS_RELEASE: v0.3.0-alpha.2
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Rust toolchain
+        run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal && rustup default "$RUST_TOOLCHAIN"
+      - name: Build the previous release's server
+        run: |
+          git worktree add "$RUNNER_TEMP/previous" "$PREVIOUS_RELEASE"
+          cargo build --locked --features server-pilot --bin latticelog-server \
+            --manifest-path "$RUNNER_TEMP/previous/tools/llog-scan-rust/Cargo.toml" --target-dir "$RUNNER_TEMP/previous-target"
+          echo "LATTICELOG_OLD_SERVER=$RUNNER_TEMP/previous-target/debug/latticelog-server" >> "$GITHUB_ENV"
+      - name: Upgrade and rollback test
+        run: >-
+          cargo test --locked --features server-pilot,encryption --manifest-path "$CRATE" --test admin
+          data_tokens_and_a_replica_of_the_previous_release_keep_working -- --exact
 
   rust-sdk:
     # The Rust SDK on its own: formatting, clippy for each feature set (TLS included, which needs a C compiler for

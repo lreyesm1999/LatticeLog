@@ -68,7 +68,7 @@ server. If the server is unavailable, data waits on the application's disk, whic
 
 ## 5. Known limits
 
-- Optional asynchronous replica with manual failover (`docs/operations/replication.md`); no cluster and no automatic
-  failover. Without a replica, losing the disk loses whatever is not in a backup or in the producers' local stores.
+- Optional replica with manual promotion and fencing of the old primary (`docs/operations/replication.md`); no cluster
+  and no automatic failover. Without a replica, losing the disk loses whatever is not in a backup or in the producers' local stores.
 - The Docker image is built, scanned and smoke-tested over HTTPS on every CI run (`deploy/smoke-test.sh`, which you
   can also run locally). It is not published to a registry yet: build it from the repository.

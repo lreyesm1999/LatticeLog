@@ -60,6 +60,7 @@ impl Brake {
 }
 
 pub struct Audit {
+    root: Option<std::path::PathBuf>,
     queue: Option<SyncSender<Value>>,
     dropped: Arc<AtomicU64>,
     writer: Option<std::thread::JoinHandle<()>>,
@@ -68,6 +69,7 @@ pub struct Audit {
 impl Audit {
     pub fn disabled() -> Self {
         Self {
+            root: None,
             queue: None,
             dropped: Arc::default(),
             writer: None,
@@ -77,6 +79,7 @@ impl Audit {
     pub fn open(data: &Path) -> std::io::Result<Self> {
         let root = data.join("audit");
         fs::create_dir_all(&root)?;
+        let reader_root = root.clone();
         let (tx, rx) = mpsc::sync_channel::<Value>(1024);
         let dropped = Arc::new(AtomicU64::new(0));
         let failures = dropped.clone();
@@ -100,10 +103,83 @@ impl Audit {
                 }
             })?;
         Ok(Self {
+            root: Some(reader_root),
             queue: Some(tx),
             dropped,
             writer: Some(writer),
         })
+    }
+
+    /// Records an administrative action: who did what to which target. Secrets never reach this record.
+    pub fn action(
+        &self,
+        actor: &super::auth::Token,
+        action: &str,
+        target: &str,
+        namespace: Option<&str>,
+        detail: Value,
+    ) {
+        self.push(json!({
+            "time": super::time_text(now_nanos()), "action": action, "actor": actor.id,
+            "target": target, "namespace": namespace, "detail": detail,
+        }));
+    }
+
+    /// The newest `limit` entries that pass `keep`, newest first, read from the daily files between `days` (inclusive
+    /// `YYYYMMDD` bounds, oldest then newest; files outside are not read). Entries whose checksum does not match are
+    /// returned as `{"tampered": true}` when `tampered` is set (they have no time or actor to filter on), otherwise
+    /// only counted. Returns the entries and how many tampered lines were met.
+    pub fn recent(
+        &self,
+        limit: usize,
+        days: (Option<&str>, Option<&str>),
+        tampered: bool,
+        keep: impl Fn(&Value) -> bool,
+    ) -> std::io::Result<(Vec<Value>, u64)> {
+        let Some(root) = &self.root else {
+            return Ok((Vec::new(), 0));
+        };
+        let mut files: Vec<_> = fs::read_dir(root)?
+            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+            .filter(|path| path.extension().is_some_and(|ext| ext == "jsonl"))
+            .filter(|path| {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                let day = name.trim_start_matches("audit-").trim_end_matches(".jsonl");
+                days.0.is_none_or(|oldest| day >= oldest)
+                    && days.1.is_none_or(|newest| day <= newest)
+            })
+            .collect();
+        files.sort();
+        let mut out = Vec::new();
+        let mut damaged = 0;
+        for file in files.iter().rev() {
+            let text = fs::read_to_string(file)?;
+            for line in text.lines().rev() {
+                let Some((crc, body)) = line.split_once(' ') else {
+                    continue;
+                };
+                let event = if u32::from_str_radix(crc, 16).ok()
+                    == Some(crc32fast::hash(body.as_bytes()))
+                {
+                    serde_json::from_str(body).unwrap_or_else(|_| json!({"tampered": true}))
+                } else {
+                    json!({"tampered": true, "file": file.file_name().map(|n| n.to_string_lossy().into_owned())})
+                };
+                let keep = if event.get("tampered").is_some() {
+                    damaged += 1;
+                    tampered
+                } else {
+                    keep(&event)
+                };
+                if keep {
+                    out.push(event);
+                    if out.len() >= limit {
+                        return Ok((out, damaged));
+                    }
+                }
+            }
+        }
+        Ok((out, damaged))
     }
 
     fn push(&self, event: Value) {
@@ -140,6 +216,12 @@ pub async fn middleware(
     let uri = request.uri().clone();
     let method = request.method().clone();
     let mut response = if let Some(retry) = address.and_then(|ip| server.brake.retry_after(ip)) {
+        if uri.path() == "/v1/ingest" {
+            server
+                .insight
+                .rejected
+                .count(StatusCode::TOO_MANY_REQUESTS, "auth_rate_limited");
+        }
         ApiError::new(
             StatusCode::TOO_MANY_REQUESTS,
             "auth_rate_limited",
@@ -147,6 +229,8 @@ pub async fn middleware(
         )
         .retry_after(retry)
         .into_response()
+    } else if let Some(refused) = super::ha::admin_allowed(&server, &method, uri.path()) {
+        refused.into_response()
     } else {
         next.run(request).await
     };
@@ -193,18 +277,67 @@ fn asset(content_type: &'static str, body: &'static str) -> Response {
 
 /// The web console, shared with the native per-user service.
 pub(crate) const CONSOLE_HTML: &str = include_str!("../../ui/index.html");
-pub(crate) const CONSOLE_SCRIPT: &str = include_str!("../../ui/app.js");
-pub(crate) const CONSOLE_STYLES: &str = include_str!("../../ui/app.css");
+/// English and Spanish text of the console, loaded before the other scripts.
+pub(crate) const CONSOLE_I18N: &str = include_str!("../../ui/i18n.js");
+
+const JS: &str = "text/javascript; charset=utf-8";
+const CSS: &str = "text/css; charset=utf-8";
+
+/// Every file of the console under `/ui/`: name, content type and body. The administration modules load only on a
+/// server; the per-user service serves them too, and they stay idle there (no administrative API).
+pub(crate) const CONSOLE_FILES: &[(&str, &str, &str)] = &[
+    ("index.html", "text/html; charset=utf-8", CONSOLE_HTML),
+    ("i18n.js", JS, CONSOLE_I18N),
+    ("app.js", JS, include_str!("../../ui/app.js")),
+    ("admin.js", JS, include_str!("../../ui/admin.js")),
+    (
+        "admin-system.js",
+        JS,
+        include_str!("../../ui/admin-system.js"),
+    ),
+    ("admin-data.js", JS, include_str!("../../ui/admin-data.js")),
+    (
+        "admin-protect.js",
+        JS,
+        include_str!("../../ui/admin-protect.js"),
+    ),
+    ("admin-ops.js", JS, include_str!("../../ui/admin-ops.js")),
+    ("app.css", CSS, include_str!("../../ui/app.css")),
+    ("admin.css", CSS, include_str!("../../ui/admin.css")),
+];
+
+/// A console file by name.
+pub(crate) fn console_file(name: &str) -> Option<(&'static str, &'static str)> {
+    CONSOLE_FILES
+        .iter()
+        .find(|(file, ..)| *file == name)
+        .map(|(_, kind, body)| (*kind, *body))
+}
 pub(crate) const CONSOLE_POLICY: &str = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'";
 
 pub async fn html() -> Response {
-    asset("text/html; charset=utf-8", CONSOLE_HTML)
+    console("index.html")
 }
-pub async fn script() -> Response {
-    asset("text/javascript; charset=utf-8", CONSOLE_SCRIPT)
+
+pub async fn ui_file(axum::extract::Path(name): axum::extract::Path<String>) -> Response {
+    console(&name)
 }
-pub async fn stylesheet() -> Response {
-    asset("text/css; charset=utf-8", CONSOLE_STYLES)
+
+/// A console file. A debug build started with `LATTICELOG_CONSOLE_DIR` reads it from that directory instead, so the
+/// console can be changed without rebuilding; release builds always serve the copy compiled in.
+fn console(name: &str) -> Response {
+    let Some((kind, body)) = console_file(name) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    #[cfg(debug_assertions)]
+    if let Some(dir) = std::env::var_os("LATTICELOG_CONSOLE_DIR")
+        && let Ok(text) = std::fs::read_to_string(std::path::Path::new(&dir).join(name))
+    {
+        let mut response = asset(kind, "");
+        *response.body_mut() = axum::body::Body::from(text);
+        return response;
+    }
+    asset(kind, body)
 }
 
 pub async fn metrics(State(server): State<Arc<Server>>, headers: HeaderMap) -> ApiResult<Response> {
@@ -230,6 +363,17 @@ pub async fn metrics(State(server): State<Arc<Server>>, headers: HeaderMap) -> A
     let open_queries = server.max_readers - server.readers.available_permits();
     let dropped = server.audit.dropped();
     let replication = server.replication.json();
+    let operations = [
+        (
+            "succeeded",
+            server.operations.succeeded.load(Ordering::Relaxed),
+        ),
+        ("failed", server.operations.failed.load(Ordering::Relaxed)),
+        (
+            "interrupted",
+            server.operations.interrupted.load(Ordering::Relaxed),
+        ),
+    ];
     let body = spawn_blocking(move || {
         let mut out = format!("# TYPE latticelog_queries_running gauge\nlatticelog_queries_running {open_queries}\n# TYPE latticelog_audit_events_dropped_total counter\nlatticelog_audit_events_dropped_total {dropped}\n");
         let namespaces: Vec<_> = stores.iter().map(|ns| {
@@ -253,6 +397,10 @@ pub async fn metrics(State(server): State<Arc<Server>>, headers: HeaderMap) -> A
                 };
                 writeln!(out, "{metric}{{namespace=\"{ns}\"}} {value}").unwrap();
             }
+        }
+        writeln!(out, "# TYPE latticelog_operations_runs_total counter").unwrap();
+        for (outcome, value) in operations {
+            writeln!(out, "latticelog_operations_runs_total{{outcome=\"{outcome}\"}} {value}").unwrap();
         }
         if !replication.is_empty() {
             writeln!(out, "# TYPE latticelog_replication_lag_records gauge").unwrap();
@@ -293,37 +441,34 @@ pub async fn retention(
 ) -> ApiResult<Json<Value>> {
     let token = server.auth.require(&headers, ADMIN)?;
     let ns = token.namespace(args.ns.as_deref())?.to_owned();
-    let now = now_nanos();
-    let cutoff = super::parse_time(args.max_age.as_deref(), now)?;
-    if cutoff.is_some_and(|value| value >= now) {
-        return Err(ApiError::invalid("max_age must be a positive duration"));
+    // Without max_age or max_mb, the namespace's configured policy (or the server default) applies.
+    let explicit =
+        (args.max_age.is_some() || args.max_mb.is_some()).then(|| super::control::Retention {
+            max_age: args.max_age.clone(),
+            max_mb: args.max_mb,
+            archive: false,
+        });
+    if let Some(policy) = &explicit {
+        super::admin::check_retention(policy)?;
     }
-    let max_bytes = args
-        .max_mb
-        .map(|n| n.clamp(1, i32::MAX as u64) * 1024 * 1024);
-    if cutoff.is_none() && max_bytes.is_none() {
-        return Err(ApiError::invalid("give max_age and/or max_mb"));
-    }
-    let reason = cutoff.map_or_else(String::new, |cutoff| {
-        format!(
-            "max_age {}",
-            super::read::duration_text(now.saturating_sub(cutoff))
-        )
-    });
-    spawn_blocking(move || {
-        let namespace = server.open(&ns, false)?;
-        let _admin = namespace.admin.lock().expect("admin operation");
-        let mut result = namespace
-            .writer
-            .lock()
-            .expect("writer lock")
-            .retention(cutoff, &reason, max_bytes, args.dry_run.unwrap_or(false))
-            .map_err(ApiError::storage)?;
-        result["namespace"] = json!(ns);
-        Ok(Json(result))
+    let dry_run = args.dry_run.unwrap_or(false);
+    let actor = token.clone();
+    let result = spawn_blocking(move || {
+        let result = super::operations::retention(&server, &ns, explicit, dry_run);
+        if !dry_run && let Ok(value) = &result {
+            server.audit.action(
+                &actor,
+                "retention.apply",
+                &ns,
+                Some(&ns),
+                json!({"segments": value["segments"], "records": value["records"]}),
+            );
+        }
+        result
     })
     .await
-    .map_err(ApiError::storage)?
+    .map_err(ApiError::storage)??;
+    Ok(Json(result))
 }
 
 #[derive(Deserialize)]
@@ -340,41 +485,17 @@ pub async fn compact(
 ) -> ApiResult<Json<Value>> {
     let token = server.auth.require(&headers, ADMIN)?;
     let ns = token.namespace(args.ns.as_deref())?.to_owned();
-    let compression = match args.policy.as_deref() {
-        None | Some("balanced") => Compression::default(),
-        Some("fast") => Compression::fast(),
-        Some("compact") => Compression::best(),
-        _ => {
-            return Err(ApiError::invalid(
-                "policy must be fast, balanced or compact",
-            ));
-        }
-    };
-    let target = args.target_mb.unwrap_or(256).clamp(1, 4096) * 1024 * 1024;
     spawn_blocking(move || {
-        let namespace = server.open(&ns, false)?;
-        let _admin = namespace.admin.lock().expect("admin operation");
-        let snapshot = namespace.snapshot();
-        let pending =
-            super::store::plan_compaction(&snapshot, target).map_err(ApiError::storage)?;
-        if pending.is_empty() {
-            return Err(ApiError::new(
-                StatusCode::CONFLICT,
-                "compaction_refused",
-                "no adjacent sealed segments fit the target",
-            ));
-        }
-        let mut results = Vec::new();
-        for parts in pending {
-            results.push(rewrite(
-                &namespace,
-                parts,
-                None,
-                compression,
-                "compaction_refused",
-            )?);
-        }
-        Ok(Json(json!({"namespace": ns, "compactions": results})))
+        let value =
+            super::operations::compact(&server, &ns, args.policy.as_deref(), args.target_mb)?;
+        server.audit.action(
+            &token,
+            "namespace.compact",
+            &ns,
+            Some(&ns),
+            json!({"policy": args.policy, "target_mb": args.target_mb}),
+        );
+        Ok(Json(value))
     })
     .await
     .map_err(ApiError::storage)?
@@ -400,6 +521,9 @@ pub async fn erase(
         let predicate = super::query::Predicate::parse(&args.filter)
             .map_err(|error| ApiError::new(StatusCode::BAD_REQUEST, "invalid_query", error))?;
         if predicate.unfiltered() { return Err(ApiError::invalid("erase requires a filter narrower than TRUE")); }
+        if !dry_run && server.control.read().namespaces.get(&ns).is_some_and(|config| config.legal_hold) {
+            return Err(ApiError::new(StatusCode::CONFLICT, "legal_hold", "the namespace is under legal hold; lift it before erasing"));
+        }
         let namespace = server.open(&ns, false)?;
         let _admin = namespace.admin.lock().expect("admin operation");
         if !dry_run { namespace.writer.lock().expect("writer lock").finish().map_err(ApiError::storage)?; }
@@ -426,6 +550,11 @@ pub async fn erase(
                 rewritten += 1;
             }
         }
+        if !dry_run {
+            // the filter is recorded: it says what was erased, and erasing is irreversible
+            server.audit.action(&token, "namespace.erase", &ns, Some(&ns),
+                json!({"filter": args.filter, "records": matched, "segments_rewritten": rewritten}));
+        }
         Ok(Json(json!({
             "namespace": ns, "dry_run": dry_run, "filter": args.filter, "records": matched,
             "segments_rewritten": rewritten, "note": "copies outside this store (producer stores, exports, backups, replicas) are not affected",
@@ -433,7 +562,7 @@ pub async fn erase(
     }).await.map_err(ApiError::storage)?
 }
 
-fn rewrite(
+pub(super) fn rewrite(
     namespace: &super::Namespace,
     parts: Vec<Arc<super::store::Segment>>,
     erase: Option<&super::query::Predicate<'_>>,
@@ -492,55 +621,165 @@ pub async fn verify(
     .map_err(ApiError::storage)?
 }
 
-pub async fn backup(
-    State(server): State<Arc<Server>>,
-    headers: HeaderMap,
-    Query(query): Query<AdminQuery>,
-) -> ApiResult<Json<Value>> {
-    let token = server.auth.require(&headers, ADMIN)?;
-    let ns = token.namespace(query.ns.as_deref())?.to_owned();
-    let root = server.backup_dir.clone().ok_or_else(|| {
-        ApiError::new(
-            StatusCode::CONFLICT,
-            "backup_not_configured",
-            "start the server with a backup directory",
-        )
-    })?;
-    let permit = server.readers.clone().try_acquire_owned().map_err(|_| {
-        ApiError::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "overloaded",
-            "query slots are occupied",
-        )
-    })?;
-    spawn_blocking(move || {
-        let _permit = permit;
-        let namespace = server.open(&ns, false)?;
-        let _admin = namespace.admin.lock().expect("admin operation");
-        // Read before the snapshot: sealing a segment saves the cursors, and cursors newer than the copied records
-        // would make the restored store acknowledge records it does not hold.
-        let store = server.store_path(&ns);
-        let checkpoint = super::store::checkpoint_file(&store).map_err(ApiError::storage)?;
-        let snapshot = namespace.snapshot();
-        let target = root.join(ns.replace('/', "~"));
-        fs::create_dir_all(&target).map_err(ApiError::storage)?;
-        let name = format!(
-            "{}-{}",
-            now_nanos(),
-            super::hex(&super::new_key().map_err(ApiError::storage)?[..8])
+#[cfg(test)]
+mod console_text {
+    //! Every text of the console has its Spanish translation (in `ui/i18n.js` or in a module's `I18N.add({...})`),
+    //! and the catalogs hold nothing else.
+    use super::{CONSOLE_FILES, CONSOLE_HTML};
+    use std::collections::BTreeSet;
+
+    /// Shown the same in every language: names, commands and examples.
+    const SAME_IN_EVERY_LANGUAGE: &[&str] = &[
+        "LatticeLog",
+        "llog ui",
+        "\"connection refused\"",
+        "Debug+",
+        "Info+",
+        "Warn+",
+        "Esc",
+    ];
+
+    /// The JavaScript string literal starting at `at` (a double quote): its text and the index after it.
+    fn literal(source: &str, at: usize) -> Option<(String, usize)> {
+        let bytes = source.as_bytes();
+        if bytes.get(at) != Some(&b'"') {
+            return None;
+        }
+        let mut text = String::new();
+        let mut chars = source[at + 1..].char_indices();
+        while let Some((i, c)) = chars.next() {
+            match c {
+                '"' => return Some((text, at + 1 + i + 1)),
+                '\\' => match chars.next()?.1 {
+                    'n' => text.push('\n'),
+                    other => text.push(other),
+                },
+                other => text.push(other),
+            }
+        }
+        None
+    }
+
+    fn skip_space(source: &str, mut at: usize) -> usize {
+        while source
+            .as_bytes()
+            .get(at)
+            .is_some_and(u8::is_ascii_whitespace)
+        {
+            at += 1;
+        }
+        at
+    }
+
+    /// The texts passed to `tx("…")` and `txn("…", "…", …)`.
+    fn calls(source: &str, out: &mut BTreeSet<String>) {
+        for name in ["tx(", "txn("] {
+            for (at, _) in source.match_indices(name) {
+                let before = source[..at].chars().next_back();
+                if before.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '.' || c == '$') {
+                    continue;
+                }
+                let Some((first, end)) = literal(source, skip_space(source, at + name.len()))
+                else {
+                    continue;
+                };
+                out.insert(first);
+                if name == "txn(" {
+                    let comma = skip_space(source, end);
+                    assert_eq!(source.as_bytes()[comma], b',', "txn needs two texts");
+                    let (second, _) =
+                        literal(source, skip_space(source, comma + 1)).expect("txn plural text");
+                    out.insert(second);
+                }
+            }
+        }
+    }
+
+    /// The static text of index.html: text between tags and the title, placeholder and aria-label attributes.
+    fn markup(html: &str, out: &mut BTreeSet<String>) {
+        let mut rest = html.to_string();
+        while let Some(start) = rest.find("<svg") {
+            let end = rest[start..].find("</svg>").expect("closed svg") + start + "</svg>".len();
+            rest.replace_range(start..end, "");
+        }
+        for attribute in ["title=\"", "placeholder=\"", "aria-label=\""] {
+            for (at, _) in rest.match_indices(attribute) {
+                let value = &rest[at + attribute.len()..];
+                let value = &value[..value.find('"').expect("closed attribute")];
+                if value.chars().any(|c| c.is_ascii_alphabetic()) {
+                    out.insert(value.to_string());
+                }
+            }
+        }
+        for piece in rest.split('>').skip(1) {
+            let text = piece.split('<').next().unwrap_or("").trim();
+            if text.chars().any(|c| c.is_ascii_alphabetic()) {
+                out.insert(text.to_string());
+            }
+        }
+    }
+
+    fn placeholders(text: &str) -> BTreeSet<&str> {
+        text.match_indices('{')
+            .filter_map(|(at, _)| text[at..].find('}').map(|end| &text[at..=at + end]))
+            .collect()
+    }
+
+    #[test]
+    fn every_console_text_has_its_spanish_translation() {
+        let mut used = BTreeSet::new();
+        let scripts: Vec<&str> = CONSOLE_FILES
+            .iter()
+            .filter(|(name, ..)| name.ends_with(".js"))
+            .map(|(.., body)| *body)
+            .collect();
+        for source in &scripts {
+            calls(source, &mut used);
+        }
+        markup(CONSOLE_HTML, &mut used);
+        for same in SAME_IN_EVERY_LANGUAGE {
+            used.remove(*same);
+        }
+        let mut catalog = BTreeSet::new();
+        for source in &scripts {
+            for marker in ["const ES = {", "I18N.add({"] {
+                for (block, _) in source.match_indices(marker) {
+                    // The entries are the lines right after the marker that start with a string.
+                    let mut at = block + source[block..].find('\n').expect("catalog line") + 1;
+                    loop {
+                        let line_end = source[at..].find('\n').map_or(source.len(), |n| at + n);
+                        let line = source[at..line_end].trim_start();
+                        if line.is_empty() || line.starts_with("//") {
+                            at = line_end + 1;
+                            continue;
+                        }
+                        let indent = source[at..line_end].len() - line.len();
+                        let Some((key, after)) = literal(source, at + indent) else {
+                            break;
+                        };
+                        let value_at = skip_space(source, after + 1);
+                        let (value, _) = literal(source, value_at).expect("catalog value");
+                        assert_eq!(
+                            placeholders(&key),
+                            placeholders(&value),
+                            "the same {{values}} in {key:?} and {value:?}"
+                        );
+                        assert!(!value.trim().is_empty(), "{key:?} has an empty translation");
+                        assert!(
+                            catalog.insert(key.clone()),
+                            "{key:?} is in the catalogs twice"
+                        );
+                        at = line_end + 1;
+                    }
+                }
+            }
+        }
+        let missing: Vec<_> = used.difference(&catalog).collect();
+        let unused: Vec<_> = catalog.difference(&used).collect();
+        assert!(
+            missing.is_empty(),
+            "texts without a Spanish translation: {missing:#?}"
         );
-        let (records, bytes) = super::store::copy_backup(
-            &store,
-            &target.join(&name),
-            &snapshot,
-            checkpoint.as_deref(),
-        )
-        .map_err(ApiError::storage)?;
-        Ok(Json(
-            json!({"namespace": ns, "backup": name, "segments": snapshot.segments.len(),
-            "records": records, "bytes": bytes, "verified": true, "issues": []}),
-        ))
-    })
-    .await
-    .map_err(ApiError::storage)?
+        assert!(unused.is_empty(), "translations nothing uses: {unused:#?}");
+    }
 }

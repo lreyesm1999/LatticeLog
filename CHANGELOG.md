@@ -1,6 +1,160 @@
 # Changelog
 
-## Unreleased
+## 0.3.0-alpha.3 — 2026-12-08
+
+Enterprise administration, phase 1 (`docs/enterprise/README.md`). Everything is optional: a server started as before
+behaves as before. The only new dependencies are the optional `chacha20poly1305` and `aead-stream` (feature
+`encryption`).
+
+### Server: control plane and namespaces
+
+- `data/control.json` holds namespaces, managed tokens, settings and jobs, replaced atomically on every change
+  (ADR-0012).
+- Namespaces can be created with a description, labels, a storage quota (`max_mb`, 507) and a rate quota
+  (`records_per_second`, 429), disabled, enabled, deleted into a trash, recovered and purged. Destructive operations
+  need `confirm=<namespace>` (428 otherwise). `require_explicit_namespaces` stops implicit creation.
+- Legal hold per namespace blocks retention, erasure and deletion.
+
+### Server: managed tokens
+
+- Tokens created, rotated (with a grace period) and revoked through the API; only their SHA-256 is stored and the
+  secret is returned once. Restrictions by scope, namespace, producer, rate and expiry. A token cannot grant more than
+  it has. Tokens from the tokens file keep working.
+- Administrative actions are written to the audit log with a checksum per line; `GET /v1/admin/audit` reads it.
+
+### Server: operations engine, retention and backups
+
+- Scheduled jobs (interval or UTC cron) for retention, verification, backups, backup verification, restore tests,
+  compaction and trash purge, with one run per job, a concurrency limit, per-namespace mutual exclusion, retries with
+  backoff, recovery of runs cut by a restart, cancellation and a history (ADR-0013).
+- Retention policies per namespace with a global default; `archive` copies and verifies segments in `--archive-dir`
+  before deleting them; dry runs show what would go.
+- Backups are incremental: sealed segments already in the previous backup are hard-linked and re-verified; every
+  backup stays complete by itself (ADR-0014). `keep` deletes old backups only after the new one is verified. Backups
+  can be listed, verified and restored into a new namespace through the API, the CLI or offline
+  (`latticelog-server verify-backup`, `latticelog-server restore`).
+- `GET /v1/admin/overview` with health, ingest rate, namespaces, disk, alerts and recent runs;
+  `latticelog_operations_runs_total{outcome}`.
+- `latticelog-server admin …` command line (token from `LATTICELOG_ADMIN_TOKEN`).
+
+### Server: encrypted backups and archives
+
+- With the cargo feature `encryption` and `--encryption-key-file`, backups and retention archives are encrypted with
+  XChaCha20-Poly1305 in the STREAM construction (RustCrypto `chacha20poly1305` and `aead-stream`; ADR-0015). Every
+  encrypted file is decrypted again after writing and checked against the plaintext's SHA-256; backups stay
+  incremental under the same key.
+- `latticelog-server keygen [--rotate]` creates a key file or adds a new key in front of the old ones;
+  `latticelog-server decrypt` decrypts one file; `verify-backup` and `restore` take `--key-file`.
+- Verification without the key checks sizes and hashes (`contents_checked: false`); with it, every file is
+  authenticated and every segment read back. Restoring without the key is refused (`encryption_key_missing`).
+- The container image and CI builds include the feature; live data is not encrypted (use disk encryption).
+
+### Server: remote copies on S3-compatible storage
+
+- `--remote-backup s3://bucket/prefix` (or `LATTICELOG_REMOTE_BACKUP`) copies every backup, after it is verified
+  locally, and every retention archive to S3 or a compatible store (ADR-0016). Our own AWS Signature Version 4 client
+  on the existing `ureq`, `hmac` and `sha2` crates: no AWS SDK, no new dependency. Credentials and endpoint come from
+  the environment (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `LATTICELOG_S3_ENDPOINT`,
+  `LATTICELOG_S3_REGION`, `LATTICELOG_S3_PATH_STYLE`) and never appear in responses, errors or the audit log.
+- Files are stored once by SHA-256, so a sealed segment shared by many backups is uploaded once; each backup's
+  manifest is uploaded last and marks it complete. A failed upload fails the backup with `remote_backup_failed`
+  (naming the complete local backup) and is caught up by the next backup.
+- `keep` applies to the remote copies; objects no backup uses are deleted after a grace period
+  (`LATTICELOG_S3_SWEEP_GRACE`, default 24 h).
+- Verification of remote copies (`source=remote`, sizes; `deep=true`, every SHA-256), restore from the remote
+  (`source=remote`; offline `latticelog-server restore --remote-backup … --backup <name>`), and restore drills from the
+  remote (`restore_test` with `source: remote`). `latticelog-server remote check [--create-bucket]` and
+  `remote list <ns>` check a target. `admin backups verify|restore --remote [--deep]` and jobs with `--remote`/`--deep`.
+- Integration tests against SeaweedFS with signatures enforced, including objects overwritten or deleted behind the
+  server's back, a removed remote manifest, wrong credentials and the sweep (`tests/s3/`). Other providers were not
+  tested.
+
+### Server: primary and replica with fencing
+
+These ship in the open-source server, with no new dependency (ADR-0017, `docs/operations/replication.md`).
+
+- **Roles and epochs.** `data/ha.json` holds each server's role (`standalone`, `primary`, `replica`, `fenced`) and
+  its epoch. Start the replica with `--replica` (or `LATTICELOG_REPLICA=1`).
+- **Replication requests.** They carry `LatticeLog-Epoch` and need a token with the new `replicate` scope. That scope
+  can only be set in the tokens file, not on a managed token.
+  - A replica refuses producers and admin changes (`409 not_primary`).
+  - It refuses an older epoch (`409 stale_epoch`).
+- **Control-plane replication.** The primary pushes `control.json` (namespaces and their settings, managed tokens,
+  policies, jobs) with a revision number. The replica applies it and reconciles deleted, recovered and purged
+  namespaces in its own copy.
+  - Backups and their checks run only on the primary.
+  - Erasure is still not replicated.
+- **Manual promotion.** Any of:
+  - `POST /v1/admin/ha/promote?confirm=promote`;
+  - `latticelog-server admin ha promote --confirm promote`;
+  - the console.
+
+  Promotion raises the epoch. The old primary fences itself when it reaches the promoted server, or at startup, and
+  answers `409 fenced` from then on, also after a restart.
+- **Rejoining.** `latticelog-server ha rejoin --data <dir>` turns a fenced or old primary into an empty replica. It
+  keeps the old data aside and reports, per namespace, how many records were never replicated.
+- **Opt-in replicated ack.** `LatticeLog-Ack: replicated` answers only once the replica confirmed the batch
+  (`ReplicatedConfirmed`, `replicated_through`). Otherwise it answers `503 replication_timeout` after
+  `--replicated-ack-timeout` (default 10 s). The default ack stays local `fsync`.
+- **Tests.** The integration tests kill the primary while a producer writes with `replicated`: every confirmed record
+  was on the replica. They also cover a returning old primary, restarts while fenced, and rejoining. Automatic
+  failover, more than one replica and partition tests beyond killing processes are not done.
+- **Upgrading.** Existing pairs keep working as before: a replica started without `--replica` stays `standalone` and
+  accepts an `ingest` token. It has no fencing until it is restarted with `--replica` and a `replicate` token.
+
+### Security review and upgrade test
+
+A review of everything above, with a test for each finding (`docs/enterprise/README.md` §7):
+
+- Only an authenticated primary with a `replicate` token for `*` can move a server's epoch; epochs stop at 2^53.
+- Malformed or huge durations are refused instead of crashing a request.
+- An administrator of only some namespaces can tighten quotas and set legal holds, but not raise, remove or lift
+  them. The remote target and key id are shown to `*` administrators only.
+- Jobs stop when their creator's token is revoked or expires (`creator_revoked`; rotation carries them over).
+- `keep` never prunes backups of a namespace under legal hold (`pruning_skipped`).
+- `data/server.lock`: one server, `ha rejoin` or offline restore per data directory at a time.
+- Remote manifests cannot write outside the restore directory, and objects larger than declared are refused.
+- The replica's control plane applies one push at a time, reports partial failures (`409
+  control_partially_applied`) and retries them, never reopens a deleted namespace, and reconciles a namespace deleted
+  and purged between pushes. A primary purges a namespace only after the replica applied its deletion (`409
+  replica_behind` until then). `ha rejoin` writes `REJOIN.json` and counts never-replicated namespaces in full.
+- `replicated` acks no longer hold the ingest slot while waiting, and track a recreated namespace separately.
+- Encrypted backups carry `BACKUP.json.enc`, an authenticated copy of the manifest. A plaintext backup on a server with
+  a key is restored only with `allow_plaintext` (`--allow-plaintext`, a checkbox in the console).
+- Files decrypted by the CLI are private to their owner.
+- New CI job `upgrade`: the 0.3.0-alpha.2 server writes data, tokens, a replica and a backup; this build opens them;
+  the old server opens what this build wrote.
+
+### Console: Admin tab
+
+- Shown only to admin tokens and grouped as System (overview, alerts, activity, high availability), Data management
+  (namespaces, storage, retention), Protection (backup and recovery, security, access) and Automation (operations).
+  Each page has its own address (`#admin/<section>/<namespace>`), states its scope, and has a keyboard shortcut
+  (`g` then a key; `?` lists them). Record of the redesign: `docs/product/admin-console.md`.
+- Overview with health per component and its reason, ingest and refused-request history kept in memory since the
+  server started, alerts with why they matter and what to do, a namespace detail page, retention preview before
+  applying, protection by namespace with a three-step restore, token profiles with last use and rotation with a grace
+  period, a schedule builder with the next runs, and runs diagnostics. Destructive actions ask for the resource name.
+- New, additive server endpoints and fields: `GET /v1/admin/metrics/history`, `GET /v1/admin/schedule/preview`,
+  `POST /v1/admin/remote/check`, audit filters and paging, token `last_used`, legal hold reason, author and time,
+  uptime, TLS state, refused requests by reason and directory sizes in the overview.
+- Compaction and erasure by filter are written to the audit log (`namespace.compact`, `namespace.erase` with its
+  filter); before, neither left an entry.
+- `GET /v1/admin/backups` still lists the local backups when the remote copy cannot be reached (`remote` null per
+  backup, the reason in `remote_error`); before, the whole request failed and nothing could be restored from the
+  console while the remote copy was down.
+
+### Console: English and Spanish
+
+- The whole console, including the Admin tab, is translated into Spanish. The language follows the browser until the
+  **EN/ES** button picks one; dates and numbers follow it too. Log data and the server's own messages stay as they
+  are. A test checks that every text of the console has its translation and that the catalog holds nothing unused.
+
+### Not in this release
+
+- Encryption of live data, object storage tiers, automatic failover and more than one replica, retention by severity
+  or attribute, and job throttling: proposals in ADR-0015, ADR-0016 and ADR-0017.
+- Ingest overhead measured in `reports/enterprise-ingest-overhead.md`: no difference above the noise of the setup.
 
 ## 0.3.0-alpha.2 — 2026-12-07
 

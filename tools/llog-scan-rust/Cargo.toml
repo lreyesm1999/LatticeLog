@@ -14,6 +14,8 @@ crate-type = ["rlib"]
 # Entry points for `cargo fuzz` (QA-01): `server::fuzz`.
 fuzzing = ["server-pilot"]
 server-pilot = ["dep:axum", "dep:base64", "dep:chrono", "dep:fs2", "dep:getrandom", "dep:hmac", "dep:native-tls", "dep:regex", "dep:serde", "dep:serde_json", "dep:sha2", "dep:tokio", "dep:tokio-native-tls", "dep:toml", "dep:ureq"]
+# Encrypted backups and retention archives (XChaCha20-Poly1305, STREAM): `--encryption-key-file`.
+encryption = ["server-pilot", "dep:aead-stream", "dep:chacha20poly1305"]
 
 [[bin]]
 name = "latticelog-server"
@@ -26,6 +28,8 @@ path = "src/cli_main.rs"
 required-features = ["server-pilot"]
 
 [dependencies]
+aead-stream = { version = "0.6", optional = true, features = ["alloc"] }
+chacha20poly1305 = { version = "0.11", optional = true }
 crc32fast = "1"
 flate2 = "1"
 axum = { version = "0.8", optional = true, default-features = false, features = ["http1", "json", "query", "tokio"] }

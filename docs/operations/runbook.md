@@ -37,17 +37,23 @@ into its stores, so there are no feedback loops.
   last complete block. The copy is verified by reading it (`verified: true`). Whatever is written after the backup is
   not in it.
 - Also keep `server.key` (cursor signing; without it, issued cursors stop being valid, nothing more) and the tokens
-  file.
-- **Restore**: stop the server → copy the backup directory to `data/ns/<dir>` → start. Recovery seals the copied active
-  segment and rebuilds deduplication from the data, so producers resend whatever came after the backup without
-  duplicates (if they still have it in their spool).
+  file. With encrypted backups, keep the **encryption key file** somewhere other than the backups: without it no
+  encrypted backup or archive can be restored.
+- **Managed backups** (`--backup-dir`, admin API, CLI, scheduled jobs, incremental, verified, restore into a new
+  namespace, restore tests that measure RTO): `docs/operations/administration.md`.
+- **Off-site copies** (`--remote-backup s3://…`): every backup and archive is also uploaded to S3-compatible storage.
+  Schedule a `verify_backups` job with `deep` and a `restore_test` with `source: remote` so the remote copy is
+  checked and its restore time measured.
+- **Restore by hand**: stop the server → copy the backup directory to `data/ns/<dir>` → start. Recovery seals the
+  copied active segment and rebuilds deduplication from the data, so producers resend whatever came after the
+  backup without duplicates (if they still have it in their spool).
 - **Drill**: periodically restore on another machine and run `latticelog verify`. Tested in `BackupTests` (copy while
   the writer keeps writing, restore and write afterwards), and drilled on every CI run: a backup taken on Linux x64 is
   restored on Windows x64, macOS ARM64 and Linux ARM64, verified, compared record by record and written to
   (`backup-drill-*` jobs in `.github/workflows/ci.yml`).
 - **RPO/RTO**: without a replica, the RPO is the interval between backups, except for what is still in the producers'
-  spools. With a replica, the RPO is the replica lag at the moment of failure. The RTO depends on size and is not
-  measured.
+  spools. With a replica, the RPO is the replica lag at the moment of failure. The RTO depends on size; a scheduled
+  `restore_test` job measures it on your machine (`restore_seconds` in its run history).
 
 ## Runbooks (P24-T09)
 
@@ -74,7 +80,21 @@ into its stores, so there are no feedback loops.
 ### Server down
 1. Start it again; recovery is automatic (it seals the active segment and rebuilds deduplication).
 2. If it does not start: check the diagnostic log on stderr. With a replica, follow the failover in
-   `docs/operations/replication.md`.
+   `docs/operations/replication.md`: promote the replica (`latticelog-server admin ha promote --confirm promote`),
+   repoint the producers, and later `ha rejoin` the old primary. A server that answers `409 fenced` was replaced by a
+   newer primary; do not edit `ha.json` to bring it back.
+3. Machine or disk lost, with remote copies: on a new machine, with the same `AWS_*`/`LATTICELOG_S3_*` environment
+   and the encryption key file if backups are encrypted, list and restore each namespace, then start the server:
+   ```sh
+   latticelog-server remote list <ns> --remote-backup s3://bucket/prefix
+   latticelog-server restore --remote-backup s3://bucket/prefix --backup <name> --from <ns>        --data /var/lib/latticelog --ns <ns> [--key-file backup.key]
+   ```
+   Also restore `control.json` and the tokens file from your host backups; they are not in the namespace backups.
+
+### "is in use by a running server"
+`latticelog-server` holds `data/server.lock` while it runs; a second server, `ha rejoin` and an offline `restore` on
+the same directory are refused. Stop the other process. The lock is released by the operating system when the process
+ends, so a crash never leaves it behind; do not delete the file to get around it.
 
 ### Compromised token
 1. Remove it from the tokens file (reloaded without a restart). Issue a new one.

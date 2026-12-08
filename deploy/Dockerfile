@@ -12,7 +12,7 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 COPY tools/llog-scan-rust tools/llog-scan-rust
 RUN cargo build --locked --release --manifest-path tools/llog-scan-rust/Cargo.toml \
-      --features server-pilot --bin latticelog-server \
+      --features server-pilot,encryption --bin latticelog-server \
  && install -D -m 0755 tools/llog-scan-rust/target/release/latticelog-server /out/latticelog-server \
  && mkdir /data-template
 
