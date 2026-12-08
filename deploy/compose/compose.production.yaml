@@ -1,0 +1,52 @@
+# Production on one host: your own certificate (PEM), backups to a second volume, encrypted, optional S3 copy.
+# Secrets are files (Docker secrets), never environment values or this file:
+#   secrets/tls.crt  secrets/tls.key       certificate chain and PKCS#8 key for logs.example.com (readable by UID 1654)
+#   secrets/backup.key                     made with: docker run --rm -v "$PWD/secrets:/s" <image> keygen /s/backup.key
+# Set LATTICELOG_DOMAIN to the name in the certificate; the health check resolves it to the container itself.
+#   docker compose -f compose.production.yaml up -d
+#   docker compose -f compose.production.yaml exec latticelog latticelog-server setup-code
+# Backups: create a scheduled job in the console (Operations), or once:
+#   docker compose -f compose.production.yaml exec -e LATTICELOG_ADMIN_TOKEN_FILE=/run/secrets/admin_token \
+#     latticelog latticelog-server admin --server https://$LATTICELOG_DOMAIN:7400 backups create <namespace>
+# Upgrade: docs/deploy/upgrade.md (back up, change LATTICELOG_TAG, docker compose up -d).
+name: latticelog
+services:
+  latticelog:
+    image: ghcr.io/lreyesm1999/latticelog-server:${LATTICELOG_TAG:?set LATTICELOG_TAG to a version, e.g. 0.3.0}
+    container_name: latticelog
+    restart: unless-stopped
+    ports:
+      - "7400:7400"
+    environment:
+      LATTICELOG_TLS_CERT: /run/secrets/tls.crt
+      LATTICELOG_TLS_KEY: /run/secrets/tls.key
+      LATTICELOG_BACKUP_DIR: /backups
+      LATTICELOG_ENCRYPTION_KEY_FILE: /run/secrets/backup.key
+      LATTICELOG_HEALTH_URL: https://${LATTICELOG_DOMAIN:?set LATTICELOG_DOMAIN}:7400
+      # Optional S3 copy of every backup (credentials as files):
+      # LATTICELOG_REMOTE_BACKUP: s3://bucket/latticelog
+      # LATTICELOG_S3_ENDPOINT: https://s3.example.com
+      # AWS_ACCESS_KEY_ID_FILE: /run/secrets/s3_access_key
+      # AWS_SECRET_ACCESS_KEY_FILE: /run/secrets/s3_secret_key
+    extra_hosts:
+      - "${LATTICELOG_DOMAIN}:127.0.0.1"
+    secrets: [tls.crt, tls.key, backup.key]
+    volumes:
+      - latticelog-data:/data
+      - latticelog-backups:/backups
+    stop_grace_period: 60s
+    deploy:
+      resources:
+        limits:
+          cpus: "4"
+          memory: 4g
+    logging:
+      driver: json-file
+      options: { max-size: "50m", max-file: "5" }
+secrets:
+  tls.crt: { file: ./secrets/tls.crt }
+  tls.key: { file: ./secrets/tls.key }
+  backup.key: { file: ./secrets/backup.key }
+volumes:
+  latticelog-data:
+  latticelog-backups:

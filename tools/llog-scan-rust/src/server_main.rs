@@ -1,16 +1,46 @@
-use llog_scan::server::{self, RunOptions};
+use llog_scan::server::{
+    self, RunOptions,
+    config::{self, TlsMode},
+    tls,
+};
 use std::{
     env,
     ffi::OsString,
-    io,
+    fs, io,
     net::{IpAddr, Ipv4Addr, SocketAddr},
     path::PathBuf,
 };
 
-const USAGE: &str = "usage: latticelog-server [serve] --data <path> --tokens <path> [--listen <url>] [--cert <pfx>] [--backup-dir <path>] [--archive-dir <path>] [--encryption-key-file <path>] [--remote-backup s3://bucket/prefix] [--metrics-anonymous] [--replicate-to <url> [--replicated-ack-timeout 10s] | --replica] [--allow-insecure-http] [--max-readers 8]\n       latticelog-server hash-token <secret>\n       latticelog-server admin <command> ...   (latticelog-server admin help)\n       latticelog-server verify-backup <backup-dir> [--key-file <path>]\n       latticelog-server restore --backup <backup-dir> --data <data-dir> --ns <namespace> [--key-file <path>] [--allow-plaintext]\n       latticelog-server restore --remote-backup s3://bucket/prefix --backup <name> [--from <namespace>] --data <data-dir> --ns <namespace> [--key-file <path>] [--allow-plaintext]\n       latticelog-server keygen <key-file> [--rotate]\n       latticelog-server ha rejoin --data <data-dir>   (server stopped: a replaced primary becomes an empty replica)\n       latticelog-server decrypt --key-file <path> <encrypted-file> <output-file>\n       latticelog-server remote check [--create-bucket] | list <namespace>   [--remote-backup s3://bucket/prefix]\n(environment: LATTICELOG_ENCRYPTION_KEY_FILE; LATTICELOG_REMOTE_BACKUP, LATTICELOG_S3_ENDPOINT, LATTICELOG_S3_REGION,\n LATTICELOG_S3_PATH_STYLE, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN)";
+/// The version this build reports: the release tag's when the release workflow sets `LATTICELOG_VERSION`.
+const VERSION: &str = match option_env!("LATTICELOG_VERSION") {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
+const USAGE: &str = "usage: latticelog-server [serve] --data <path> [--config <server.toml>] [--tokens <path>] [--listen <url>]\n         [--tls self-signed|pem|pfx|off] [--tls-name <dns-or-ip>]... [--tls-cert <pem> --tls-key <pem>] [--cert <pfx>] [--backup-dir <path>] [--archive-dir <path>] [--encryption-key-file <path>] [--remote-backup s3://bucket/prefix] [--metrics-anonymous] [--replicate-to <url> [--replicated-ack-timeout 10s] | --replica] [--allow-insecure-http] [--max-readers 8]\n       latticelog-server init | setup-code | doctor | status | healthcheck | config validate | install | uninstall\n                         | start | stop | restart | logs      (latticelog-server init --help)\n       latticelog-server hash-token <secret>\n       latticelog-server admin <command> ...   (latticelog-server admin help)\n       latticelog-server verify-backup <backup-dir> [--key-file <path>]\n       latticelog-server restore --backup <backup-dir> --data <data-dir> --ns <namespace> [--key-file <path>] [--allow-plaintext]\n       latticelog-server restore --remote-backup s3://bucket/prefix --backup <name> [--from <namespace>] --data <data-dir> --ns <namespace> [--key-file <path>] [--allow-plaintext]\n       latticelog-server keygen <key-file> [--rotate]\n       latticelog-server ha rejoin --data <data-dir>   (server stopped: a replaced primary becomes an empty replica)\n       latticelog-server decrypt --key-file <path> <encrypted-file> <output-file>\n       latticelog-server remote check [--create-bucket] | list <namespace>   [--remote-backup s3://bucket/prefix]\n(environment: LATTICELOG_DATA, LATTICELOG_CONFIG, LATTICELOG_LISTEN, LATTICELOG_TLS, LATTICELOG_TLS_NAMES,\n LATTICELOG_TLS_CERT, LATTICELOG_TLS_KEY, LATTICELOG_CERT, LATTICELOG_CERT_PASSWORD; LATTICELOG_ENCRYPTION_KEY_FILE; LATTICELOG_REMOTE_BACKUP, LATTICELOG_S3_ENDPOINT, LATTICELOG_S3_REGION,\n LATTICELOG_S3_PATH_STYLE, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN;\n each secret also as NAME_FILE)";
 
 fn main() -> io::Result<()> {
-    let mut args = env::args_os().skip(1).peekable();
+    secrets_from_files()?;
+    let all: Vec<OsString> = env::args_os().skip(1).collect();
+    let mut args = all.clone().into_iter().peekable();
+    if args
+        .peek()
+        .is_some_and(|arg| arg == "--version" || arg == "version")
+    {
+        println!("latticelog-server {VERSION}");
+        return Ok(());
+    }
+    if let Some(command) = args.peek().and_then(|arg| arg.to_str()).map(str::to_owned)
+        && command != "serve"
+    {
+        let rest: Vec<String> = all[1..]
+            .iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        if let Some(code) = server::manage::run(&command, rest) {
+            std::process::exit(code);
+        }
+    }
     if args.peek().is_some_and(|arg| arg == "hash-token") {
         args.next();
         return hash_token(args);
@@ -121,30 +151,42 @@ fn main() -> io::Result<()> {
         return legacy_run(args);
     }
     let mut data = env::var_os("LATTICELOG_DATA").map(PathBuf::from);
-    let mut tokens = env::var_os("LATTICELOG_TOKENS").map(PathBuf::from);
-    let mut listener =
-        env::var("LATTICELOG_LISTEN").unwrap_or_else(|_| "http://127.0.0.1:7400".into());
-    let mut cert = env::var_os("LATTICELOG_CERT").map(PathBuf::from);
-    let mut backup = env::var_os("LATTICELOG_BACKUP_DIR").map(PathBuf::from);
-    let mut archive = env::var_os("LATTICELOG_ARCHIVE_DIR").map(PathBuf::from);
+    let mut config_path = env_path("LATTICELOG_CONFIG");
+    let mut tokens = env_path("LATTICELOG_TOKENS");
+    let mut listener = env_text("LATTICELOG_LISTEN");
+    let mut cert = env_path("LATTICELOG_CERT");
+    let mut tls_cert = env_path("LATTICELOG_TLS_CERT");
+    let mut tls_key = env_path("LATTICELOG_TLS_KEY");
+    let tls_env = env_text("LATTICELOG_TLS");
+    let mut tls_flag = None;
+    let mut names: Vec<String> = env_text("LATTICELOG_TLS_NAMES")
+        .map(|list| list.split(',').map(|name| name.trim().to_owned()).collect())
+        .unwrap_or_default();
+    let mut backup = env_path("LATTICELOG_BACKUP_DIR");
+    let mut archive = env_path("LATTICELOG_ARCHIVE_DIR");
     let mut encryption_key = key_file_env();
-    let mut remote_backup = env::var("LATTICELOG_REMOTE_BACKUP")
-        .ok()
-        .filter(|value| !value.is_empty());
+    let mut remote_backup = env_text("LATTICELOG_REMOTE_BACKUP");
     let mut replica = env::var("LATTICELOG_REPLICATE_TO").ok();
+    let mut readers = None;
     let mut options = RunOptions {
         allow_insecure_http: env::var("LATTICELOG_ALLOW_INSECURE_HTTP").as_deref() == Ok("1"),
         replica: env::var("LATTICELOG_REPLICA").as_deref() == Ok("1"),
+        metrics_anonymous: env::var("LATTICELOG_METRICS_ANONYMOUS").as_deref() == Ok("1"),
         ..RunOptions::default()
     };
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("--data") => data = Some(PathBuf::from(args.next().ok_or_else(input)?)),
+            Some("--config") => config_path = Some(PathBuf::from(args.next().ok_or_else(input)?)),
             Some("--tokens") => tokens = Some(PathBuf::from(args.next().ok_or_else(input)?)),
-            Some("--listen") => listener = string_arg(&mut args)?,
+            Some("--listen") => listener = Some(string_arg(&mut args)?),
             Some("--cert") => cert = Some(PathBuf::from(args.next().ok_or_else(input)?)),
+            Some("--tls") => tls_flag = Some(string_arg(&mut args)?),
+            Some("--tls-cert") => tls_cert = Some(PathBuf::from(args.next().ok_or_else(input)?)),
+            Some("--tls-key") => tls_key = Some(PathBuf::from(args.next().ok_or_else(input)?)),
+            Some("--tls-name") => names.push(string_arg(&mut args)?),
             Some("--max-readers") => {
-                options.readers = string_arg(&mut args)?.parse().map_err(|_| input())?
+                readers = Some(string_arg(&mut args)?.parse().map_err(|_| input())?)
             }
             Some("--stdin-shutdown") => options.stdin_shutdown = true,
             Some("--backup-dir") => backup = Some(PathBuf::from(args.next().ok_or_else(input)?)),
@@ -167,20 +209,100 @@ fn main() -> io::Result<()> {
             _ => return Err(input()),
         }
     }
-    let (listen, tls) = address(&listener)?;
-    options.data = data.ok_or_else(input)?;
-    options.tokens = tokens.ok_or_else(input)?;
+    let data = data.ok_or_else(|| {
+        io::Error::other(format!(
+            "--data <dir> (or LATTICELOG_DATA) is required\n{USAGE}"
+        ))
+    })?;
+    // The configuration file fills what the command line and the environment left unset.
+    let file =
+        config::load(&config_path.unwrap_or_else(|| data.join(config::FILE)))?.unwrap_or_default();
+    let at = |path: PathBuf| config::resolve(&data, &path);
+    let tokens = tokens.or(file.tokens.clone().map(at));
+    let listener = listener
+        .or(file.listen.clone())
+        .unwrap_or_else(|| "http://127.0.0.1:7400".into());
+    options.backup_dir = backup.or(file.backup_dir.clone().map(at));
+    options.archive_dir = archive.or(file.archive_dir.clone().map(at));
+    options.encryption_key_file = encryption_key.or(file.encryption_key_file.clone().map(at));
+    options.remote_backup = remote_backup.or(file.remote_backup.clone());
+    options.metrics_anonymous |= file.metrics_anonymous.unwrap_or(false);
+    options.allow_insecure_http |= file.allow_insecure_http.unwrap_or(false);
+    options.readers = readers.or(file.max_readers).unwrap_or(options.readers);
+    let (listen, https) = address(&listener)?;
+    let file_tls = file.tls.clone().unwrap_or_default();
+    let parse = |text: String| {
+        TlsMode::parse(&text).ok_or_else(|| {
+            io::Error::other("TLS mode (--tls, LATTICELOG_TLS) is self-signed, pem, pfx or off")
+        })
+    };
+    // --tls first; then a certificate given by option or environment (it wins over a default LATTICELOG_TLS, such
+    // as the image's self-signed); then LATTICELOG_TLS; then the file.
+    let mode = match (tls_flag, tls_env) {
+        (Some(text), _) => Some(parse(text)?),
+        _ if tls_cert.is_some() => Some(TlsMode::Pem),
+        _ if cert.is_some() => Some(TlsMode::Pfx),
+        (None, Some(text)) => Some(parse(text)?),
+        (None, None) => file.tls.as_ref().map(|tls| tls.mode),
+    };
+    options.certificate = match (https, mode) {
+        (false, None | Some(TlsMode::Off)) => None,
+        (false, Some(_)) => {
+            return Err(io::Error::other(
+                "a TLS mode is set but listen is http://: use https://, or set the TLS mode to off (LATTICELOG_TLS=off)",
+            ));
+        }
+        (true, None) => {
+            return Err(io::Error::other(
+                "HTTPS needs a certificate: --tls self-signed, --tls-cert and --tls-key (PEM), or --cert (PFX)",
+            ));
+        }
+        (true, Some(TlsMode::Off)) => {
+            return Err(io::Error::other(
+                "listen is https:// but the TLS mode is off",
+            ));
+        }
+        (true, Some(TlsMode::SelfSigned)) => {
+            names.extend(file_tls.names.iter().cloned());
+            let (description, created) = tls::ensure_self_signed(&data, &names)?;
+            let (cert, key) = tls::self_signed_paths(&data);
+            eprintln!(
+                "TLS: self-signed certificate {} ({}), SHA-256 {}",
+                cert.display(),
+                if created { "created now" } else { "kept" },
+                description["sha256_fingerprint"].as_str().unwrap_or("")
+            );
+            Some(tls::Source::Pem { cert, key })
+        }
+        (true, Some(TlsMode::Pem)) => Some(tls::Source::Pem {
+            cert: tls_cert
+                .or(file_tls.cert.clone().map(at))
+                .ok_or_else(|| io::Error::other("PEM mode needs --tls-cert (or [tls] cert)"))?,
+            key: tls_key
+                .or(file_tls.key.clone().map(at))
+                .ok_or_else(|| io::Error::other("PEM mode needs --tls-key (or [tls] key)"))?,
+        }),
+        (true, Some(TlsMode::Pfx)) => {
+            let password = match env::var("LATTICELOG_CERT_PASSWORD") {
+                Ok(password) => password,
+                Err(_) => match &file_tls.password_file {
+                    Some(path) => fs::read_to_string(at(path.clone()))?
+                        .trim_end_matches(['\r', '\n'])
+                        .to_owned(),
+                    None => String::new(),
+                },
+            };
+            Some(tls::Source::Pfx {
+                path: cert
+                    .or(file_tls.pfx.clone().map(at))
+                    .ok_or_else(|| io::Error::other("PFX mode needs --cert (or [tls] pfx)"))?,
+                password,
+            })
+        }
+    };
+    options.data = data;
+    options.tokens = tokens;
     options.listen = listen;
-    options.backup_dir = backup;
-    options.archive_dir = archive;
-    options.encryption_key_file = encryption_key;
-    options.remote_backup = remote_backup;
-    if tls {
-        options.certificate = Some((
-            cert.ok_or_else(|| io::Error::other("HTTPS requires --cert or LATTICELOG_CERT"))?,
-            env::var("LATTICELOG_CERT_PASSWORD").unwrap_or_default(),
-        ));
-    }
     if let Some(target) = replica {
         let token = env::var("LATTICELOG_REPLICA_TOKEN")
             .ok()
@@ -189,6 +311,45 @@ fn main() -> io::Result<()> {
         options.replica_target = Some((target, token));
     }
     server::run_with_file(options)
+}
+
+fn env_text(name: &str) -> Option<String> {
+    env::var(name).ok().filter(|value| !value.is_empty())
+}
+
+fn env_path(name: &str) -> Option<PathBuf> {
+    env::var_os(name)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
+/// Secrets the environment may give as files (Docker and Compose secrets): for each `NAME_FILE` set while `NAME`
+/// is not, `NAME` takes the file's content without its final line break. Runs first, before any thread starts.
+fn secrets_from_files() -> io::Result<()> {
+    for name in [
+        "LATTICELOG_CERT_PASSWORD",
+        "LATTICELOG_REPLICA_TOKEN",
+        "LATTICELOG_ADMIN_TOKEN",
+        "AWS_ACCESS_KEY_ID",
+        "AWS_SECRET_ACCESS_KEY",
+        "AWS_SESSION_TOKEN",
+    ] {
+        let Some(file) = env_path(&format!("{name}_FILE")) else {
+            continue;
+        };
+        if env::var_os(name).is_some() {
+            continue;
+        }
+        let value = fs::read_to_string(&file).map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                format!("{name}_FILE {}: {error}", file.display()),
+            )
+        })?;
+        // SAFETY: called at the start of main, before any other thread exists.
+        unsafe { env::set_var(name, value.trim_end_matches(['\r', '\n'])) };
+    }
+    Ok(())
 }
 
 /// `10s`, `500ms` or `2m`.

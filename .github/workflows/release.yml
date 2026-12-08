@@ -3,6 +3,8 @@
 # it reports that version, and attaches the executables, the Windows installer (latticelog-win-x64.msi, tested by
 # installing and uninstalling it) plus SHA256SUMS. `latticelog update` downloads from these releases and verifies the
 # checksum before running `setup`. A tag with a hyphen (v1.2.0-beta.1) is published as a pre-release.
+# The central server, latticelog-server, is attached for win-x64, linux-x64, linux-arm64 and macos-arm64; SHA256SUMS
+# is signed with cosign (SHA256SUMS.sigstore.json) and every file has a build provenance attestation.
 name: release
 on:
   push:
@@ -71,11 +73,61 @@ jobs:
           name: release-${{ matrix.rid }}
           path: dist/latticelog-*
 
+  server:
+    # latticelog-server, the central server, per platform: built with the tag's version, then started from an empty
+    # folder (init, serve over TLS with the self-signed certificate, status trusting only that certificate).
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { os: windows-2022, rid: win-x64, file: latticelog-server.exe, asset: latticelog-server-win-x64.exe }
+          - { os: ubuntu-24.04, rid: linux-x64, file: latticelog-server, asset: latticelog-server-linux-x64 }
+          - { os: ubuntu-24.04-arm, rid: linux-arm64, file: latticelog-server, asset: latticelog-server-linux-arm64 }
+          - { os: macos-14, rid: macos-arm64, file: latticelog-server, asset: latticelog-server-macos-arm64 }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Release build (Windows, macOS)
+        if: runner.os != 'Linux'
+        shell: bash
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal && rustup default 1.100.0
+          export LATTICELOG_VERSION="${GITHUB_REF_NAME#v}"
+          cargo build --locked --release --features server-pilot,encryption --bin latticelog-server \
+            --manifest-path tools/llog-scan-rust/Cargo.toml
+          mkdir -p dist && cp "tools/llog-scan-rust/target/release/${{ matrix.file }}" "dist/${{ matrix.asset }}"
+      - name: Release build (Linux, inside Debian 12 for a glibc 2.36 baseline)
+        if: runner.os == 'Linux'
+        run: |
+          docker run --rm -v "$PWD:/w" -w /w -e LATTICELOG_VERSION="${GITHUB_REF_NAME#v}" rust:1.100-slim-bookworm sh -c '
+            set -e
+            apt-get update -qq && apt-get install -y -qq --no-install-recommends libssl-dev pkg-config >/dev/null
+            cargo build --locked --release --features server-pilot,encryption --bin latticelog-server --manifest-path tools/llog-scan-rust/Cargo.toml
+            chown -R '"$(id -u):$(id -g)"' tools/llog-scan-rust/target'
+          mkdir -p dist && cp tools/llog-scan-rust/target/release/latticelog-server "dist/${{ matrix.asset }}"
+      - name: Starts from an empty folder and answers over TLS
+        shell: bash
+        run: |
+          exe="dist/${{ matrix.asset }}"
+          test "$("$exe" --version)" = "latticelog-server ${GITHUB_REF_NAME#v}"
+          "$exe" init --data "$RUNNER_TEMP/data" --listen https://127.0.0.1:17400 --json > /dev/null
+          "$exe" serve --data "$RUNNER_TEMP/data" & pid=$!
+          for i in $(seq 1 30); do "$exe" status --data "$RUNNER_TEMP/data" && break; sleep 1; done
+          "$exe" status --data "$RUNNER_TEMP/data" --json
+          "$exe" doctor --data "$RUNNER_TEMP/data"
+          kill $pid
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-server-${{ matrix.rid }}
+          path: dist/latticelog-server-*
+
   publish:
-    needs: [build]
+    needs: [build, server]
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      id-token: write       # cosign keyless signature of SHA256SUMS, build provenance attestations
+      attestations: write
     steps:
       - uses: actions/download-artifact@v8
         with:
@@ -87,6 +139,14 @@ jobs:
         run: |
           sha256sum latticelog-* > SHA256SUMS
           cat SHA256SUMS
+      - uses: sigstore/cosign-installer@v4
+      - name: Sign the checksums (keyless; verify with cosign verify-blob, docs/deploy/binaries.md)
+        working-directory: dist
+        run: cosign sign-blob --yes --bundle SHA256SUMS.sigstore.json SHA256SUMS
+      - name: Build provenance of every file
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: 'dist/latticelog-*'
       - name: Create the release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -94,5 +154,5 @@ jobs:
           prerelease=""
           case "$GITHUB_REF_NAME" in *-*) prerelease="--prerelease" ;; esac
           gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "LatticeLog ${GITHUB_REF_NAME#v}" \
-            --notes "Install or update: on Windows run latticelog-win-x64.msi; elsewhere download the executable for your platform and run \`latticelog setup\`; or run \`llog update\` on an installed LatticeLog. Verify downloads against SHA256SUMS." \
+            --notes "Install or update: on Windows run latticelog-win-x64.msi; elsewhere download the executable for your platform and run \`latticelog setup\`; or run \`llog update\` on an installed LatticeLog. The central server is latticelog-server-<platform> (docs/guides/quickstart-server.md) or the container image ghcr.io/lreyesm1999/latticelog-server. Verify downloads against SHA256SUMS (signed: SHA256SUMS.sigstore.json)." \
             $prerelease

@@ -1,0 +1,22 @@
+# Local development: plain HTTP published on this machine's loopback only (http://127.0.0.1:7400), nothing on the
+# network. Not for a shared or public machine: use compose.yaml (HTTPS) there.
+#   docker compose -f compose.local.yaml up -d
+#   docker compose -f compose.local.yaml exec latticelog latticelog-server setup-code
+name: latticelog-local
+services:
+  latticelog:
+    image: ghcr.io/lreyesm1999/latticelog-server:${LATTICELOG_TAG:-alpha}
+    container_name: latticelog
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:7400:7400"
+    environment:
+      LATTICELOG_LISTEN: http://0.0.0.0:7400
+      LATTICELOG_TLS: "off"
+      # Inside the container the server listens on all interfaces; the port is only published on 127.0.0.1 above.
+      LATTICELOG_ALLOW_INSECURE_HTTP: "1"
+    volumes:
+      - latticelog-local-data:/data
+    stop_grace_period: 60s
+volumes:
+  latticelog-local-data:

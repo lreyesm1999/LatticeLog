@@ -13,7 +13,7 @@ crate-type = ["rlib"]
 [features]
 # Entry points for `cargo fuzz` (QA-01): `server::fuzz`.
 fuzzing = ["server-pilot"]
-server-pilot = ["dep:axum", "dep:base64", "dep:chrono", "dep:fs2", "dep:getrandom", "dep:hmac", "dep:native-tls", "dep:regex", "dep:serde", "dep:serde_json", "dep:sha2", "dep:tokio", "dep:tokio-native-tls", "dep:toml", "dep:ureq"]
+server-pilot = ["dep:axum", "dep:base64", "dep:chrono", "dep:fs2", "dep:getrandom", "dep:hmac", "dep:native-tls", "dep:rcgen", "dep:regex", "dep:serde", "dep:serde_json", "dep:sha2", "dep:tokio", "dep:tokio-native-tls", "dep:toml", "dep:ureq"]
 # Encrypted backups and retention archives (XChaCha20-Poly1305, STREAM): `--encryption-key-file`.
 encryption = ["server-pilot", "dep:aead-stream", "dep:chacha20poly1305"]
 
@@ -39,6 +39,7 @@ fs2 = { version = "0.4", optional = true }
 getrandom = { version = "0.4", optional = true }
 hmac = { version = "0.13", optional = true }
 native-tls = { version = "0.2", optional = true }
+rcgen = { version = "0.14", optional = true, default-features = false, features = ["crypto", "pem", "ring"] }
 regex = { version = "1", optional = true }
 serde = { version = "1", optional = true, features = ["derive"] }
 serde_json = { version = "1", optional = true, features = ["arbitrary_precision"] }

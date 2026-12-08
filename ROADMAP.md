@@ -67,13 +67,18 @@ Statuses: PASS · CONDITIONAL (gate met with explicit open items) · NOT PASSED 
 - ~~Mitigate P04-R1~~ done in format 0.2 (compressed catalog copy in the footer).
 
 ## Next
-- P16–P17 open items: a real network between machines; publishing the image to a registry.
+- P16–P17 open items: a real network between machines. Publishing the image (GHCR, amd64+arm64, signed) and the
+  server executables is wired and runs on the next tag.
+- Server onboarding program (`docs/deploy/onboarding-program.md`): first-run setup, `init`, `doctor`, TLS modes,
+  `server.toml`, Compose files and the timed quickstart test are built; still open: console wizard beyond the first
+  administrator, "connect an app" with connectivity checks, Windows Service/launchd, `upgrade` command, SDK
+  certificate trust beyond Python.
 - P18: encryption of live data, external pentest (`docs/security/pentest-scope.md`).
 - P24: run the runbooks on real infrastructure (restoring on another OS and CPU architecture already runs in CI).
 - **Platform**: the reference machine corrupts memory under all-core load (old BIOS/microcode); repeat the measurements
   on stable hardware, this time with the native build.
-- Prebuilt executables for macOS ARM64 and Linux ARM64: CI already tests both, but releases ship Windows x64 and Linux
-  x64 only.
+- Prebuilt executables of the per-user `latticelog` for macOS ARM64 and Linux ARM64: CI already tests both, but
+  releases ship Windows x64 and Linux x64 only (the server, `latticelog-server`, ships all four from the next tag).
 - External AI-friendly evaluation (P12-T17..T19) with an external model and human review.
 - Real datasets of our own in the lab (Loghub-2.0 measured with the native engine: `reports/loghub2-native.md`).
 - Enterprise administration program (`docs/enterprise/README.md`): phase 1 implemented, unreleased

@@ -5,7 +5,8 @@
 use serde_json::{Map, Value, json};
 use std::{collections::BTreeMap, env, io, path::Path, time::Duration};
 
-pub const USAGE: &str = "usage: latticelog-server admin <command> [--server <url>]   (token in LATTICELOG_ADMIN_TOKEN)
+pub const USAGE: &str = "usage: latticelog-server admin <command> [--server <url>]   (token in LATTICELOG_ADMIN_TOKEN;
+  LATTICELOG_CA_FILE trusts a self-signed server's certificate)
   overview | whoami | audit [--limit N]
   namespaces list | show <ns> | create <ns> [options] | set <ns> [options]
              disable <ns> | enable <ns> | delete <ns> --confirm <ns> | recover <ns> | purge <ns> --confirm <ns>
@@ -250,7 +251,14 @@ pub fn run(items: impl Iterator<Item = String>) -> io::Result<()> {
         .tls_config(
             ureq::tls::TlsConfig::builder()
                 .provider(ureq::tls::TlsProvider::NativeTls)
-                .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+                // LATTICELOG_CA_FILE: trust this certificate (a self-signed server's tls/cert.pem) instead of the
+                // platform's roots.
+                .root_certs(super::manage::roots(
+                    env::var_os("LATTICELOG_CA_FILE")
+                        .filter(|value| !value.is_empty())
+                        .map(std::path::PathBuf::from)
+                        .as_deref(),
+                )?)
                 .build(),
         )
         .http_status_as_error(false)

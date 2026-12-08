@@ -1,0 +1,37 @@
+# Behind Caddy, which obtains and renews a public certificate (ACME, Let's Encrypt) for LATTICELOG_DOMAIN.
+# The domain's DNS must point at this host and ports 80 and 443 must be reachable from the internet.
+# LatticeLog is not published: it listens on plain HTTP inside the private compose network, reachable only by Caddy.
+#   LATTICELOG_DOMAIN=logs.example.com docker compose -f compose.reverse-proxy.yaml up -d
+#   docker compose -f compose.reverse-proxy.yaml exec latticelog latticelog-server setup-code
+# SDKs then use https://logs.example.com (port 443) with the platform's trust store; nothing to install on clients.
+name: latticelog
+services:
+  latticelog:
+    image: ghcr.io/lreyesm1999/latticelog-server:${LATTICELOG_TAG:-alpha}
+    container_name: latticelog
+    restart: unless-stopped
+    environment:
+      LATTICELOG_LISTEN: http://0.0.0.0:7400
+      LATTICELOG_TLS: "off"
+      LATTICELOG_ALLOW_INSECURE_HTTP: "1"
+    expose: ["7400"]
+    volumes:
+      - latticelog-data:/data
+    stop_grace_period: 60s
+    deploy:
+      resources:
+        limits: { cpus: "2", memory: 2g }
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports: ["80:80", "443:443"]
+    environment:
+      LATTICELOG_DOMAIN: ${LATTICELOG_DOMAIN:?set LATTICELOG_DOMAIN}
+    command: caddy reverse-proxy --from "${LATTICELOG_DOMAIN}" --to latticelog:7400
+    volumes:
+      - caddy-data:/data
+    depends_on:
+      latticelog: { condition: service_healthy }
+volumes:
+  latticelog-data:
+  caddy-data:

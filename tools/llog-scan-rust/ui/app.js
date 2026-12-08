@@ -2126,4 +2126,70 @@ document.addEventListener("keydown", (ev) => {
 $("order").value = prefs.order === "asc" ? "asc" : "desc";
 setRange(state.range in RANGES || state.range === "all" ? state.range : "24h");
 setLevel("");
-if (state.token) connect(); else { setStatus(tx("Not connected"), "bad"); showConnect(""); }
+// First-run setup (latticelog-server with no administrator yet): the console asks for the one-time code the operator
+// reads on the server, creates the first admin token and shows it once. The per-user service has no /v1/setup.
+async function setupRequired() {
+  try {
+    const resp = await fetch("/v1/setup", { cache: "no-store" });
+    return resp.ok && (await resp.json()).required === true;
+  } catch { return false; }
+}
+function showSetup() {
+  $("auth").hidden = true;
+  $("setup").hidden = false;
+  $("setup-done").hidden = true;
+  $("setup-code").focus();
+}
+function leaveSetup() {
+  $("setup").hidden = true;
+  $("setup-done").hidden = true;
+  $("auth").hidden = false;
+  $("token").focus();
+}
+$("setup").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const code = $("setup-code").value.trim();
+  if (!code) { $("setup-error").textContent = tx("Enter the setup code first."); return; }
+  $("setup-error").textContent = "";
+  try {
+    const resp = await fetch("/v1/setup", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code }) });
+    const body = await resp.json().catch(() => ({}));
+    if (resp.ok && body.token) {
+      $("setup-code").value = "";
+      $("setup").hidden = true;
+      $("setup-done").hidden = false;
+      $("setup-token").value = body.token;
+      $("setup-token").select();
+      return;
+    }
+    $("setup-error").textContent = resp.status === 401 ? tx("That setup code is not valid.")
+      : resp.status === 410 ? tx("There is no valid setup code. Run latticelog-server setup-code --new on the server.")
+      : resp.status === 409 ? tx("This server already has an administrator. Sign in with a token.")
+      : resp.status === 429 ? tx("Too many attempts. Wait a minute and try again.")
+      : tx("Setup failed: {error}", { error: body.message || resp.status });
+    if (resp.status === 409) leaveSetup();
+  } catch (err) {
+    $("setup-error").textContent = tx("Could not reach LatticeLog: {error}", { error: err.message });
+  }
+});
+$("setup-skip").addEventListener("click", leaveSetup);
+$("setup-copy").addEventListener("click", async () => {
+  try { await navigator.clipboard.writeText($("setup-token").value); $("setup-copy").textContent = tx("Copied"); }
+  catch { $("setup-token").select(); }
+});
+$("setup-continue").addEventListener("click", () => {
+  const token = $("setup-token").value;
+  $("setup-token").value = "";
+  $("setup-done").hidden = true;
+  $("auth").hidden = false;
+  state.token = token;
+  sessionStorage.setItem("ll-token", token);
+  connect();
+});
+
+if (state.token) connect();
+else {
+  setStatus(tx("Not connected"), "bad");
+  showConnect("");
+  setupRequired().then((required) => { if (required) showSetup(); });
+}

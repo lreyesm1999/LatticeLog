@@ -1023,7 +1023,7 @@ fn check_grant(
     Ok(())
 }
 
-fn new_secret() -> ApiResult<(String, String)> {
+pub(super) fn new_secret() -> ApiResult<(String, String)> {
     let secret = format!(
         "llog_{}",
         URL_SAFE_NO_PAD.encode(new_key().map_err(ApiError::storage)?)
@@ -1032,7 +1032,7 @@ fn new_secret() -> ApiResult<(String, String)> {
     Ok((secret, hash))
 }
 
-fn new_id(prefix: &str) -> ApiResult<String> {
+pub(super) fn new_id(prefix: &str) -> ApiResult<String> {
     Ok(format!(
         "{prefix}_{}",
         hex(&new_key().map_err(ApiError::storage)?[..6])

@@ -44,6 +44,33 @@
       <button type="submit" class="primary">Connect</button>
     </div>
   </form>
+  <form id="setup" class="card connect-card" autocomplete="off" hidden>
+    <h1>Set up this server</h1>
+    <p class="muted">This server has no administrator yet. Enter the one-time setup code from the machine that runs it:</p>
+    <pre class="setup-cmd">latticelog-server setup-code</pre>
+    <p class="muted">In a container: <code>docker exec latticelog latticelog-server setup-code</code></p>
+    <label class="field">
+      <span>Setup code</span>
+      <input id="setup-code" spellcheck="false" placeholder="XXXXX-XXXXX-XXXXX-XXXXX-XXXXX" aria-label="Setup code" autocomplete="one-time-code">
+    </label>
+    <p id="setup-error" class="error-text" role="alert"></p>
+    <div class="row-end">
+      <button type="button" id="setup-skip" class="ghost">I have a token</button>
+      <button type="submit" class="primary">Create administrator</button>
+    </div>
+  </form>
+  <div id="setup-done" class="card connect-card" hidden>
+    <h1>Save your admin token</h1>
+    <p class="muted">This is the only time it is shown. Store it in a password manager: it opens the console and the admin API.</p>
+    <label class="field">
+      <span>Admin token</span>
+      <input id="setup-token" readonly spellcheck="false" aria-label="Admin token">
+    </label>
+    <div class="row-end">
+      <button type="button" id="setup-copy" class="ghost">Copy</button>
+      <button type="button" id="setup-continue" class="primary">I saved it, continue</button>
+    </div>
+  </div>
 </section>
 
 <main id="app" hidden>

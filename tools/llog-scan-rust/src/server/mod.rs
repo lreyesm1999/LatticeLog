@@ -6,6 +6,7 @@ pub mod admin_cli;
 mod alerting;
 mod auth;
 mod backups;
+pub mod config;
 mod contextual;
 mod control;
 #[cfg(test)]
@@ -21,6 +22,7 @@ mod insight;
 pub mod local;
 mod local_index;
 mod log;
+pub mod manage;
 pub mod migrate;
 mod operations;
 mod ops;
@@ -33,7 +35,9 @@ mod reports;
 #[cfg(test)]
 mod rewrite_tests;
 mod s3;
+pub mod setup;
 mod store;
+pub mod tls;
 mod transport;
 mod wire;
 
@@ -466,7 +470,6 @@ pub fn run(data: &Path, namespace: String, token: String, readers: usize) -> io:
     serve(
         RunOptions {
             data: data.into(),
-            tokens: PathBuf::new(),
             listen: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
             readers,
             stdin_shutdown: true,
@@ -487,7 +490,8 @@ pub fn run(data: &Path, namespace: String, token: String, readers: usize) -> io:
 
 pub struct RunOptions {
     pub data: PathBuf,
-    pub tokens: PathBuf,
+    /// Optional tokens file; managed tokens (control plane) work without one.
+    pub tokens: Option<PathBuf>,
     pub listen: SocketAddr,
     pub readers: usize,
     pub stdin_shutdown: bool,
@@ -503,7 +507,7 @@ pub struct RunOptions {
     pub replica: bool,
     /// How long `LatticeLog-Ack: replicated` waits for the replica (default 10 s).
     pub replicated_ack_timeout: std::time::Duration,
-    pub certificate: Option<(PathBuf, String)>,
+    pub certificate: Option<tls::Source>,
     pub allow_insecure_http: bool,
     pub metrics_anonymous: bool,
 }
@@ -512,7 +516,7 @@ impl Default for RunOptions {
     fn default() -> Self {
         Self {
             data: PathBuf::new(),
-            tokens: PathBuf::new(),
+            tokens: None,
             listen: SocketAddr::from((Ipv4Addr::LOCALHOST, 7400)),
             readers: 8,
             stdin_shutdown: false,
@@ -547,22 +551,18 @@ pub fn run_with_file(mut options: RunOptions) -> io::Result<()> {
             "remote listeners require HTTPS or --allow-insecure-http",
         ));
     }
-    let tls = if let Some((path, password)) = options.certificate.take() {
-        let identity = native_tls::Identity::from_pkcs12(&fs::read(path)?, &password)
-            .map_err(io::Error::other)?;
-        let acceptor = native_tls::TlsAcceptor::builder(identity)
-            .min_protocol_version(Some(native_tls::Protocol::Tlsv12))
-            .build()
-            .map_err(io::Error::other)?;
-        Some(tokio_native_tls::TlsAcceptor::from(acceptor))
-    } else {
-        None
+    let tls = match options.certificate.take() {
+        Some(source) => Some(source.acceptor()?),
+        None => None,
     };
     fs::create_dir_all(options.data.join("ns"))?;
     // Held until the server stops: a second server, or `ha rejoin`, on the same directory is refused.
     let _data_lock = lock_data(&options.data)?;
     let cursor_key = persistent_key(&options.data)?;
-    let auth = Auth::from_file(&options.tokens, cursor_key)?;
+    let auth = match &options.tokens {
+        Some(path) => Auth::from_file(path, cursor_key)?,
+        None => Auth::without_file(cursor_key),
+    };
     let control = control::Control::open(&options.data)?;
     auth.set_managed(&control.read().tokens);
     let audit = ops::Audit::open(&options.data)?;
@@ -625,7 +625,7 @@ fn new_key() -> io::Result<[u8; 32]> {
     Ok(key)
 }
 
-fn persistent_key(data: &Path) -> io::Result<[u8; 32]> {
+pub(crate) fn persistent_key(data: &Path) -> io::Result<[u8; 32]> {
     let path = data.join("server.key");
     if !path.exists() {
         let mut options = OpenOptions::new();
@@ -793,6 +793,7 @@ fn serve(
                 "/v1/admin/tokens",
                 get(admin::list_tokens).post(admin::create_token),
             )
+            .route("/v1/setup", get(setup::status).post(setup::complete))
             .route("/v1/admin/tokens/{id}/revoke", post(admin::revoke_token))
             .route("/v1/admin/tokens/{id}/rotate", post(admin::rotate_token))
             .route(
@@ -826,7 +827,12 @@ fn serve(
             ))
             .with_state(state.clone());
         let scheme = if tls.is_some() { "https" } else { "http" };
-        println!("{scheme}://{}/", listener.local_addr()?);
+        let url = format!("{scheme}://{}/", listener.local_addr()?);
+        // The setup code exists before the server says it listens, so a client that waits for that line finds it.
+        if state.control.persistent() && !setup::admin_exists(&state.auth, &state.control) {
+            setup::announce(&state.data, &url)?;
+        }
+        println!("{url}");
         axum::serve(
             transport::Transport::new(listener, tls),
             app.into_make_service_with_connect_info::<transport::Peer>(),
