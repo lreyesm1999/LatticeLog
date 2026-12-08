@@ -3,6 +3,67 @@
 "use strict";
 
 I18N.add({
+  "100 % is one core fully busy; this machine has {cores}. Measured every 10 seconds.": "100 % es un núcleo completamente ocupado; esta máquina tiene {cores}. Se mide cada 10 segundos.",
+  "Acknowledge": "Reconocer",
+  "Acknowledge this alert": "Reconocer esta alerta",
+  "Acknowledged": "Reconocida",
+  "Acknowledged or silenced": "Reconocidas o silenciadas",
+  "Acknowledgement removed": "Reconocimiento quitado",
+  "Acknowledge…": "Reconocer…",
+  "Actions for this alert": "Acciones de esta alerta",
+  "Active silences": "Silencios activos",
+  "Alert": "Alerta",
+  "Alert acknowledged": "Alerta reconocida",
+  "Alert history": "Historial de alertas",
+  "Alerts silenced": "Alertas silenciadas",
+  "By": "Por",
+  "CPU of the server process": "CPU del proceso del servidor",
+  "Cleared": "Resuelta",
+  "Conditions that need an administrator. Acknowledge one when someone is on it, or silence it for a while; both are kept in the history.": "Situaciones que necesitan a un administrador. Reconoce una cuando alguien se ocupa de ella, o silénciala durante un tiempo; ambas cosas quedan en el historial.",
+  "Entries appear when an alert is raised or cleared, acknowledged or silenced.": "Aparecen entradas cuando una alerta se activa o se resuelve, se reconoce o se silencia.",
+  "Every alert of this kind": "Todas las alertas de este tipo",
+  "For how long": "Durante cuánto tiempo",
+  "History": "Historial",
+  "It stays listed, marked acknowledged, and stops counting as needing attention. When it clears the acknowledgement is forgotten: if it comes back, it needs attention again.": "Sigue en la lista, marcada como reconocida, y deja de contar como pendiente de atención. Cuando se resuelve, el reconocimiento se olvida: si vuelve, necesita atención otra vez.",
+  "Memory of the server process": "Memoria del proceso del servidor",
+  "Needs attention": "Necesitan atención",
+  "No active silences": "No hay silencios activos",
+  "No history yet": "Aún no hay historial",
+  "None acknowledged or silenced": "Ninguna reconocida ni silenciada",
+  "Note or reason": "Nota o motivo",
+  "Nothing needs attention": "Nada necesita atención",
+  "Only an administrator of every namespace can silence this alert": "Solo un administrador de todos los namespaces puede silenciar esta alerta",
+  "Only this alert": "Solo esta alerta",
+  "Optional: who is on it, a ticket, what is expected": "Opcional: quién se ocupa, un ticket, qué se espera",
+  "Raised": "Activada",
+  "Remove": "Quitar",
+  "Remove the acknowledgement": "Quitar el reconocimiento",
+  "Remove the silence": "Quitar el silencio",
+  "Required; shown next to the silenced alert and kept in the history.": "Obligatorio; se muestra junto a la alerta silenciada y queda en el historial.",
+  "Say why the alert is silenced": "Indica por qué se silencia la alerta",
+  "Server over time": "El servidor en el tiempo",
+  "Server process CPU": "CPU del proceso del servidor",
+  "Silence": "Silenciar",
+  "Silence alerts": "Silenciar alertas",
+  "Silence an alert from its menu, for a while and with a reason.": "Silencia una alerta desde su menú, durante un tiempo y con un motivo.",
+  "Silence ended": "Silencio terminado",
+  "Silence removed": "Silencio quitado",
+  "Silenced": "Silenciada",
+  "Silenced alerts stay listed, marked silenced, but do not count as needing attention until the silence ends. The condition is still checked.": "Las alertas silenciadas siguen en la lista, marcadas como silenciadas, pero no cuentan como pendientes de atención hasta que termina el silencio. La condición se sigue comprobando.",
+  "Silences": "Silencios",
+  "Silence…": "Silenciar…",
+  "The history could not be read": "No se pudo leer el historial",
+  "The other alerts raised now are acknowledged or silenced.": "Las demás alertas activas ahora están reconocidas o silenciadas.",
+  "The server checks its alerts every 30 seconds, also when nobody has the console open, and records when each is raised and cleared. \"Since\" is when this server process first saw it and starts again on restart.": "El servidor comprueba sus alertas cada 30 segundos, también cuando nadie tiene la consola abierta, y registra cuándo se activa y se resuelve cada una. \"Desde\" es cuando este proceso del servidor la vio por primera vez y vuelve a empezar al reiniciar.",
+  "What to silence": "Qué silenciar",
+  "When": "Cuándo",
+  "Why: planned maintenance, a known issue, a ticket": "Por qué: mantenimiento planificado, un problema conocido, un ticket",
+  "by {who}": "por {who}",
+  "every {kind} alert": "toda alerta «{kind}»",
+  "memory not measured on this system": "memoria no medida en este sistema",
+  "the server": "el servidor",
+  "until {when}": "hasta {when}",
+  "{memory} of memory": "{memory} de memoria",
   "A newer primary replaced this server: it refuses ingestion and administrative changes.": "Un primario más nuevo reemplazó a este servidor: rechaza la ingesta y los cambios administrativos.",
   "A replica does not track the primary's connection: check the link on the primary.": "Una réplica no sigue la conexión del primario: revisa el enlace en el primario.",
   "A replica was promoted with epoch {epoch}, so this server refuses ingestion and administrative changes to avoid two primaries. It stays fenced across restarts.": "Se promovió una réplica con epoch {epoch}, así que este servidor rechaza la ingesta y los cambios administrativos para evitar dos primarios. Sigue aislado aunque se reinicie.",
@@ -34,7 +95,6 @@ I18N.add({
   "Clients that use this token are refused once it expires.": "Los clientes que usan este token serán rechazados cuando caduque.",
   "Component": "Componente",
   "Computed from this server's state": "Calculado a partir del estado de este servidor",
-  "Conditions that need an administrator, computed from the server's current state.": "Situaciones que necesitan a un administrador, calculadas a partir del estado actual del servidor.",
   "Control plane": "Plano de control",
   "Control plane not replicated": "Plano de control sin replicar",
   "control plane revision {revision} applied": "revisión {revision} del plano de control aplicada",
@@ -61,7 +121,6 @@ I18N.add({
   "Info": "Info",
   "Information": "Información",
   "Ingestion into this namespace is refused until space is freed or the quota is raised.": "La ingesta en este namespace se rechaza hasta que se libere espacio o se suba la cuota.",
-  "Ingestion over time": "Ingesta a lo largo del tiempo",
   "Issue an ingest token": "Emitir un token de ingesta",
   "It is not a cluster: no automatic failover, no quorum, one replica only.": "No es un clúster: sin conmutación automática, sin quórum, una sola réplica.",
   "its address is not known here": "su dirección no se conoce aquí",
@@ -86,7 +145,6 @@ I18N.add({
   "Namespace failed": "Namespace fallido",
   "Namespaces, tokens, settings and jobs changed here do not reach the replica; a promotion would lose them.": "Los namespaces, tokens, ajustes y jobs cambiados aquí no llegan a la réplica; una promoción los perdería.",
   "Newer primary": "Primario más nuevo",
-  "No active alerts": "No hay alertas activas",
   "No activity yet": "Todavía no hay actividad",
   "No audit entries": "No hay entradas de auditoría",
   "no backup directory: the server was started without --backup-dir": "sin directorio de backups: el servidor arrancó sin --backup-dir",
@@ -168,7 +226,6 @@ I18N.add({
   "The replica falls behind for this namespace. Records not yet copied would be lost if this server failed.": "La réplica se queda atrás en este namespace. Los registros aún no copiados se perderían si este servidor fallara.",
   "the replication state could not be read": "no se pudo leer el estado de la replicación",
   "The scheduler is off on this server, so nothing is sampled.": "El planificador está apagado en este servidor, así que no se toman muestras.",
-  "The server computes them each time it is asked. There is no acknowledge, silence or history: an alert disappears when its cause is fixed. \"Since\" is when this server process first saw it and starts again on restart.": "El servidor las calcula cada vez que se le pregunta. No hay confirmar, silenciar ni historial: una alerta desaparece cuando se corrige su causa. \"Desde\" es cuando este proceso del servidor la vio por primera vez y vuelve a empezar al reiniciar.",
   "the server could not read the free space of the data disk": "el servidor no pudo leer el espacio libre del disco de datos",
   "The server has a backup directory.": "El servidor tiene un directorio de backups.",
   "The state of this server now: what works, what needs attention and what happened last.": "El estado de este servidor ahora: qué funciona, qué requiere atención y qué pasó por último.",
@@ -327,7 +384,7 @@ function alertBadge(peek = false) {
     SYS.badgeTried = Date.now();
     adminApi("GET", "/v1/admin/overview").then(noteOverview).catch(() => {});
   }
-  const alerts = SYS.overview?.alerts || [];
+  const alerts = (SYS.overview?.alerts || []).filter(needsAttention);
   const critical = alerts.filter((a) => a.level === "critical").length;
   const warning = alerts.filter((a) => a.level === "warning").length;
   if (!critical && !warning) return null;
@@ -402,19 +459,88 @@ function alertResource(a) {
 }
 
 /** One alert as a row of an adm-alerts list. */
+/** An alert counts as needing attention until someone acknowledges or silences it. */
+const needsAttention = (a) => !a.acknowledged && !a.silenced;
+
+/** Who acknowledged or silenced an alert, and until when: shown under it. */
+function handledLine(a) {
+  const parts = [];
+  if (a.acknowledged) {
+    parts.push(h("span", { class: "handled" }, ui.status("ok", tx("Acknowledged")), " ",
+      tx("by {who}", { who: a.acknowledged.by }), " · ", ui.time(a.acknowledged.at),
+      a.acknowledged.note ? h("span", { class: "note", text: ` · “${a.acknowledged.note}”` }) : null));
+  }
+  if (a.silenced) {
+    parts.push(h("span", { class: "handled" }, ui.status("off", tx("Silenced")), " ",
+      tx("until {when}", { when: fmtFull(toMs(a.silenced.until)) }), " · ", tx("by {who}", { who: a.silenced.by }),
+      a.silenced.reason ? h("span", { class: "note", text: ` · “${a.silenced.reason}”` }) : null));
+  }
+  return parts.length ? h("div", { class: "meta handled-line" }, ...parts) : null;
+}
+
+function alertMenu(a) {
+  const g = adm.me.global;
+  const canSilence = g || (nsKind(a.kind) || a.kind === "replication_failed") && a.target;
+  return ui.menu([
+    a.acknowledged ? { label: tx("Remove the acknowledgement"), run: () => act(tx("Acknowledgement removed"), () => adminApi("POST", "/v1/admin/alerts/unack", {}, { id: a.id })) }
+      : { label: tx("Acknowledge…"), run: () => ackDialog(a) },
+    a.silenced ? { label: tx("Remove the silence"), run: () => act(tx("Silence removed"), () => adminApi("POST", `/v1/admin/alerts/silences/${encodeURIComponent(a.silenced.id)}/remove`)) }
+      : { label: tx("Silence…"), run: () => silenceDialog(a), disabled: canSilence ? null : tx("Only an administrator of every namespace can silence this alert") },
+  ], tx("Actions for this alert"));
+}
+
 function alertItem(a, { full = true } = {}) {
   const k = alertKind(a.kind);
   const fix = alertAction(a);
-  return h("div", { class: `adm-alert sev-${a.level}`, role: "listitem" },
+  return h("div", { class: `adm-alert sev-${a.level}${needsAttention(a) ? "" : " handled"}`, role: "listitem" },
     icon(a.level === "critical" ? "bad" : a.level === "warning" ? "warn" : "info"),
     h("div", {},
       h("div", { class: "msg", text: a.message }),
       h("div", { class: "meta" }, severity(a.level), h("span", { text: k.label }),
         h("span", {}, tx("Resource"), " ", h("code", { text: alertResource(a) })),
-        a.since ? h("span", {}, tx("Since"), " ", ui.time(a.since)) : null)),
-    fix ? ui.link(fix.section, fix.arg || "", fix.label) : h("span", {}),
+        a.since ? h("span", {}, tx("Since"), " ", ui.time(a.since)) : null),
+      handledLine(a)),
+    h("div", { class: "adm-alert-actions" }, fix ? ui.link(fix.section, fix.arg || "", fix.label) : null, full ? alertMenu(a) : null),
     full && k.why ? h("p", { class: "why" }, h("strong", { text: tx("Why it matters") + ": " }), k.why) : null,
     full && k.todo ? h("p", { class: "why" }, h("strong", { text: tx("What to do") + ": " }), k.todo) : null);
+}
+
+function ackDialog(a) {
+  const note = h("textarea", { rows: "3", maxlength: "500", placeholder: tx("Optional: who is on it, a ticket, what is expected") });
+  const go = h("button", { type: "button", class: "primary" }, tx("Acknowledge"));
+  const d = ui.dialog(tx("Acknowledge this alert"), h("div", { class: "adm-form" },
+    h("p", { class: "msg", text: a.message }),
+    h("p", { class: "muted", text: tx("It stays listed, marked acknowledged, and stops counting as needing attention. When it clears the acknowledgement is forgotten: if it comes back, it needs attention again.") }),
+    ui.field(tx("Note"), note)), [h("button", { type: "button", class: "ghost", onclick: () => d.close() }, tx("Cancel")), go]);
+  go.addEventListener("click", once(go, async () => {
+    d.close();
+    await act(tx("Alert acknowledged"), () => adminApi("POST", "/v1/admin/alerts/ack", {}, { id: a.id, note: note.value.trim() || undefined }));
+  }));
+}
+
+const SILENCE_SPANS = [["1h", "1 h"], ["8h", "8 h"], ["1d", "1 d"], ["7d", "7 d"], ["30d", "30 d"]];
+
+function silenceDialog(a) {
+  const g = adm.me.global;
+  let span = "1d";
+  let scope = "one";
+  const scopeField = g ? ui.segmented([["one", tx("Only this alert")], ["kind", tx("Every alert of this kind")]], scope, (v) => { scope = v; }, tx("What to silence")) : null;
+  const spans = ui.segmented(SILENCE_SPANS, span, (v) => { span = v; }, tx("For how long"));
+  const reason = h("textarea", { rows: "3", maxlength: "500", placeholder: tx("Why: planned maintenance, a known issue, a ticket") });
+  const reasonF = ui.field(tx("Reason"), reason, { hint: tx("Required; shown next to the silenced alert and kept in the history.") });
+  const go = h("button", { type: "button", class: "primary" }, tx("Silence"));
+  const d = ui.dialog(tx("Silence alerts"), h("div", { class: "adm-form" },
+    h("p", { class: "msg", text: a.message }),
+    h("p", { class: "muted", text: tx("Silenced alerts stay listed, marked silenced, but do not count as needing attention until the silence ends. The condition is still checked.") }),
+    scopeField ? ui.field(tx("What to silence"), scopeField) : null,
+    ui.field(tx("For how long"), spans),
+    reasonF), [h("button", { type: "button", class: "ghost", onclick: () => d.close() }, tx("Cancel")), go]);
+  go.addEventListener("click", once(go, async () => {
+    if (!reason.value.trim()) { reasonF.setError(tx("Say why the alert is silenced")); return; }
+    d.close();
+    await act(tx("Alerts silenced"), () => adminApi("POST", "/v1/admin/alerts/silences", {},
+      { matcher: scope === "kind" ? a.kind : a.id, for: span, reason: reason.value.trim() }));
+  }));
 }
 
 /** Alert kinds whose target is a namespace. */
@@ -520,7 +646,7 @@ function alertAction(a) {
 /** The overview's status strip: critical and warning alerts, then failing components no alert already names. */
 function overviewAttention(alerts, rows) {
   const items = [];
-  const acting = alerts.filter((a) => a.level === "critical" || a.level === "warning");
+  const acting = alerts.filter((a) => needsAttention(a) && (a.level === "critical" || a.level === "warning"));
   for (const a of acting.slice(0, 5)) {
     items.push({ tone: a.level === "critical" ? "bad" : "warn", title: a.message, text: alertKind(a.kind).todo, action: alertAction(a) });
   }
@@ -593,7 +719,18 @@ function figures(o) {
     ui.stat(tx("Hot storage"), bytes(hot.bytes ?? o.namespaces?.bytes ?? 0), { sub: txn("{n} record", "{n} records", o.namespaces?.records ?? 0, { n: num(o.namespaces?.records ?? 0) }) }),
     ui.stat(tx("Jobs since start"), num(ops.succeeded ?? 0), {
       sub: tx("succeeded · {failed} failed · {interrupted} interrupted", { failed: num(ops.failed ?? 0), interrupted: num(ops.interrupted ?? 0) }),
-      tone: ops.failed ? "warn" : "" }));
+      tone: ops.failed ? "warn" : "" }),
+    processStat(srv.process));
+}
+
+/** CPU and memory of the server process, for administrators of every namespace. */
+function processStat(p) {
+  if (!p) return null;
+  const cpu = p.cpu_percent;
+  const value = cpu === null || cpu === undefined ? "–" : `${cpu < 10 ? cpu.toFixed(1) : Math.round(cpu)}${NBSP}%`;
+  const mem = p.memory_bytes === null || p.memory_bytes === undefined ? tx("memory not measured on this system") : tx("{memory} of memory", { memory: bytes(p.memory_bytes) });
+  return ui.stat(tx("Server process CPU"), value, { sub: mem,
+    hint: tx("100 % is one core fully busy; this machine has {cores}. Measured every 10 seconds.", { cores: p.cores ?? "?" }) });
 }
 
 /** The metrics history chart; hidden with a note when the server does not keep one. */
@@ -612,13 +749,16 @@ function historyPanel(o) {
     const started = r.collecting_since || o.server?.started;
     const note = h("p", { class: "muted small", text: tx("Kept in memory since the server started at {time}; lost on restart. One point every {step}.", { time: started ? fmtFull(toMs(started)) : "–", step: ui.duration(r.step_seconds) }) });
     if (pts.length < 2) { box.replaceChildren(ui.empty({ kind: "none", title: tx("Not enough points yet"), text: tx("The first points appear after one step of {step}.", { step: ui.duration(r.step_seconds) }) }), note); return; }
+    const measured = pts.some((p) => p.cpu_percent !== null && p.cpu_percent !== undefined) || pts.some((p) => p.memory_bytes);
     box.replaceChildren(h("div", { class: "adm-cols-2" },
       ui.chart({ points: pts, series: [{ key: "records_per_second", label: tx("Records per second"), tone: "accent" }], unit: "/s", format: rate, label: tx("Records per second") }),
-      ui.chart({ points: pts, series: [{ key: "rejected", label: tx("Refused requests per step"), tone: "bad" }], label: tx("Refused requests per step") })), note);
+      ui.chart({ points: pts, series: [{ key: "rejected", label: tx("Refused requests per step"), tone: "bad" }], label: tx("Refused requests per step") }),
+      measured ? ui.chart({ points: pts, series: [{ key: "cpu_percent", label: tx("CPU of the server process"), tone: "accent" }], format: (v) => `${v < 10 ? v.toFixed(1) : Math.round(v)}${NBSP}%`, label: tx("CPU of the server process") }) : null,
+      measured ? ui.chart({ points: pts, series: [{ key: "memory_bytes", label: tx("Memory of the server process"), tone: "accent" }], format: bytes, label: tx("Memory of the server process") }) : null), note);
   };
   const seg = ui.segmented([["5m", "5 min"], ["1h", "1 h"], ["24h", "24 h"], ["7d", "7 d"]], SYS.range, (v) => { SYS.range = v; load(); }, tx("Time range"));
   load();
-  return ui.panel(tx("Ingestion over time"), { actions: [seg] }, box);
+  return ui.panel(tx("Server over time"), { actions: [seg] }, box);
 }
 
 /** Last runs and, for administrators of every namespace, the last administrative actions. */
@@ -698,39 +838,114 @@ async function renderAlerts() {
   noteOverview(o);
   pollPage(15000);
   const all = sortAlerts(o.alerts || []);
+  const open = all.filter(needsAttention);
+  const handled = all.filter((a) => !needsAttention(a));
+  const silences = o.silences || [];
   const f = SYS.alertFilter;
   const kinds = [...new Set(all.map((a) => a.kind))];
   const nsKinds = NS_KINDS;
   const namespaces = [...new Set(all.filter((a) => nsKinds.includes(a.kind) && a.target).map((a) => a.target))].sort();
   if (f.kind && !kinds.includes(f.kind)) f.kind = "";
   if (f.ns && !namespaces.includes(f.ns)) f.ns = "";
-  const list = h("div", { class: "adm-form" });
-  const draw = () => {
-    const shown = all.filter((a) => (!f.sev || a.level === f.sev) && (!f.kind || a.kind === f.kind) && (!f.ns || a.target === f.ns && nsKinds.includes(a.kind)));
-    if (!all.length) {
-      list.replaceChildren(ui.empty({ kind: "none", title: tx("No active alerts"),
-        text: tx("Monitored now: failed namespaces, storage quotas, legal holds, free space on the data disk, failed jobs, tokens expiring within 7 days, fencing, replication of data and of the control plane, and dropped audit events.") }));
-      return;
-    }
-    if (!shown.length) { list.replaceChildren(ui.empty({ kind: "filtered" })); return; }
-    const groups = [["critical", tx("Critical")], ["warning", tx("Warnings")], ["info", tx("Information")]];
-    list.replaceChildren(...groups.map(([level, title]) => {
-      const items = shown.filter((a) => a.level === level);
-      return items.length ? ui.panel(`${title} (${num(items.length)})`, {}, h("div", { class: "adm-alerts", role: "list" }, ...items.map((a) => alertItem(a)))) : null;
-    }).filter(Boolean));
+  const filtered = (list) => list.filter((a) => (!f.sev || a.level === f.sev) && (!f.kind || a.kind === f.kind) && (!f.ns || a.target === f.ns && nsKinds.includes(a.kind)));
+  const lists = [];
+  const listOf = (source, emptyState) => {
+    const box = h("div", { class: "adm-form" });
+    const draw = () => {
+      const shown = filtered(source);
+      if (!source.length) { box.replaceChildren(emptyState); return; }
+      if (!shown.length) { box.replaceChildren(ui.empty({ kind: "filtered" })); return; }
+      const groups = [["critical", tx("Critical")], ["warning", tx("Warnings")], ["info", tx("Information")]];
+      box.replaceChildren(...groups.map(([level, title]) => {
+        const items = shown.filter((a) => a.level === level);
+        return items.length ? ui.panel(`${title} (${num(items.length)})`, {}, h("div", { class: "adm-alerts", role: "list" }, ...items.map((a) => alertItem(a)))) : null;
+      }).filter(Boolean));
+    };
+    lists.push(draw);
+    draw();
+    return box;
   };
   const sev = ui.select([["", `${tx("Severity")}: ${tx("All")}`], ["critical", tx("Critical")], ["warning", tx("Warning")], ["info", tx("Info")]], f.sev, { "aria-label": tx("Severity") });
   const kind = ui.select([["", `${tx("Kind")}: ${tx("All")}`], ...kinds.map((k) => [k, alertKind(k).label])], f.kind, { "aria-label": tx("Kind") });
   const ns = ui.select([["", `${tx("Namespace")}: ${tx("All")}`], ...namespaces.map((n) => [n, n])], f.ns, { "aria-label": tx("Namespace") });
-  sev.addEventListener("change", () => { f.sev = sev.value; draw(); });
-  kind.addEventListener("change", () => { f.kind = kind.value; draw(); });
-  ns.addEventListener("change", () => { f.ns = ns.value; draw(); });
-  draw();
+  const redraw = () => lists.forEach((d) => d());
+  sev.addEventListener("change", () => { f.sev = sev.value; redraw(); });
+  kind.addEventListener("change", () => { f.kind = kind.value; redraw(); });
+  ns.addEventListener("change", () => { f.ns = ns.value; redraw(); });
+  const bar = all.length ? h("div", { class: "adm-table-bar" }, sev, kind, ns) : null;
+  const worst = open.some((a) => a.level === "critical") ? "bad" : open.some((a) => a.level === "warning") ? "warn" : null;
   return ui.page({ title: tx("Alerts"), scope: g ? "server" : "mine",
-    intro: tx("Conditions that need an administrator, computed from the server's current state."),
-    more: tx("The server computes them each time it is asked. There is no acknowledge, silence or history: an alert disappears when its cause is fixed. \"Since\" is when this server process first saw it and starts again on restart.") },
-    all.length ? h("div", { class: "adm-table-bar" }, sev, kind, ns) : null,
-    list);
+    intro: tx("Conditions that need an administrator. Acknowledge one when someone is on it, or silence it for a while; both are kept in the history."),
+    more: tx("The server checks its alerts every 30 seconds, also when nobody has the console open, and records when each is raised and cleared. \"Since\" is when this server process first saw it and starts again on restart.") },
+    ui.tabs({ id: "alerts-tabs", tabs: [
+      { key: "open", label: tx("Needs attention"), count: open.length, tone: worst, render: () => h("div", {}, bar, listOf(open, ui.empty({ kind: "ok", title: tx("Nothing needs attention"),
+        text: handled.length ? tx("The other alerts raised now are acknowledged or silenced.") : tx("Monitored now: failed namespaces, storage quotas, legal holds, free space on the data disk, failed jobs, tokens expiring within 7 days, fencing, replication of data and of the control plane, and dropped audit events.") }))) },
+      { key: "handled", label: tx("Acknowledged or silenced"), count: handled.length, render: () => h("div", {}, bar, listOf(handled, ui.empty({ kind: "none", title: tx("None acknowledged or silenced") }))) },
+      { key: "silences", label: tx("Silences"), count: silences.length, render: () => silencesTable(silences) },
+      { key: "history", label: tx("History"), render: () => alertHistory() },
+    ] }));
+}
+
+function silencesTable(silences) {
+  return ui.table({
+    id: "alert-silences", rows: silences, caption: tx("Active silences"), pageSize: 25,
+    empty: { kind: "none", title: tx("No active silences"), text: tx("Silence an alert from its menu, for a while and with a reason.") },
+    columns: [
+      { key: "matcher", label: tx("Silences"), cls: "mono", render: (s) => s.matcher.includes(":") ? s.matcher : tx("every {kind} alert", { kind: alertKind(s.matcher).label }) },
+      { key: "until", label: tx("Until"), sort: (s) => s.until, render: (s) => ui.time(s.until) },
+      { key: "reason", label: tx("Reason"), render: (s) => s.reason },
+      { key: "by", label: tx("By"), render: (s) => s.by },
+      { key: "actions", label: "", sort: false, cls: "actions", render: (s) => h("button", { type: "button", class: "small",
+        onclick: () => act(tx("Silence removed"), () => adminApi("POST", `/v1/admin/alerts/silences/${encodeURIComponent(s.id)}/remove`)) }, tx("Remove")) },
+    ],
+  });
+}
+
+const HISTORY_EVENTS = () => ({
+  raised: ["bad", tx("Raised")], cleared: ["ok", tx("Cleared")], acknowledged: ["info", tx("Acknowledged")],
+  unacknowledged: ["off", tx("Acknowledgement removed")], silenced: ["off", tx("Silenced")], unsilenced: ["info", tx("Silence removed")],
+  silence_expired: ["info", tx("Silence ended")],
+});
+
+/** The history, newest first, with a button that loads older entries. */
+function alertHistory() {
+  const box = h("div", { class: "adm-form" });
+  const rows = [];
+  let next = null;
+  const more = h("button", { type: "button" }, tx("Load older"));
+  const tableBox = h("div", {});
+  const draw = () => {
+    const ev = HISTORY_EVENTS();
+    tableBox.replaceChildren(ui.table({
+      id: "alert-history", rows, caption: tx("Alert history"), pageSize: 50,
+      empty: { kind: "none", title: tx("No history yet"), text: tx("Entries appear when an alert is raised or cleared, acknowledged or silenced.") },
+      columns: [
+        { key: "time", label: tx("When"), sort: (e) => e.time, render: (e) => ui.time(e.time) },
+        { key: "event", label: tx("Event"), render: (e) => (ev[e.event] ? ui.status(ev[e.event][0], ev[e.event][1]) : e.event) },
+        { key: "id", label: tx("Alert"), render: (e) => h("span", {}, e.message ? h("span", { text: e.message }) : h("code", { text: e.id.includes(":") ? e.id : tx("every {kind} alert", { kind: alertKind(e.id).label }) })) },
+        { key: "by", label: tx("By"), render: (e) => e.by || (["raised", "cleared", "silence_expired"].includes(e.event) ? tx("the server") : "–") },
+        { key: "note", label: tx("Note or reason"), render: (e) => e.note || e.reason || "" },
+      ],
+    }));
+    more.hidden = !next;
+  };
+  const load = async () => {
+    try {
+      const r = await adminApi("GET", "/v1/admin/alerts/history", { limit: 200, before: next || undefined });
+      rows.push(...(r.entries || []));
+      next = r.next_before || null;
+      draw();
+    } catch (err) {
+      tableBox.replaceChildren(ui.empty({ kind: "error", title: tx("The history could not be read"), text: err.message }));
+      more.hidden = true;
+    }
+  };
+  more.addEventListener("click", once(more, load));
+  tableBox.replaceChildren(h("div", { class: "adm-loading", role: "status" }, h("span", { class: "spinner" }), tx("Loading…")));
+  load();
+  box.append(tableBox, h("div", { class: "adm-more" }, more));
+  more.hidden = true;
+  return box;
 }
 
 // ------------------------------------------------------------------ activity (the audit log)

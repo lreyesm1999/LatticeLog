@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+### Administration
+
+- Alerts can be acknowledged (with a note) and silenced for 1 minute to 30 days with a reason, one alert or every
+  alert of a kind. They stay listed, marked, and stop counting as needing attention. The server evaluates its alerts
+  every 30 seconds, also with nobody watching, and keeps a history of raised, cleared, acknowledged and silenced
+  alerts in `data/ops/alerts.jsonl` (`GET /v1/admin/alerts/history`). Acknowledgements and silences are stored in the
+  control plane, replicated, and audited.
+- A namespace lists its producers: the last sequence of each, and the batches, records and last batch since the
+  server started. It also reports its compression ratio, measured on up to 512 block headers.
+- The overview and the metrics history report the CPU and resident memory of the server process (Linux and Windows).
+- Older job runs can be paged with `before` on `GET /v1/admin/runs` (answer: `next_before`); the console loads them
+  on request.
+- `PATCH /v1/admin/jobs/{id}` accepts `manual: true` to turn a scheduled job into a manual-only one.
+
 ## 0.3.0-alpha.3 — 2026-12-08
 
 Enterprise administration, phase 1 (`docs/enterprise/README.md`). Everything is optional: a server started as before

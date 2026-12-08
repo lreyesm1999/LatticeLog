@@ -3194,3 +3194,344 @@ fn local_backups_stay_listed_when_the_remote_copy_is_unreachable() {
     );
     assert!(!listed.to_string().contains(secret), "{listed}");
 }
+
+#[test]
+fn jobs_can_become_manual_only_and_runs_are_paged() {
+    let dir = Dir::new("manual-runs");
+    let server = Server::start(&dir.0);
+    assert_eq!(server.ingest(ROOT, "acme/shop", 1, 1, 10).0, 200);
+    let job = server.ok(
+        "POST",
+        "/v1/admin/jobs",
+        Some(json!({"kind": "verify", "namespace": "acme/shop", "every": "1h"})),
+    );
+    let id = job["id"].as_str().unwrap().to_owned();
+    assert!(job["status"]["next_due"].is_string(), "{job}");
+    let (status, body) = server.call(
+        "PATCH",
+        &format!("/v1/admin/jobs/{id}"),
+        ROOT,
+        Some(json!({"manual": true, "every": "2h"})),
+    );
+    assert_eq!(status, 400, "{body}");
+    let manual = server.ok(
+        "PATCH",
+        &format!("/v1/admin/jobs/{id}"),
+        Some(json!({"manual": true})),
+    );
+    assert!(
+        manual["schedule"]["every"].is_null() && manual["schedule"]["cron"].is_null(),
+        "{manual}"
+    );
+    assert!(manual["status"]["next_due"].is_null(), "{manual}");
+    for _ in 0..3 {
+        server.run_job(&id);
+    }
+    let all =
+        server.ok("GET", &format!("/v1/admin/runs?job={id}&limit=1000"), None)["runs"].clone();
+    let all = all.as_array().unwrap();
+    assert_eq!(all.len(), 6, "a start and an end per run: {all:?}");
+    let mut paged = Vec::new();
+    let mut before: Option<String> = None;
+    loop {
+        let query = before
+            .as_ref()
+            .map_or(String::new(), |b| format!("&before={b}"));
+        let page = server.ok(
+            "GET",
+            &format!("/v1/admin/runs?job={id}&limit=4{query}"),
+            None,
+        );
+        paged.extend(page["runs"].as_array().unwrap().iter().cloned());
+        match page["next_before"].as_str() {
+            Some(next) => before = Some(next.to_owned()),
+            None => break,
+        }
+    }
+    assert_eq!(
+        &paged, all,
+        "the pages add up to the whole history, newest first"
+    );
+    // Still manual after its runs: nothing scheduled it again.
+    let jobs = server.ok("GET", "/v1/admin/jobs", None);
+    let shown = jobs["jobs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|job| job["id"] == id.as_str())
+        .unwrap();
+    assert!(shown["status"]["next_due"].is_null(), "{shown}");
+}
+
+#[test]
+fn a_namespace_lists_its_producers_compression_and_the_server_its_process() {
+    let dir = Dir::new("producers");
+    let server = Server::start(&dir.0);
+    assert_eq!(server.ingest(ROOT, "acme/shop", 1, 1, 200).0, 200);
+    assert_eq!(server.ingest(ROOT, "acme/shop", 2, 1, 50).0, 200);
+    assert_eq!(server.ingest(ROOT, "acme/shop", 2, 51, 50).0, 200);
+    let ns = server.ok("GET", "/v1/admin/namespace?ns=acme/shop", None);
+    let producers = ns["producers"].as_array().unwrap();
+    assert_eq!(producers.len(), 2, "{ns}");
+    assert_eq!(
+        producers[0]["through"], "100",
+        "the most recently seen first: {producers:?}"
+    );
+    assert_eq!(producers[0]["batches"], 2);
+    assert_eq!(producers[0]["records"], 100);
+    assert!(producers[0]["last_seen"].is_string());
+    assert_eq!(producers[1]["through"], "200");
+    let compression = &ns["compression"];
+    assert!(compression["blocks"].as_u64().unwrap() > 0, "{compression}");
+    assert_eq!(
+        compression["blocks"], compression["blocks_sampled"],
+        "few blocks: all read"
+    );
+    let ratio = compression["ratio"].as_f64().unwrap();
+    assert!(ratio > 1.0, "repetitive records compress: {compression}");
+    assert!(
+        compression["raw_bytes"].as_u64().unwrap() > compression["stored_bytes"].as_u64().unwrap()
+    );
+    // After a restart the cursors remain, what this process saw does not.
+    server.stop();
+    let server = Server::start(&dir.0);
+    let ns = server.ok("GET", "/v1/admin/namespace?ns=acme/shop", None);
+    let producers = ns["producers"].as_array().unwrap();
+    assert_eq!(producers.len(), 2, "{ns}");
+    assert!(
+        producers
+            .iter()
+            .all(|p| p["last_seen"].is_null() && p["batches"].is_null()),
+        "{producers:?}"
+    );
+    assert!(
+        ns["compression"]["ratio"]
+            .as_f64()
+            .is_some_and(|r| (r - ratio).abs() < 1e-9),
+        "{ns}"
+    );
+    let process = &server.ok("GET", "/v1/admin/overview", None)["server"]["process"];
+    assert!(process["cores"].as_u64().unwrap() > 0, "{process}");
+    if cfg!(any(target_os = "linux", windows)) {
+        assert!(process["memory_bytes"].as_u64().unwrap() > 0, "{process}");
+        assert!(process["cpu_seconds"].as_f64().is_some(), "{process}");
+    }
+    // A namespace administrator does not see the server's process.
+    let (status, team) = server.call("GET", "/v1/admin/overview", TEAM, None);
+    assert_eq!(status, 200);
+    assert!(team["server"]["process"].is_null(), "{team}");
+}
+
+#[test]
+fn alerts_are_acknowledged_silenced_and_kept_in_a_history() {
+    let dir = Dir::new("alerting");
+    let fast = [("LATTICELOG_ALERT_INTERVAL", "1".to_owned())];
+    let server = Server::start_env(&dir.0, &[], &fast);
+    let ns = "acme/web/prod";
+    let id = format!("legal_hold:{ns}");
+    assert_eq!(server.ingest(ROOT, ns, 1, 1, 10).0, 200);
+    server.ok(
+        "PATCH",
+        &format!("/v1/admin/namespace?ns={ns}"),
+        Some(json!({"legal_hold": true, "legal_hold_reason": "case 7"})),
+    );
+    let wait_for = |what: &str, check: &dyn Fn(&Value) -> bool| {
+        let started = Instant::now();
+        loop {
+            let history = server.ok("GET", "/v1/admin/alerts/history", None);
+            if check(&history) {
+                return history;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(20),
+                "no {what}: {history}"
+            );
+            thread::sleep(Duration::from_millis(200));
+        }
+    };
+    let has = |history: &Value, event: &str| {
+        history["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["event"] == event && e["id"] == id.as_str())
+    };
+    wait_for("raised entry", &|h| has(h, "raised"));
+
+    // Acknowledge: still listed, marked; an alert that is not raised cannot be acknowledged.
+    let (status, _) = server.call(
+        "POST",
+        "/v1/admin/alerts/ack",
+        ROOT,
+        Some(json!({"id": "disk_low:"})),
+    );
+    assert_eq!(status, 404);
+    server.ok(
+        "POST",
+        "/v1/admin/alerts/ack",
+        Some(json!({"id": id, "note": "known, case 7"})),
+    );
+    let overview = server.ok("GET", "/v1/admin/overview", None);
+    let alert = overview["alerts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == id.as_str())
+        .unwrap()
+        .clone();
+    assert_eq!(alert["acknowledged"]["by"], "root", "{alert}");
+    assert_eq!(alert["acknowledged"]["note"], "known, case 7");
+
+    // Silence by kind needs a global administrator; by id, an administrator of that namespace.
+    let silence = json!({"matcher": "legal_hold", "for": "1h", "reason": "audit week"});
+    let (status, _) = server.call(
+        "POST",
+        "/v1/admin/alerts/silences",
+        TEAM,
+        Some(silence.clone()),
+    );
+    assert_eq!(status, 403);
+    let (status, _) = server.call(
+        "POST",
+        "/v1/admin/alerts/silences",
+        ROOT,
+        Some(json!({"matcher": "legal_hold", "for": "31d", "reason": "x"})),
+    );
+    assert_eq!(status, 400, "longer than 30 days");
+    let (status, _) = server.call(
+        "POST",
+        "/v1/admin/alerts/silences",
+        ROOT,
+        Some(json!({"matcher": "legal_hold", "for": "1h"})),
+    );
+    assert_eq!(status, 400, "a reason is required");
+    let (status, mine) = server.call(
+        "POST",
+        "/v1/admin/alerts/silences",
+        TEAM,
+        Some(json!({"matcher": id, "for": "2h", "reason": "ours"})),
+    );
+    assert_eq!(status, 200, "{mine}");
+    let made = server.ok("POST", "/v1/admin/alerts/silences", Some(silence));
+    let overview = server.ok("GET", "/v1/admin/overview", None);
+    assert_eq!(
+        overview["silences"].as_array().unwrap().len(),
+        2,
+        "{overview}"
+    );
+    let alert = overview["alerts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == id.as_str())
+        .unwrap()
+        .clone();
+    assert!(alert["silenced"]["id"].is_string(), "{alert}");
+    let (_, team_view) = server.call("GET", "/v1/admin/overview", TEAM, None);
+    assert_eq!(
+        team_view["silences"].as_array().unwrap().len(),
+        1,
+        "the team sees its own silence only: {team_view}"
+    );
+    let (status, _) = server.call(
+        "POST",
+        &format!(
+            "/v1/admin/alerts/silences/{}/remove",
+            made["id"].as_str().unwrap()
+        ),
+        TEAM,
+        None,
+    );
+    assert_eq!(status, 404, "the team cannot remove a server-wide silence");
+    server.ok(
+        "POST",
+        &format!(
+            "/v1/admin/alerts/silences/{}/remove",
+            made["id"].as_str().unwrap()
+        ),
+        None,
+    );
+    server.ok(
+        "POST",
+        &format!(
+            "/v1/admin/alerts/silences/{}/remove",
+            mine["id"].as_str().unwrap()
+        ),
+        None,
+    );
+
+    // Lifting the hold clears the alert, which forgets its acknowledgement.
+    server.ok(
+        "PATCH",
+        &format!("/v1/admin/namespace?ns={ns}"),
+        Some(json!({"legal_hold": false})),
+    );
+    let history = wait_for("cleared entry", &|h| has(h, "cleared"));
+    let events: Vec<&str> = history["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["id"] == id.as_str() || e["id"] == "legal_hold")
+        .map(|e| e["event"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        events,
+        [
+            "cleared",
+            "unsilenced",
+            "unsilenced",
+            "silenced",
+            "silenced",
+            "acknowledged",
+            "raised"
+        ],
+        "{history}"
+    );
+    // Raised again, it needs attention again: the acknowledgement went with the clearing.
+    server.ok(
+        "PATCH",
+        &format!("/v1/admin/namespace?ns={ns}"),
+        Some(json!({"legal_hold": true})),
+    );
+    let count = |h: &Value| {
+        h["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["event"] == "raised" && e["id"] == id.as_str())
+            .count()
+    };
+    let history = wait_for("second raised entry", &|h| count(h) == 2);
+    let overview = server.ok("GET", "/v1/admin/overview", None);
+    let alert = overview["alerts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == id.as_str())
+        .unwrap()
+        .clone();
+    assert!(
+        alert["acknowledged"].is_null() && alert["silenced"].is_null(),
+        "{alert}"
+    );
+    let audit = server
+        .ok("GET", "/v1/admin/audit?limit=50", None)
+        .to_string();
+    for action in ["alert.acknowledge", "alert.silence", "alert.unsilence"] {
+        assert!(audit.contains(action), "{action} audited");
+    }
+    // The history survives a restart, and a restart raises nothing again.
+    server.stop();
+    let server = Server::start_env(&dir.0, &[], &fast);
+    thread::sleep(Duration::from_millis(2500));
+    let after = server.ok("GET", "/v1/admin/alerts/history", None);
+    assert_eq!(
+        after["entries"].as_array().unwrap().len(),
+        history["entries"].as_array().unwrap().len(),
+        "{after}"
+    );
+    // Paging: one at a time reaches every entry.
+    let page = server.ok("GET", "/v1/admin/alerts/history?limit=1", None);
+    assert_eq!(page["entries"].as_array().unwrap().len(), 1);
+    assert!(page["next_before"].is_string());
+}

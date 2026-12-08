@@ -29,6 +29,10 @@ pub struct State {
     pub tokens: Vec<ManagedToken>,
     #[serde(default)]
     pub jobs: BTreeMap<String, Job>,
+    /// Acknowledged alerts and silences. Left out of the file while empty, so a server older than this field reads
+    /// the file unchanged.
+    #[serde(default, skip_serializing_if = "Alerting::is_empty")]
+    pub alerting: Alerting,
     /// Incremented on every change; a replica applies a primary's state only when it is newer (`ha`).
     #[serde(default)]
     pub revision: u64,
@@ -36,6 +40,52 @@ pub struct State {
 
 fn format() -> String {
     FORMAT.into()
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct Alerting {
+    /// Alert id (`kind:target`) → who acknowledged it. Removed when the alert clears, so it comes back if it is
+    /// raised again.
+    #[serde(default)]
+    pub acks: BTreeMap<String, AlertAck>,
+    #[serde(default)]
+    pub silences: Vec<Silence>,
+}
+
+impl Alerting {
+    pub fn is_empty(&self) -> bool {
+        self.acks.is_empty() && self.silences.is_empty()
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct AlertAck {
+    pub by: String,
+    /// Nanoseconds since the epoch.
+    pub at: i64,
+    #[serde(default)]
+    pub note: String,
+}
+
+/// Hides the alerts it matches from the counts until `until`; they stay listed, marked silenced.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct Silence {
+    pub id: String,
+    /// An alert id (`kind:target`), or a kind alone for every alert of that kind.
+    pub matcher: String,
+    pub until: i64,
+    pub reason: String,
+    pub by: String,
+    pub at: i64,
+}
+
+impl Silence {
+    pub fn matches(&self, alert_id: &str) -> bool {
+        self.matcher == alert_id
+            || alert_id
+                .split_once(':')
+                .is_some_and(|(kind, _)| kind == self.matcher)
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]

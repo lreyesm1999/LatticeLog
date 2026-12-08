@@ -2,6 +2,20 @@
 "use strict";
 
 I18N.add({
+  "Batches since start": "Lotes desde el inicio",
+  "Last batch": "Último lote",
+  "Last producer sequence": "Última secuencia del productor",
+  "Listed below": "Listados abajo",
+  "Measured on all {n} blocks.": "Medido sobre los {n} bloques.",
+  "Measured on {n} of {total} blocks, spread over the namespace.": "Medido sobre {n} de {total} bloques, repartidos por el namespace.",
+  "No compressed blocks yet": "Aún no hay bloques comprimidos",
+  "No producer has written here yet": "Ningún productor ha escrito aquí todavía",
+  "Producer": "Productor",
+  "Records since start": "Registros desde el inicio",
+  "The last sequence of each producer is kept with the data. Batches, records and the last batch are counted in memory and start again when the server restarts.": "La última secuencia de cada productor se guarda con los datos. Los lotes, los registros y el último lote se cuentan en memoria y vuelven a empezar cuando el servidor se reinicia.",
+  "The {shown} seen most recently, of {n}": "Los {shown} vistos más recientemente, de {n}",
+  "not since the server started": "no desde que arrancó el servidor",
+  "{raw} of records in {stored}": "{raw} de registros en {stored}",
   "0 to 10; waits 30 s, doubling up to 1 h": "De 0 a 10; espera 30 s y duplica hasta 1 h",
   "5 numeric fields: minute hour day month weekday, in UTC": "5 campos numéricos: minuto hora día mes día-de-la-semana, en UTC",
   "A deleted namespace stays recoverable for a while": "Un namespace eliminado se puede recuperar durante un tiempo",
@@ -50,7 +64,6 @@ I18N.add({
   "Copies and encryption": "Copias y cifrado",
   "Copies outside this store are not affected: backups, archives, exports, replicas and producer stores.": "Las copias fuera de este almacén no se ven afectadas: backups, archivos históricos, exportaciones, réplicas y almacenes de los productores.",
   "Could not be read": "No se pudo leer",
-  "Count only: the server does not list them": "Solo el número: el servidor no los lista",
   "Create namespace": "Crear namespace",
   "Create namespace {ns}": "Crear el namespace {ns}",
   "Create schedule": "Crear programación",
@@ -941,7 +954,8 @@ function summaryTab(ns, settings) {
       ui.stat(tx("Records"), num(u.records), { sub: tx("Last sequence {seq}", { seq: u.last_sequence ?? "–" }) }),
       ui.stat(tx("Size"), bytes(u.bytes), { sub: ns.quota?.max_mb ? quotaMeter(ns) : tx("No storage quota") }),
       ui.stat(tx("Segments"), tx("{sealed} of {n} sealed", { sealed: num(u.sealed_segments), n: num(u.segments) }), { sub: tx("Retention and compaction act on sealed segments only") }),
-      ui.stat(tx("Producers"), num(u.producers ?? 0), { sub: tx("Count only: the server does not list them") }),
+      ui.stat(tx("Producers"), num(u.producers ?? 0), { sub: tx("Listed below") }),
+      compressionStat(ns.compression),
       ui.stat(tx("First record"), ui.time(u.first_time), { sub: u.first_time ? when(u.first_time) : null }),
       ui.stat(tx("Last record"), ui.time(u.last_time), { sub: u.last_time ? when(u.last_time) : null })));
   } else {
@@ -964,10 +978,40 @@ function summaryTab(ns, settings) {
       [tx("Retention"), retentionLine(ns, settings)],
       [tx("Legal hold"), ns.legal_hold ? holdChip(ns) : tx("Not held")],
     ])))));
+  if (isLive(ns) && ns.producers) out.push(producersPanel(ns));
   const services = ns.services || [];
   if (isLive(ns)) out.push(ui.panel(tx("Services"), { note: services.length ? txn("{n} service", "{n} services", services.length, { n: num(services.length) }) : null },
     services.length ? h("div", { class: "adm-chips" }, ...services.map((s) => h("span", { class: "adm-chip", text: s }))) : h("p", { class: "muted", text: tx("No service names recorded yet.") })));
   return out;
+}
+
+/** How much smaller the stored blocks are than the records they hold; measured on up to 512 blocks. */
+function compressionStat(c) {
+  if (!c) return null;
+  if (!c.blocks_sampled || !c.ratio) return ui.stat(tx("Compression"), "–", { sub: tx("No compressed blocks yet") });
+  const sampled = c.blocks_sampled < c.blocks;
+  return ui.stat(tx("Compression"), `${c.ratio < 10 ? c.ratio.toFixed(1) : Math.round(c.ratio)}×`, {
+    sub: tx("{raw} of records in {stored}", { raw: bytes(c.raw_bytes), stored: bytes(c.stored_bytes) }),
+    hint: sampled ? tx("Measured on {n} of {total} blocks, spread over the namespace.", { n: num(c.blocks_sampled), total: num(c.blocks) }) : tx("Measured on all {n} blocks.", { n: num(c.blocks) }) });
+}
+
+/** The producers that wrote to the namespace: the last sequence each wrote, and what it sent since the server started. */
+function producersPanel(ns) {
+  const list = ns.producers;
+  const total = ns.usage?.producers ?? list.length;
+  return ui.panel(tx("Producers"), { note: total > list.length ? tx("The {shown} seen most recently, of {n}", { shown: num(list.length), n: num(total) }) : null },
+    ui.table({
+      id: "ns-producers", rows: list, caption: tx("Producers"), pageSize: 25,
+      empty: { kind: "none", title: tx("No producer has written here yet") },
+      columns: [
+        { key: "producer", label: tx("Producer"), cls: "mono", render: (p) => h("code", { text: p.producer }) },
+        { key: "last_seen", label: tx("Last batch"), sort: (p) => p.last_seen || "", render: (p) => (p.last_seen ? ui.time(p.last_seen) : h("span", { class: "muted", text: tx("not since the server started") })) },
+        { key: "batches", label: tx("Batches since start"), num: true, sort: (p) => p.batches ?? -1, render: (p) => (p.batches === null || p.batches === undefined ? "–" : num(p.batches)) },
+        { key: "records", label: tx("Records since start"), num: true, sort: (p) => p.records ?? -1, render: (p) => (p.records === null || p.records === undefined ? "–" : num(p.records)) },
+        { key: "through", label: tx("Last producer sequence"), num: true, optional: true, sort: (p) => Number(p.through), render: (p) => p.through },
+      ],
+    }),
+    h("p", { class: "muted small", text: tx("The last sequence of each producer is kept with the data. Batches, records and the last batch are counted in memory and start again when the server restarts.") }));
 }
 
 function retentionLine(ns, settings) {

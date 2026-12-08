@@ -38,6 +38,21 @@ pub struct Token {
 }
 
 impl Token {
+    /// The server itself, for what it does on its own (evaluating alerts): administrative scope on every namespace.
+    /// It has no secret, so no request can authenticate as it.
+    pub fn system() -> Self {
+        Self {
+            id: "server".into(),
+            proof: [0; 32],
+            scopes: ADMIN,
+            namespaces: vec!["*".into()],
+            producers: Vec::new(),
+            rate: 0.0,
+            expires: None,
+            source: "server",
+        }
+    }
+
     pub fn allows_namespace(&self, ns: &str) -> bool {
         self.namespaces.iter().any(|item| item == "*" || item == ns)
     }

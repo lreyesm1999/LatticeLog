@@ -251,7 +251,13 @@ impl Engine {
     }
 
     /// The newest `limit` history entries, newest first, optionally for one job.
-    pub fn history(&self, job: Option<&str>, limit: usize) -> std::io::Result<Vec<Value>> {
+    /// The newest `limit` entries, newest first; with `before` (an entry's `time`), only entries older than it.
+    pub fn history(
+        &self,
+        job: Option<&str>,
+        before: Option<&str>,
+        limit: usize,
+    ) -> std::io::Result<Vec<Value>> {
         let Some(path) = &self.runs else {
             return Ok(Vec::new());
         };
@@ -270,6 +276,10 @@ impl Engine {
                     .flatten()
             })
             .filter(|entry| job.is_none_or(|job| entry["job"] == job))
+            // Times are written with a fixed width (`time_text`), so they compare as text.
+            .filter(|entry| {
+                before.is_none_or(|before| entry["time"].as_str().is_some_and(|t| t < before))
+            })
             .take(limit)
             .collect())
     }
@@ -330,6 +340,13 @@ pub fn recover(server: &Server) -> std::io::Result<()> {
 /// The scheduler loop: samples counters, refreshes namespace sizes and starts due jobs.
 pub async fn run(server: Arc<Server>) {
     let mut last_sizes = Instant::now() - Duration::from_secs(60);
+    // Alerts are evaluated every 30 s (LATTICELOG_ALERT_INTERVAL seconds, for tests), starting right away.
+    let alert_every = std::env::var("LATTICELOG_ALERT_INTERVAL")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .filter(|seconds| *seconds >= 1)
+        .map_or(Duration::from_secs(30), Duration::from_secs);
+    let mut last_alerts: Option<Instant> = None;
     // Whether each open namespace has failed, as last seen: a writer busy with a batch keeps its previous state.
     let mut failed: HashMap<String, bool> = HashMap::new();
     loop {
@@ -373,11 +390,17 @@ pub async fn run(server: Arc<Server>) {
                 hot_bytes,
                 disk_free: fs2::available_space(&state.data).ok(),
                 failed_namespaces: current.values().filter(|failed| **failed).count() as u64,
+                process: super::process::usage(),
             });
             current
         })
         .await
         .unwrap_or_default();
+        if last_alerts.is_none_or(|at| at.elapsed() >= alert_every) {
+            last_alerts = Some(Instant::now());
+            let state = server.clone();
+            let _ = spawn_blocking(move || super::admin::evaluate_alerts(&state)).await;
+        }
         start_due(&server);
         tokio::select! {
             () = server.operations.wake.notified() => {}

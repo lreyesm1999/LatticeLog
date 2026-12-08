@@ -313,10 +313,37 @@ pub async fn get_namespace(
         if config.is_none() && !server.store_path(&ns).join("STORE.json").is_file() {
             return Err(not_found("namespace_not_found", "namespace does not exist"));
         }
-        Ok(Json(describe(&server, &ns, config.as_ref())))
+        let mut out = describe(&server, &ns, config.as_ref());
+        // Only for one namespace: the producers and a compression sample read the store, which the list skips.
+        if out.get("usage").is_some()
+            && let Ok(namespace) = server.open(&ns, false)
+        {
+            let producers = namespace
+                .writer
+                .lock()
+                .expect("writer lock")
+                .producers(PRODUCERS_SHOWN);
+            out["producers"] = json!(
+                producers
+                    .into_iter()
+                    .map(|mut producer| {
+                        producer["last_seen"] =
+                            producer["last_seen"].as_i64().map(time_text).into();
+                        producer
+                    })
+                    .collect::<Vec<_>>()
+            );
+            out["compression"] = namespace.snapshot().compression(COMPRESSION_SAMPLE);
+        }
+        Ok(Json(out))
     })
     .await
 }
+
+/// At most this many producers are listed for a namespace (the most recently seen).
+const PRODUCERS_SHOWN: usize = 500;
+/// Record blocks whose headers are read to measure a namespace's compression.
+const COMPRESSION_SAMPLE: usize = 512;
 
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
@@ -1248,6 +1275,8 @@ pub async fn put_settings(
 pub struct LimitQuery {
     limit: Option<usize>,
     job: Option<String>,
+    /// Paging: only entries older than this `time` (the `next_before` of the previous page).
+    before: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1385,6 +1414,162 @@ pub async fn audit(
 // ---------------------------------------------------------------------------------------------------------------
 // Overview and alerts
 
+/// The alerts `token` may see, from the described `namespaces` it can reach and the control state. Each has an `id`
+/// (`kind:target`), a `level`, a `message` and the console `section` where it is resolved.
+fn compute_alerts(
+    server: &Server,
+    token: &Token,
+    namespaces: &[Value],
+    state: &control::State,
+    now: i64,
+) -> Vec<Value> {
+    let mut alerts = Vec::new();
+    let mut alert = |level: &str, kind: &str, message: String, target: Option<&str>| {
+        alerts.push(json!({
+            "level": level, "kind": kind, "message": message, "target": target,
+            "id": format!("{kind}:{}", target.unwrap_or_default()), "section": super::insight::section(kind),
+        }));
+    };
+    for ns in namespaces {
+        let name = ns["name"].as_str().unwrap_or_default();
+        if ns["usage"]["failed"] == true {
+            alert(
+                "critical",
+                "namespace_failed",
+                format!("{name} stopped accepting writes after an I/O error"),
+                Some(name),
+            );
+        }
+        if let Some(used) = ns["usage"]["quota_used"].as_f64() {
+            if used >= 1.0 {
+                alert(
+                    "critical",
+                    "quota_exceeded",
+                    format!("{name} uses all of its storage quota; ingestion is refused"),
+                    Some(name),
+                );
+            } else if used >= 0.8 {
+                alert(
+                    "warning",
+                    "quota_near",
+                    format!("{name} uses {:.0} % of its storage quota", used * 100.0),
+                    Some(name),
+                );
+            }
+        }
+        if ns["legal_hold"] == true {
+            alert(
+                "info",
+                "legal_hold",
+                format!("{name} is under legal hold: retention and deletion are suspended"),
+                Some(name),
+            );
+        }
+    }
+    if let (Some(free), Some(total)) = (
+        fs2::available_space(&server.data).ok(),
+        fs2::total_space(&server.data).ok(),
+    ) {
+        let floor = state.settings.min_free_mb.map(|mb| mb * 1024 * 1024);
+        if floor.is_some_and(|floor| free < floor) {
+            alert(
+                "critical",
+                "disk_low",
+                format!(
+                    "{} MiB free on the data disk, below the configured minimum",
+                    free / 1048576
+                ),
+                None,
+            );
+        } else if total > 0 && free * 10 < total {
+            alert(
+                "warning",
+                "disk_low",
+                format!(
+                    "less than 10 % free on the data disk ({} MiB)",
+                    free / 1048576
+                ),
+                None,
+            );
+        }
+    }
+    for job in state.jobs.values().filter(|job| covers(token, &job.scope)) {
+        if matches!(
+            job.status.last_outcome.as_deref(),
+            Some("failed" | "interrupted")
+        ) {
+            alert(
+                "warning",
+                "job_failed",
+                format!(
+                    "job {} ({}) {}",
+                    job.id,
+                    job.kind.name(),
+                    job.status.last_outcome.as_deref().unwrap_or_default()
+                ),
+                Some(&job.id),
+            );
+        }
+    }
+    for item in state
+        .tokens
+        .iter()
+        .filter(|item| item.revoked.is_none() && covers(token, &item.namespaces))
+    {
+        if let Some(at) = item.expires
+            && at > now
+            && at - now < 7 * 86_400_000_000_000
+        {
+            alert(
+                "info",
+                "token_expiring",
+                format!("token {} expires on {}", item.id, time_text(at)),
+                Some(&item.id),
+            );
+        }
+    }
+    if token.global() {
+        if server.ha.role() == super::ha::Role::Fenced {
+            alert("critical", "fenced", "a newer primary replaced this server: it refuses ingestion; send to the new primary and run `latticelog-server ha rejoin` here".into(), None);
+        }
+        let control = server.replication.control_json();
+        if control["state"] == "Failed" {
+            alert(
+                "warning",
+                "control_replication_failed",
+                format!(
+                    "the control plane does not reach the replica: {}",
+                    control["last_error"].as_str().unwrap_or("")
+                ),
+                None,
+            );
+        }
+    }
+    let replication = server.replication.json();
+    for (ns, status) in &replication {
+        if status["state"] == "Failed" && token.allows_namespace(ns) {
+            alert(
+                "warning",
+                "replication_failed",
+                format!(
+                    "replication of {ns} is failing: {}",
+                    status["last_error"].as_str().unwrap_or("")
+                ),
+                Some(ns),
+            );
+        }
+    }
+    if server.audit.dropped() > 0 {
+        alert(
+            "warning",
+            "audit_dropped",
+            format!("{} audit events were dropped", server.audit.dropped()),
+            None,
+        );
+    }
+    alerts
+}
+
 pub async fn overview(State(server): Shared, headers: HeaderMap) -> ApiResult<Json<Value>> {
     let token = server.auth.require(&headers, ADMIN)?;
     blocking(move || {
@@ -1394,78 +1579,22 @@ pub async fn overview(State(server): Shared, headers: HeaderMap) -> ApiResult<Js
             .map(|(name, config)| describe(&server, &name, config.as_ref()))
             .collect();
         let state = server.control.read().clone();
-        let mut alerts = Vec::new();
-        let mut alert = |level: &str, kind: &str, message: String, target: Option<&str>| {
-            alerts.push(json!({
-                "level": level, "kind": kind, "message": message, "target": target,
-                "id": format!("{kind}:{}", target.unwrap_or_default()), "section": super::insight::section(kind),
-            }));
-        };
         let (mut bytes, mut records) = (0u64, 0u64);
         let mut by_state = BTreeMap::<String, u64>::new();
         for ns in &namespaces {
-            let name = ns["name"].as_str().unwrap_or_default();
             *by_state.entry(ns["state"].as_str().unwrap_or("active").into()).or_default() += 1;
             bytes += ns["usage"]["bytes"].as_u64().unwrap_or_default();
             records += ns["usage"]["records"].as_u64().unwrap_or_default();
-            if ns["usage"]["failed"] == true {
-                alert("critical", "namespace_failed", format!("{name} stopped accepting writes after an I/O error"), Some(name));
-            }
-            if let Some(used) = ns["usage"]["quota_used"].as_f64() {
-                if used >= 1.0 {
-                    alert("critical", "quota_exceeded", format!("{name} uses all of its storage quota; ingestion is refused"), Some(name));
-                } else if used >= 0.8 {
-                    alert("warning", "quota_near", format!("{name} uses {:.0} % of its storage quota", used * 100.0), Some(name));
-                }
-            }
-            if ns["legal_hold"] == true {
-                alert("info", "legal_hold", format!("{name} is under legal hold: retention and deletion are suspended"), Some(name));
-            }
         }
         let free = fs2::available_space(&server.data).ok();
         let total = fs2::total_space(&server.data).ok();
-        if let (Some(free), Some(total)) = (free, total) {
-            let floor = state.settings.min_free_mb.map(|mb| mb * 1024 * 1024);
-            if floor.is_some_and(|floor| free < floor) {
-                alert("critical", "disk_low", format!("{} MiB free on the data disk, below the configured minimum", free / 1048576), None);
-            } else if total > 0 && free * 10 < total {
-                alert("warning", "disk_low", format!("less than 10 % free on the data disk ({} MiB)", free / 1048576), None);
-            }
-        }
-        for job in state.jobs.values().filter(|job| covers(&token, &job.scope)) {
-            if matches!(job.status.last_outcome.as_deref(), Some("failed" | "interrupted")) {
-                alert("warning", "job_failed", format!("job {} ({}) {}", job.id, job.kind.name(), job.status.last_outcome.as_deref().unwrap_or_default()), Some(&job.id));
-            }
-        }
-        for item in state.tokens.iter().filter(|item| item.revoked.is_none() && covers(&token, &item.namespaces)) {
-            if let Some(at) = item.expires
-                && at > now
-                && at - now < 7 * 86_400_000_000_000
-            {
-                alert("info", "token_expiring", format!("token {} expires on {}", item.id, time_text(at)), Some(&item.id));
-            }
-        }
-        if token.global() {
-            if server.ha.role() == super::ha::Role::Fenced {
-                alert("critical", "fenced", "a newer primary replaced this server: it refuses ingestion; send to the new primary and run `latticelog-server ha rejoin` here".into(), None);
-            }
-            let control = server.replication.control_json();
-            if control["state"] == "Failed" {
-                alert("warning", "control_replication_failed", format!("the control plane does not reach the replica: {}", control["last_error"].as_str().unwrap_or("")), None);
-            }
-        }
+        let mut alerts = compute_alerts(&server, &token, &namespaces, &state, now);
+        annotate_alerts(&state, &mut alerts, now);
+        let silences = visible_silences(&token, &state, now);
         let replication = server.replication.json();
-        for (ns, status) in &replication {
-            if status["state"] == "Failed" && token.allows_namespace(ns) {
-                alert("warning", "replication_failed", format!("replication of {ns} is failing: {}", status["last_error"].as_str().unwrap_or("")), Some(ns));
-            }
-        }
-        if server.audit.dropped() > 0 {
-            alert("warning", "audit_dropped", format!("{} audit events were dropped", server.audit.dropped()), None);
-        }
         let ops = &server.operations;
         let recent: Vec<Value> = ops
-            .history(None, 40)
+            .history(None, None, 40)
             .map_err(ApiError::storage)?
             .into_iter()
             // Runs of a job that no longer exists are shown to administrators of every namespace only, as in `runs`.
@@ -1485,6 +1614,14 @@ pub async fn overview(State(server): Shared, headers: HeaderMap) -> ApiResult<Js
                 "started": time_text(server.started), "uptime_seconds": (now - server.started).max(0) / 1_000_000_000,
                 "tls": server.tls, "insecure_http_allowed": server.insecure_http_allowed,
                 "scheduler": if server.control.persistent() { "running" } else { "off" },
+                // This process, as the operating system reports it: server-wide, so global administrators only.
+                "process": token.global().then(|| {
+                    let usage = super::process::usage();
+                    json!({
+                        "cpu_percent": insight.cpu_percent(), "cpu_seconds": usage.cpu_seconds,
+                        "memory_bytes": usage.memory_bytes, "cores": super::process::cores(),
+                    })
+                }),
             },
             "ingest": {
                 "records_per_second": ops.ingest_rate(),
@@ -1520,7 +1657,411 @@ pub async fn overview(State(server): Shared, headers: HeaderMap) -> ApiResult<Js
                 "recent": recent,
             },
             "alerts": alerts,
+            "silences": silences,
         })))
+    })
+    .await
+}
+
+/// Alert kinds whose target is a namespace; the others concern the whole server, a job or a token.
+const NAMESPACED_ALERTS: [&str; 5] = [
+    "namespace_failed",
+    "quota_exceeded",
+    "quota_near",
+    "legal_hold",
+    "replication_failed",
+];
+/// Every alert kind, for silences by kind.
+const ALERT_KINDS: [&str; 11] = [
+    "namespace_failed",
+    "quota_exceeded",
+    "quota_near",
+    "legal_hold",
+    "replication_failed",
+    "disk_low",
+    "job_failed",
+    "token_expiring",
+    "fenced",
+    "control_replication_failed",
+    "audit_dropped",
+];
+
+/// The namespace an alert id concerns, when its kind is about one.
+fn alert_namespace(id: &str) -> Option<&str> {
+    let (kind, target) = id.split_once(':')?;
+    (NAMESPACED_ALERTS.contains(&kind) && !target.is_empty()).then_some(target)
+}
+
+/// Whether `token` sees a silence or a history entry: everything for a global administrator; otherwise what concerns
+/// its namespaces, and what it did itself.
+fn alerting_visible(token: &Token, id: &str, by: &str) -> bool {
+    token.global()
+        || by == token.id
+        || alert_namespace(id).is_some_and(|ns| token.allows_namespace(ns))
+}
+
+/// Marks each alert acknowledged or silenced from the control state.
+fn annotate_alerts(state: &control::State, alerts: &mut [Value], now: i64) {
+    for alert in alerts {
+        let id = alert["id"].as_str().unwrap_or_default().to_owned();
+        if let Some(ack) = state.alerting.acks.get(&id) {
+            alert["acknowledged"] = json!({"by": ack.by, "at": time_text(ack.at), "note": Some(&ack.note).filter(|n| !n.is_empty())});
+        }
+        if let Some(silence) = state
+            .alerting
+            .silences
+            .iter()
+            .find(|s| s.until > now && s.matches(&id))
+        {
+            alert["silenced"] = silence_view(silence);
+        }
+    }
+}
+
+fn silence_view(silence: &control::Silence) -> Value {
+    json!({
+        "id": silence.id, "matcher": silence.matcher, "until": time_text(silence.until), "reason": silence.reason,
+        "by": silence.by, "at": time_text(silence.at),
+    })
+}
+
+fn visible_silences(token: &Token, state: &control::State, now: i64) -> Vec<Value> {
+    state
+        .alerting
+        .silences
+        .iter()
+        .filter(|s| s.until > now && alerting_visible(token, &s.matcher, &s.by))
+        .map(silence_view)
+        .collect()
+}
+
+/// The alerts `token` sees now.
+fn current_alerts(server: &Server, token: &Token, now: i64) -> ApiResult<Vec<Value>> {
+    let namespaces: Vec<Value> = visible_namespaces(server, token)?
+        .into_iter()
+        .map(|(name, config)| describe(server, &name, config.as_ref()))
+        .collect();
+    let state = server.control.read().clone();
+    Ok(compute_alerts(server, token, &namespaces, &state, now))
+}
+
+/// Evaluates the server's alerts on its own (every 30 seconds, from the scheduler loop): records raised and cleared
+/// alerts in the history, forgets the acknowledgements of alerts that cleared, and removes expired silences. A
+/// replica only follows its primary's control plane, so it does not evaluate.
+pub fn evaluate_alerts(server: &Server) {
+    if server.ha.role() == super::ha::Role::Replica {
+        return;
+    }
+    let now = now_nanos();
+    let token = Token::system();
+    let alerts = match current_alerts(server, &token, now) {
+        Ok(alerts) => alerts,
+        Err(error) => {
+            eprintln!("alert evaluation: {}", error.1);
+            return;
+        }
+    };
+    let time = time_text(now);
+    if let Err(error) = server.alert_log.transitions(&alerts, &time) {
+        eprintln!("alert history: {error}");
+    }
+    let raised: BTreeSet<&str> = alerts
+        .iter()
+        .filter_map(|alert| alert["id"].as_str())
+        .collect();
+    let (stale, expired) = {
+        let state = server.control.read();
+        let stale: Vec<String> = state
+            .alerting
+            .acks
+            .keys()
+            .filter(|id| !raised.contains(id.as_str()))
+            .cloned()
+            .collect();
+        let expired: Vec<control::Silence> = state
+            .alerting
+            .silences
+            .iter()
+            .filter(|s| s.until <= now)
+            .cloned()
+            .collect();
+        (stale, expired)
+    };
+    if stale.is_empty() && expired.is_empty() {
+        return;
+    }
+    let changed = server.control.update(|state| {
+        state.alerting.acks.retain(|id, _| !stale.contains(id));
+        state.alerting.silences.retain(|s| s.until > now);
+        Ok::<_, std::io::Error>(())
+    });
+    if let Err(error) = changed {
+        eprintln!("alert state: {error}");
+        return;
+    }
+    for silence in expired {
+        let _ = server.alert_log.append(json!({
+            "time": time, "event": "silence_expired", "id": silence.matcher, "silence": silence.id,
+            "by": silence.by, "reason": silence.reason,
+        }));
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AckBody {
+    id: String,
+    note: Option<String>,
+}
+
+fn short_text(text: Option<String>, what: &str, required: bool) -> ApiResult<String> {
+    let text = text.unwrap_or_default().trim().to_owned();
+    if required && text.is_empty() {
+        return Err(ApiError::invalid(format!("give a {what}")));
+    }
+    if text.chars().count() > 500 {
+        return Err(ApiError::invalid(format!(
+            "the {what} is longer than 500 characters"
+        )));
+    }
+    Ok(text)
+}
+
+/// Acknowledges an alert that is raised now: it stays listed but no longer counts as needing attention, until it
+/// clears (then the acknowledgement is forgotten and the alert counts again if it comes back).
+pub async fn ack_alert(
+    State(server): Shared,
+    headers: HeaderMap,
+    Json(body): Json<AckBody>,
+) -> ApiResult<Json<Value>> {
+    let token = server.auth.require(&headers, ADMIN)?;
+    let note = short_text(body.note, "note", false)?;
+    let id = body.id;
+    let server2 = server.clone();
+    let caller = token.clone();
+    let (alert, ack) = blocking(move || {
+        let now = now_nanos();
+        let alert = current_alerts(&server2, &caller, now)?
+            .into_iter()
+            .find(|alert| alert["id"] == id.as_str())
+            .ok_or_else(|| not_found("alert_not_found", "this alert is not raised now"))?;
+        let ack = control::AlertAck {
+            by: caller.id.clone(),
+            at: now,
+            note,
+        };
+        server2.control.update(|state| {
+            state.alerting.acks.insert(id.clone(), ack.clone());
+            Ok::<_, ApiError>(())
+        })?;
+        Ok((alert, ack))
+    })
+    .await?;
+    let id = alert["id"].as_str().unwrap_or_default();
+    let _ = server.alert_log.append(json!({
+        "time": time_text(ack.at), "event": "acknowledged", "id": id, "kind": alert["kind"], "level": alert["level"],
+        "target": alert["target"], "message": alert["message"], "by": ack.by, "note": Some(&ack.note).filter(|n| !n.is_empty()),
+    }));
+    server.audit.action(
+        &token,
+        "alert.acknowledge",
+        id,
+        alert_namespace(id),
+        json!({"note": ack.note}),
+    );
+    Ok(Json(
+        json!({"id": id, "acknowledged": {"by": ack.by, "at": time_text(ack.at), "note": ack.note}}),
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AlertId {
+    id: String,
+}
+
+pub async fn unack_alert(
+    State(server): Shared,
+    headers: HeaderMap,
+    Json(body): Json<AlertId>,
+) -> ApiResult<Json<Value>> {
+    let token = server.auth.require(&headers, ADMIN)?;
+    let id = body.id;
+    if !alerting_visible(&token, &id, "") {
+        // Acknowledgements of alerts outside its namespaces are hidden from it, so they are "not found".
+        let ack = server.control.read().alerting.acks.get(&id).cloned();
+        if ack.is_none_or(|ack| ack.by != token.id) {
+            return Err(not_found("ack_not_found", "this alert is not acknowledged"));
+        }
+    }
+    let server2 = server.clone();
+    let id2 = id.clone();
+    blocking(move || {
+        server2.control.update(|state| {
+            state
+                .alerting
+                .acks
+                .remove(&id2)
+                .map(drop)
+                .ok_or_else(|| not_found("ack_not_found", "this alert is not acknowledged"))
+        })
+    })
+    .await?;
+    let _ = server.alert_log.append(json!({"time": time_text(now_nanos()), "event": "unacknowledged", "id": id, "by": token.id}));
+    server.audit.action(
+        &token,
+        "alert.unacknowledge",
+        &id,
+        alert_namespace(&id),
+        json!({}),
+    );
+    Ok(Json(json!({"id": id, "acknowledged": null})))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SilenceBody {
+    /// An alert id (`kind:target`) or a kind alone.
+    matcher: String,
+    /// How long, as a duration (`1h`, `3d`); from one minute to 30 days.
+    #[serde(rename = "for")]
+    duration: String,
+    reason: Option<String>,
+}
+
+/// Silences the alerts that match for a while: they stay listed, marked silenced, and stop counting as needing
+/// attention. A kind alone, or an alert of the whole server, needs an administrator of every namespace.
+pub async fn silence_alerts(
+    State(server): Shared,
+    headers: HeaderMap,
+    Json(body): Json<SilenceBody>,
+) -> ApiResult<Json<Value>> {
+    let token = server.auth.require(&headers, ADMIN)?;
+    let reason = short_text(body.reason, "reason", true)?;
+    let matcher = body.matcher.trim().to_owned();
+    let kind = matcher.split(':').next().unwrap_or_default();
+    if !ALERT_KINDS.contains(&kind) {
+        return Err(ApiError::invalid(
+            "matcher must be an alert id (kind:target) or an alert kind",
+        ));
+    }
+    let span = control::duration(&body.duration)
+        .filter(|span| (60_000_000_000..=30 * 86_400_000_000_000).contains(span))
+        .ok_or_else(|| ApiError::invalid("for must be a duration from 1m to 30d"))?;
+    let namespaced = alert_namespace(&matcher).map(str::to_owned);
+    if !token.global()
+        && namespaced
+            .as_deref()
+            .is_none_or(|ns| !token.allows_namespace(ns))
+    {
+        return Err(forbidden(
+            "only an administrator of every namespace can silence this",
+        ));
+    }
+    let now = now_nanos();
+    let silence = control::Silence {
+        id: hex(&new_key().map_err(ApiError::storage)?[..6]),
+        matcher,
+        until: now + span,
+        reason,
+        by: token.id.clone(),
+        at: now,
+    };
+    let stored = silence.clone();
+    let server2 = server.clone();
+    blocking(move || {
+        server2.control.update(|state| {
+            state.alerting.silences.retain(|s| s.until > now);
+            if state.alerting.silences.len() >= 200 {
+                return Err(conflict(
+                    "too_many_silences",
+                    "200 silences are active; remove some first",
+                ));
+            }
+            state.alerting.silences.push(stored);
+            Ok(())
+        })
+    })
+    .await?;
+    let view = silence_view(&silence);
+    let _ = server.alert_log.append(json!({
+        "time": time_text(now), "event": "silenced", "id": silence.matcher, "silence": silence.id, "by": silence.by,
+        "reason": silence.reason, "until": time_text(silence.until),
+    }));
+    server.audit.action(
+        &token,
+        "alert.silence",
+        &silence.matcher,
+        namespaced.as_deref(),
+        json!({"silence": silence.id, "until": time_text(silence.until), "reason": silence.reason}),
+    );
+    Ok(Json(view))
+}
+
+pub async fn remove_silence(
+    State(server): Shared,
+    headers: HeaderMap,
+    UrlPath(id): UrlPath<String>,
+) -> ApiResult<Json<Value>> {
+    let token = server.auth.require(&headers, ADMIN)?;
+    let found = server
+        .control
+        .read()
+        .alerting
+        .silences
+        .iter()
+        .find(|s| s.id == id)
+        .cloned();
+    let silence = found
+        .filter(|s| alerting_visible(&token, &s.matcher, &s.by))
+        .ok_or_else(|| not_found("silence_not_found", "silence not found"))?;
+    let server2 = server.clone();
+    let id2 = id.clone();
+    blocking(move || {
+        server2.control.update(|state| {
+            state.alerting.silences.retain(|s| s.id != id2);
+            Ok::<_, ApiError>(())
+        })
+    })
+    .await?;
+    let _ = server.alert_log.append(json!({
+        "time": time_text(now_nanos()), "event": "unsilenced", "id": silence.matcher, "silence": silence.id, "by": token.id,
+    }));
+    server.audit.action(
+        &token,
+        "alert.unsilence",
+        &silence.matcher,
+        alert_namespace(&silence.matcher),
+        json!({"silence": silence.id}),
+    );
+    Ok(Json(json!({"id": id, "removed": true})))
+}
+
+#[derive(Deserialize)]
+pub struct HistoryQuery {
+    limit: Option<usize>,
+    before: Option<String>,
+}
+
+/// Raised and cleared alerts, acknowledgements and silences, newest first, paged with `before`.
+pub async fn alert_history(
+    State(server): Shared,
+    headers: HeaderMap,
+    Query(q): Query<HistoryQuery>,
+) -> ApiResult<Json<Value>> {
+    let token = server.auth.require(&headers, ADMIN)?;
+    let limit = q.limit.unwrap_or(100).clamp(1, 1000);
+    blocking(move || {
+        let (entries, next) = server
+            .alert_log
+            .history(q.before.as_deref(), limit, |entry| {
+                alerting_visible(
+                    &token,
+                    entry["id"].as_str().unwrap_or_default(),
+                    entry["by"].as_str().unwrap_or_default(),
+                )
+            });
+        Ok(Json(json!({"entries": entries, "next_before": next})))
     })
     .await
 }
@@ -1559,6 +2100,8 @@ pub struct JobBody {
     namespace: Option<String>,
     every: Option<String>,
     cron: Option<String>,
+    /// On update: `true` removes the schedule, so the job runs only when started by hand.
+    manual: Option<bool>,
     enabled: Option<bool>,
     max_retries: Option<u32>,
     options: Option<Value>,
@@ -1686,7 +2229,13 @@ pub async fn update_job(
             "kind and namespace cannot change; create another job",
         ));
     }
-    if body.every.is_some() || body.cron.is_some() {
+    if body.manual == Some(true) {
+        if body.every.is_some() || body.cron.is_some() {
+            return Err(ApiError::invalid("give manual, or every or cron, not both"));
+        }
+        job.schedule = Schedule::default();
+        job.status.next_due = None;
+    } else if body.every.is_some() || body.cron.is_some() {
         job.schedule = Schedule {
             every: body.every,
             cron: body.cron,
@@ -1846,9 +2395,10 @@ pub async fn runs(
     let limit = q.limit.unwrap_or(100).clamp(1, 1000);
     blocking(move || {
         let jobs = server.control.read().jobs.clone();
-        let entries: Vec<Value> = server
+        // One more than asked tells whether an older page exists.
+        let mut entries: Vec<Value> = server
             .operations
-            .history(q.job.as_deref(), limit * 4)
+            .history(q.job.as_deref(), q.before.as_deref(), usize::MAX)
             .map_err(ApiError::storage)?
             .into_iter()
             .filter(|entry| {
@@ -1856,9 +2406,14 @@ pub async fn runs(
                 jobs.get(entry["job"].as_str().unwrap_or_default())
                     .map_or(token.global(), |job| covers(&token, &job.scope))
             })
-            .take(limit)
+            .take(limit + 1)
             .collect();
-        Ok(Json(json!({"runs": entries})))
+        let more = entries.len() > limit;
+        entries.truncate(limit);
+        let next = more
+            .then(|| entries.last().map(|entry| entry["time"].clone()))
+            .flatten();
+        Ok(Json(json!({"runs": entries, "next_before": next})))
     })
     .await
 }
