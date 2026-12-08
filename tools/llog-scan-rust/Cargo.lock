@@ -705,6 +705,7 @@ name = "llog-scan"
 version = "0.1.0"
 dependencies = [
  "aead-stream",
+ "aws-lc-rs",
  "axum",
  "base64",
  "chacha20poly1305",
