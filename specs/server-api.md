@@ -170,6 +170,37 @@ S3-compatible endpoint; path-style addressing), `LATTICELOG_S3_REGION`/`AWS_REGI
 Requests are signed with AWS Signature Version 4, with the SHA-256 of each payload; credentials never appear in
 responses, errors or the audit log.
 
+**High availability: one primary, one replica** (server options `--replicate-to`, `--replica` /
+`LATTICELOG_REPLICA=1`, `--replicated-ack-timeout`; ADR-0017, `docs/operations/replication.md`).
+
+- `data/ha.json` (`latticelog.ha.v1`, written atomically) holds:
+  - `role`: `standalone`, `primary`, `replica` or `fenced`;
+  - `epoch`, `applied_revision`, `promoted_at`, `fenced_at` and `fenced_by_epoch`.
+- Replication requests (ingest and control) carry `LatticeLog-Epoch` and need a token with the scope `replicate`.
+  - That scope is accepted in the tokens file only, and a managed token can never carry it.
+  - A server answers an older epoch with 409 `stale_epoch` and adopts a newer one.
+- A replica answers producers with 409 `not_primary`. It answers admin changes with 409 `not_primary` too, except
+  `ha/…`, `backups/verify`, `verify`, `erase`, `retention` and `compact`, which act on its own copy.
+- A fenced server answers both with 409 `fenced`, with `fenced_by_epoch`.
+- `control.json` gains a `revision` counter.
+
+| endpoint | body / parameters | effect |
+|---|---|---|
+| `GET /v1/ha/status` | `replicate` or admin token | `role`, `epoch`, `applied_revision`, `promoted_at`, `fenced_at`, `fenced_by_epoch` |
+| `POST /v1/ha/control` | `replicate` token (tokens file, `*`); `{epoch, revision, state}` | the primary's control plane; a replica applies it (namespace deletion, recovery and purge in its own copy) and answers `{applied, epoch, revision}` |
+| `GET /v1/admin/ha` | `*` administrators | the status above plus `replication` (per namespace), `control` (last push: revision, time, error) and `replicated_ack_timeout_seconds` |
+| `POST /v1/admin/ha/promote` | `confirm=promote` (428 without it); `*` administrators | a replica becomes the primary with the next epoch (409 `not_replica` otherwise); audited as `ha.promote` |
+
+`LatticeLog-Ack: replicated` on `POST /v1/ingest` answers 200 only when the replica has confirmed the batch up to its
+`server_seq_last`: `ack` is `ReplicatedConfirmed` and `replicated_through` is that sequence. Otherwise:
+
+- 503 `replication_timeout` after the timeout; the batch is durable on the primary, and a retry is deduplicated;
+- 409 `replication_not_configured` on a server without `--replicate-to`;
+- 409 `fenced`.
+
+`whoami.features.ha_role` reports the role. `overview.alerts` gains `fenced` (critical) and
+`control_replication_failed` (warning). Offline: `latticelog-server ha rejoin --data <dir>`.
+
 Ingestion checks, in this order and only when configured: the namespace state, `require_explicit_namespaces` (404
 `namespace_not_found`), the namespace rate quota (429 `namespace_rate_limited`), and the storage quota (507
 `quota_exceeded`, checked against a size refreshed every 5 s, so a namespace can exceed it by what arrives in that
@@ -199,11 +230,12 @@ retention, erasure, deletion or purge is refused with 409 `legal_hold` while the
 - **Brute-force brake**: 20 failed authentications from one address within a minute → 429 for that address until
   the window passes, whichever token it then presents.
 - **Replication** (`--replicate-to <url>`, token in `LATTICELOG_REPLICA_TOKEN`): every namespace is forwarded to the
-  same namespace on another server with the ingest protocol; see `docs/operations/replication.md`.
+  same namespace on another server with the ingest protocol, with `LatticeLog-Epoch` and a `replicate` token when the
+  replica runs with `--replica` (§5a); see `docs/operations/replication.md`.
 
 ## 7. Not yet
 
 - gRPC read API; query snapshots pinned across requests; per-tenant byte quotas for reads.
-- Cluster: sharding, routing, consensus and automatic failover (P19); object storage tiers that queries read (P20; backups and archives can be copied to S3); encryption of live data (backups and archives are covered).
+- Cluster: sharding, routing, consensus, automatic failover and more than one replica (P19); object storage tiers that queries read (P20; backups and archives can be copied to S3); encryption of live data (backups and archives are covered).
 - Retention by severity, service or attribute (needs segments split by those values first).
 - An `admin` token cannot run reads outside its namespaces unless they include `*`.

@@ -206,6 +206,8 @@ pub async fn middleware(
         )
         .retry_after(retry)
         .into_response()
+    } else if let Some(refused) = super::ha::admin_allowed(&server, &method, uri.path()) {
+        refused.into_response()
     } else {
         next.run(request).await
     };

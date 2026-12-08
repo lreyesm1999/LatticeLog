@@ -80,7 +80,9 @@ into its stores, so there are no feedback loops.
 ### Server down
 1. Start it again; recovery is automatic (it seals the active segment and rebuilds deduplication).
 2. If it does not start: check the diagnostic log on stderr. With a replica, follow the failover in
-   `docs/operations/replication.md`.
+   `docs/operations/replication.md`: promote the replica (`latticelog-server admin ha promote --confirm promote`),
+   repoint the producers, and later `ha rejoin` the old primary. A server that answers `409 fenced` was replaced by a
+   newer primary; do not edit `ha.json` to bring it back.
 3. Machine or disk lost, with remote copies: on a new machine, with the same `AWS_*`/`LATTICELOG_S3_*` environment
    and the encryption key file if backups are encrypted, list and restore each namespace, then start the server:
    ```sh

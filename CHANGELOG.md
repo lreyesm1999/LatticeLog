@@ -69,15 +69,49 @@ behaves as before. The only new dependencies are the optional `chacha20poly1305`
   server's back, a removed remote manifest, wrong credentials and the sweep (`tests/s3/`). Other providers were not
   tested.
 
+### Server: primary and replica with fencing
+
+These ship in the open-source server, with no new dependency (ADR-0017, `docs/operations/replication.md`).
+
+- **Roles and epochs.** `data/ha.json` holds each server's role (`standalone`, `primary`, `replica`, `fenced`) and
+  its epoch. Start the replica with `--replica` (or `LATTICELOG_REPLICA=1`).
+- **Replication requests.** They carry `LatticeLog-Epoch` and need a token with the new `replicate` scope. That scope
+  can only be set in the tokens file, not on a managed token.
+  - A replica refuses producers and admin changes (`409 not_primary`).
+  - It refuses an older epoch (`409 stale_epoch`).
+- **Control-plane replication.** The primary pushes `control.json` (namespaces and their settings, managed tokens,
+  policies, jobs) with a revision number. The replica applies it and reconciles deleted, recovered and purged
+  namespaces in its own copy.
+  - Backups and their checks run only on the primary.
+  - Erasure is still not replicated.
+- **Manual promotion.** Any of:
+  - `POST /v1/admin/ha/promote?confirm=promote`;
+  - `latticelog-server admin ha promote --confirm promote`;
+  - the console.
+
+  Promotion raises the epoch. The old primary fences itself when it reaches the promoted server, or at startup, and
+  answers `409 fenced` from then on, also after a restart.
+- **Rejoining.** `latticelog-server ha rejoin --data <dir>` turns a fenced or old primary into an empty replica. It
+  keeps the old data aside and reports, per namespace, how many records were never replicated.
+- **Opt-in replicated ack.** `LatticeLog-Ack: replicated` answers only once the replica confirmed the batch
+  (`ReplicatedConfirmed`, `replicated_through`). Otherwise it answers `503 replication_timeout` after
+  `--replicated-ack-timeout` (default 10 s). The default ack stays local `fsync`.
+- **Tests.** The integration tests kill the primary while a producer writes with `replicated`: every confirmed record
+  was on the replica. They also cover a returning old primary, restarts while fenced, and rejoining. Automatic
+  failover, more than one replica and partition tests beyond killing processes are not done.
+- **Upgrading.** Existing pairs keep working as before: a replica started without `--replica` stays `standalone` and
+  accepts an `ingest` token. It has no fencing until it is restarted with `--replica` and a `replicate` token.
+
 ### Console: Admin tab
 
 - Shown only to admin tokens: overview, namespaces, access (tokens and audit), storage, retention, backup and
-  recovery, operations, high availability and security. Destructive actions ask for the namespace name.
+  recovery, operations, high availability (role, epoch, replication, promotion) and security. Destructive actions ask
+  for the namespace name, and promotion for `promote`.
 
 ### Not in this release
 
-- Encryption of live data, object storage and tiers, automatic failover, remote backup destinations, retention by
-  severity or attribute, and job throttling: proposals in ADR-0015, ADR-0016 and ADR-0017.
+- Encryption of live data, object storage tiers, automatic failover and more than one replica, retention by severity
+  or attribute, and job throttling: proposals in ADR-0015, ADR-0016 and ADR-0017.
 - Ingest overhead measured in `reports/enterprise-ingest-overhead.md`: no difference above the noise of the setup.
 
 ## 0.3.0-alpha.2 — 2026-12-07

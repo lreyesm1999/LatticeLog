@@ -1,4 +1,4 @@
-use super::{Cursor, Namespace, Scope, Server, exchange::Export, hex, now_nanos, walk};
+use super::{Cursor, Namespace, Scope, Server, exchange::Export, ha::Role, hex, now_nanos, walk};
 use crate::{Result, invalid};
 use flate2::{Compression, write::GzEncoder};
 use serde_json::{Map, Value, json};
@@ -19,6 +19,8 @@ use std::{
 
 pub struct Config {
     endpoint: String,
+    /// `scheme://authority` of the replica, for `/v1/ha/...`.
+    base: String,
     authorization: String,
     key: String,
 }
@@ -39,10 +41,12 @@ impl Config {
         {
             return Err(invalid("invalid replica bearer token"));
         }
-        let endpoint = format!("{scheme}://{authority}/v1/ingest");
+        let base = format!("{scheme}://{authority}");
+        let endpoint = format!("{base}/v1/ingest");
         let key = hex(&Sha256::digest(&endpoint)[..8]);
         Ok(Self {
             endpoint,
+            base,
             authorization: format!("Bearer {token}"),
             key,
         })
@@ -71,12 +75,20 @@ impl Config {
     }
 }
 
+/// What the replication worker reports: per namespace, and for the control plane. Requests acknowledged with
+/// `replicated` wait here until their namespace is replicated far enough.
 #[derive(Clone, Default)]
-pub struct Statuses(Arc<Mutex<BTreeMap<String, Value>>>);
+pub struct Statuses {
+    namespaces: Arc<Mutex<BTreeMap<String, Value>>>,
+    through: Arc<Mutex<HashMap<String, u64>>>,
+    control: Arc<Mutex<Value>>,
+    notify: Arc<tokio::sync::Notify>,
+    worker: Arc<Mutex<Option<thread::Thread>>>,
+}
 
 impl Statuses {
     pub fn json(&self) -> Map<String, Value> {
-        self.0
+        self.namespaces
             .lock()
             .expect("replica status")
             .iter()
@@ -84,11 +96,63 @@ impl Statuses {
             .collect()
     }
 
+    pub fn control_json(&self) -> Value {
+        self.control.lock().expect("replica status").clone()
+    }
+
+    /// True when a replication worker runs (this server was started with `--replicate-to`).
+    pub fn active(&self) -> bool {
+        self.worker.lock().expect("replica status").is_some()
+    }
+
     fn update(&self, ns: &str, checkpoint: u64, last: u64, error: Option<&str>) {
-        self.0.lock().expect("replica status").insert(ns.into(), json!({
+        self.namespaces.lock().expect("replica status").insert(ns.into(), json!({
             "replicated_through": checkpoint.to_string(), "lag_records": last.saturating_sub(checkpoint),
             "state": if error.is_some() { "Failed" } else { "Running" }, "last_error": error,
         }));
+        self.through
+            .lock()
+            .expect("replica status")
+            .insert(ns.into(), checkpoint);
+        self.notify.notify_waiters();
+    }
+
+    fn through(&self, ns: &str) -> u64 {
+        self.through
+            .lock()
+            .expect("replica status")
+            .get(ns)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// Waits until the replica confirmed `ns` through sequence `target` of this server's store, at most `timeout`;
+    /// stops early when `abandon` says so (this server was fenced).
+    pub async fn wait_replicated(
+        &self,
+        ns: &str,
+        target: u64,
+        timeout: Duration,
+        abandon: impl Fn() -> bool,
+    ) -> bool {
+        let deadline = tokio::time::Instant::now() + timeout;
+        if let Some(worker) = self.worker.lock().expect("replica status").as_ref() {
+            worker.unpark();
+        }
+        loop {
+            let notified = self.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.through(ns) >= target {
+                return true;
+            }
+            if abandon() {
+                return false;
+            }
+            if tokio::time::timeout_at(deadline, notified).await.is_err() {
+                return self.through(ns) >= target;
+            }
+        }
     }
 }
 
@@ -101,9 +165,11 @@ impl Worker {
     pub fn start(server: Arc<Server>, config: Config) -> Result<Self> {
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
+        let statuses = server.replication.clone();
         let thread = thread::Builder::new()
             .name("replication".into())
             .spawn(move || listen(server, config, flag))?;
+        *statuses.worker.lock().expect("replica status") = Some(thread.thread().clone());
         Ok(Self {
             stop,
             thread: Some(thread),
@@ -142,7 +208,15 @@ fn listen(server: Arc<Server>, config: Config, stop: Arc<AtomicBool>) {
         .build()
         .into();
     let mut states = HashMap::new();
+    let mut control = ControlSync::default();
     while !stop.load(Ordering::Acquire) {
+        if server.ha.role() != Role::Primary {
+            // Fenced: nothing is sent any more.
+            thread::park_timeout(Duration::from_millis(500));
+            continue;
+        }
+        control.sync(&server, &agent, &config);
+        let mut busy = false;
         if let Ok(names) = server.list_all() {
             for ns in names {
                 if stop.load(Ordering::Acquire) {
@@ -166,13 +240,18 @@ fn listen(server: Arc<Server>, config: Config, stop: Arc<AtomicBool>) {
                 if state.retry_at > Instant::now() {
                     continue;
                 }
-                let (last, reply) = step(&namespace, state, &agent, &config);
+                let before = state.through;
+                let (last, reply) = step(&namespace, state, &agent, &config, server.ha.epoch());
                 match reply {
                     Ok(()) => {
                         state.failures = 0;
+                        busy |= state.through > before && state.through < last;
                         server.replication.update(&ns, state.through, last, None);
                     }
                     Err(error) => {
+                        if let Some(epoch) = fenced_by(&error) {
+                            fence(&server, epoch);
+                        }
                         state.failures = (state.failures + 1).min(7);
                         state.retry_at =
                             Instant::now() + Duration::from_millis(200 * (1 << state.failures));
@@ -186,8 +265,144 @@ fn listen(server: Arc<Server>, config: Config, stop: Arc<AtomicBool>) {
                 }
             }
         }
-        thread::park_timeout(Duration::from_millis(200));
+        if !busy {
+            thread::park_timeout(Duration::from_millis(200));
+        }
     }
+}
+
+fn fence(server: &Server, epoch: u64) {
+    let outcome = server.ha.fence(epoch);
+    server.replication.notify.notify_waiters();
+    match outcome {
+        Ok(true) => eprintln!(
+            "replication: the replica follows a newer primary (epoch {epoch}); this server is fenced and refuses ingestion"
+        ),
+        Ok(false) => {}
+        Err(error) => eprintln!("replication: could not record the fencing: {error}"),
+    }
+}
+
+/// The error text a refused epoch produces, and its parser.
+fn stale_error(epoch: u64) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        format!("the replica follows a newer primary (epoch {epoch})"),
+    )
+}
+
+fn fenced_by(error: &io::Error) -> Option<u64> {
+    (error.kind() == io::ErrorKind::PermissionDenied)
+        .then(|| error.to_string())?
+        .strip_prefix("the replica follows a newer primary (epoch ")?
+        .strip_suffix(')')?
+        .parse()
+        .ok()
+}
+
+/// Sends the control plane when its revision changed, and at least every 30 s (which also checks the epoch).
+#[derive(Default)]
+struct ControlSync {
+    sent: Option<(u64, u64)>,
+    at: Option<Instant>,
+    retry_at: Option<Instant>,
+}
+
+impl ControlSync {
+    fn sync(&mut self, server: &Server, agent: &ureq::Agent, config: &Config) {
+        let (revision, body) = {
+            let state = server.control.read();
+            (state.revision, state.clone())
+        };
+        let epoch = server.ha.epoch();
+        let due = self.sent != Some((epoch, revision))
+            || self
+                .at
+                .is_none_or(|at| at.elapsed() >= Duration::from_secs(30));
+        if !due || self.retry_at.is_some_and(|at| at > Instant::now()) {
+            return;
+        }
+        let payload = json!({"epoch": epoch, "revision": revision, "state": body});
+        let result = (|| {
+            let mut response = agent
+                .post(format!("{}/v1/ha/control", config.base))
+                .header("Authorization", &config.authorization)
+                .header("Content-Type", "application/json")
+                .send(serde_json::to_vec(&payload)?.as_slice())
+                .map_err(|_| io::Error::other("replica is unreachable"))?;
+            let status = response.status().as_u16();
+            let reply: Value = response
+                .body_mut()
+                .with_config()
+                .limit(64 * 1024)
+                .read_to_string()
+                .ok()
+                .and_then(|text| serde_json::from_str(&text).ok())
+                .unwrap_or(Value::Null);
+            match (status, reply["error"].as_str()) {
+                (200, _) => Ok(()),
+                (409, Some("stale_epoch")) => {
+                    Err(stale_error(reply["epoch"].as_u64().unwrap_or(epoch + 1)))
+                }
+                (_, Some(code)) => Err(io::Error::other(format!(
+                    "replica refused the control plane: HTTP {status} {code}"
+                ))),
+                _ => Err(io::Error::other(format!(
+                    "replica returned HTTP {status} for the control plane"
+                ))),
+            }
+        })();
+        let now = Instant::now();
+        match result {
+            Ok(()) => {
+                self.sent = Some((epoch, revision));
+                self.at = Some(now);
+                self.retry_at = None;
+                *server.replication.control.lock().expect("replica status") = json!({
+                    "state": "Running", "revision": revision, "last_error": null,
+                });
+            }
+            Err(error) => {
+                if let Some(newer) = fenced_by(&error) {
+                    fence(server, newer);
+                }
+                self.retry_at = Some(now + Duration::from_secs(2));
+                *server.replication.control.lock().expect("replica status") = json!({
+                    "state": "Failed", "revision": self.sent.map(|(_, r)| r), "last_error": error.to_string(),
+                });
+            }
+        }
+    }
+}
+
+/// At startup, before accepting writes, a primary asks the replica which epoch it follows. Returns the newer epoch
+/// when the replica was promoted or follows another primary; `None` when it is behind or unreachable.
+pub fn newer_epoch(config: &Config, epoch: u64) -> Option<u64> {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .tls_config(
+            ureq::tls::TlsConfig::builder()
+                .provider(ureq::tls::TlsProvider::NativeTls)
+                .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+                .build(),
+        )
+        .http_status_as_error(false)
+        .max_redirects(0)
+        .timeout_global(Some(Duration::from_secs(3)))
+        .build()
+        .into();
+    let mut response = agent
+        .get(format!("{}/v1/ha/status", config.base))
+        .header("Authorization", &config.authorization)
+        .call()
+        .ok()?;
+    if response.status().as_u16() != 200 {
+        return None;
+    }
+    let text = response.body_mut().read_to_string().ok()?;
+    let reply: Value = serde_json::from_str(&text).ok()?;
+    let theirs = reply["epoch"].as_u64()?;
+    let promoted = reply["role"] == "primary" && theirs >= epoch;
+    (theirs > epoch || promoted).then_some(theirs.max(epoch + 1))
 }
 
 fn step(
@@ -195,6 +410,7 @@ fn step(
     state: &mut CursorState,
     agent: &ureq::Agent,
     config: &Config,
+    epoch: u64,
 ) -> (u64, Result<()>) {
     let snapshot = namespace.snapshot();
     let result = (|| {
@@ -261,6 +477,7 @@ fn step(
             .header("Content-Type", "application/vnd.latticelog.batch")
             .header("LatticeLog-Namespace", &namespace.name)
             .header("LatticeLog-Ack", "fsync")
+            .header("LatticeLog-Epoch", epoch.to_string())
             .send(&envelope[..])
             .map_err(|_| io::Error::other("replica is unreachable"))?;
         let status = response.status().as_u16();
@@ -282,6 +499,8 @@ fn step(
             acknowledged
                 .filter(|&value| value >= last)
                 .ok_or_else(|| invalid("replica did not acknowledge the entire batch"))?
+        } else if status == 409 && body["error"] == "stale_epoch" {
+            return Err(stale_error(body["epoch"].as_u64().unwrap_or(epoch + 1)));
         } else if status == 409 && body["error"] == "sequence_gap" {
             acknowledged
                 .filter(|&value| value < first - 1)

@@ -14,6 +14,9 @@ use std::{
 pub const INGEST: u8 = 1;
 pub const READ: u8 = 2;
 pub const ADMIN: u8 = 4;
+/// Sending replicated data and the control plane to a replica (`--replica`). Only the tokens file can grant it: it
+/// replaces the replica's whole control plane, so it is worth as much as a global `admin` token.
+pub const REPLICATE: u8 = 8;
 
 pub struct Token {
     pub id: String,
@@ -39,11 +42,16 @@ impl Token {
     }
 
     pub fn scope_names(&self) -> Vec<&'static str> {
-        [(READ, "read"), (INGEST, "ingest"), (ADMIN, "admin")]
-            .into_iter()
-            .filter(|(bit, _)| self.scopes & bit != 0)
-            .map(|(_, name)| name)
-            .collect()
+        [
+            (READ, "read"),
+            (INGEST, "ingest"),
+            (ADMIN, "admin"),
+            (REPLICATE, "replicate"),
+        ]
+        .into_iter()
+        .filter(|(bit, _)| self.scopes & bit != 0)
+        .map(|(_, name)| name)
+        .collect()
     }
 
     pub fn namespace<'a>(&'a self, requested: Option<&'a str>) -> ApiResult<&'a str> {
@@ -167,7 +175,8 @@ impl Auth {
                 ));
             };
             let scopes = config.scopes.unwrap_or_else(|| vec!["ingest".into()]);
-            let mask = scope_mask(&scopes).ok_or_else(|| crate::invalid("unknown token scope"))?;
+            let mask =
+                file_scope_mask(&scopes).ok_or_else(|| crate::invalid("unknown token scope"))?;
             let namespaces = config.namespaces.unwrap_or_else(|| vec!["default".into()]);
             if namespaces
                 .iter()
@@ -341,6 +350,19 @@ impl Auth {
     }
 }
 
+/// Scopes of the tokens file: those of managed tokens and `replicate`.
+pub fn file_scope_mask(scopes: &[String]) -> Option<u8> {
+    let mut mask = 0;
+    for scope in scopes {
+        mask |= match scope.as_str() {
+            "replicate" => REPLICATE,
+            other => scope_mask(std::slice::from_ref(&other.to_owned()))?,
+        };
+    }
+    Some(mask)
+}
+
+/// Scopes a managed token can have (never `replicate`).
 pub fn scope_mask(scopes: &[String]) -> Option<u8> {
     let mut mask = 0;
     for scope in scopes {

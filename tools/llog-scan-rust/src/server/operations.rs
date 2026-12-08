@@ -167,7 +167,7 @@ pub fn next_due(schedule: &control::Schedule, now: i64) -> Result<Option<i64>, S
 pub struct Engine {
     running: Mutex<HashMap<String, Arc<AtomicBool>>>,
     runs: Option<PathBuf>,
-    wake: Notify,
+    pub wake: Notify,
     pub succeeded: AtomicU64,
     pub failed: AtomicU64,
     pub interrupted: AtomicU64,
@@ -353,6 +353,7 @@ fn start_due(server: &Arc<Server>) {
             .jobs
             .values()
             .filter(|job| job.enabled && job.status.next_due.is_some_and(|at| at <= now))
+            .filter(|job| super::ha::job_allowed(server, job.kind))
             .cloned()
             .collect();
         (due, state.settings.max_concurrent_jobs.max(1) as usize)

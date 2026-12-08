@@ -29,6 +29,9 @@ pub struct State {
     pub tokens: Vec<ManagedToken>,
     #[serde(default)]
     pub jobs: BTreeMap<String, Job>,
+    /// Incremented on every change; a replica applies a primary's state only when it is newer (`ha`).
+    #[serde(default)]
+    pub revision: u64,
 }
 
 fn format() -> String {
@@ -309,6 +312,7 @@ impl Control {
         let mut next = current.clone();
         let result = change(&mut next)?;
         if next != *current {
+            next.revision = current.revision + 1;
             self.persist(&next)?;
             *current = next;
         }

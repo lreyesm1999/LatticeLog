@@ -503,13 +503,31 @@ async function renderStorage() {
 }
 
 async function renderAvailability() {
-  const o = await adminApi("GET", "/v1/admin/overview");
-  const rows = Object.entries(o.replication || {}).map(([ns, r]) => h("tr", {},
+  if (!adm.me.global) {
+    return section("High availability", "", h("p", { class: "muted", text: "Replication status is shown to administrators of every namespace." }));
+  }
+  const ha = await adminApi("GET", "/v1/admin/ha");
+  const rows = Object.entries(ha.replication || {}).map(([ns, r]) => h("tr", {},
     h("td", { class: "mono", text: ns }), h("td", {}, stateBadge(r.state === "Running" ? "active" : "failed")),
     h("td", { class: "num", text: r.replicated_through }), h("td", { class: "num", text: num(r.lag_records) }), h("td", { class: "small", text: r.last_error || "" })));
-  return section("High availability", "This server can copy every namespace to one replica, asynchronously. Producers switch to the replica by hand.",
-    adm.me.global ? table(["Namespace", "State", "#Replicated through", "#Lag (records)", "Last error"], rows, "No replica configured (start the server with --replicate-to).") : h("p", { class: "muted", text: "Replication status is shown to administrators of every namespace." }),
-    notAvailable("Automatic failover, quorum writes and leader election", "Not implemented. Records acknowledged by the primary but not yet replicated live only on the primary and in the producers' queues. Do not run an old primary next to a promoted replica: there is no fencing yet. See docs/operations/replication.md."));
+  const roleText = { standalone: "Standalone", primary: "Primary", replica: "Replica", fenced: "Fenced" }[ha.role] || ha.role;
+  const roleHint = {
+    standalone: "no replica configured (start with --replicate-to, and the replica with --replica)",
+    primary: ha.control ? `control plane ${ha.control.state === "Running" ? `sent (revision ${ha.control.revision})` : `not sent: ${ha.control.last_error || "pending"}`}` : "no replica configured",
+    replica: `follows epoch ${ha.epoch}; control plane revision ${ha.applied_revision} applied`,
+    fenced: `replaced by the primary of epoch ${ha.fenced_by_epoch}; refuses ingestion. Run latticelog-server ha rejoin with the server stopped.`,
+  }[ha.role] || "";
+  const cards = h("div", { class: "cards" },
+    statCard("Role", roleText, roleHint, ha.role === "fenced" ? "warn" : ""),
+    statCard("Epoch", String(ha.epoch), ha.promoted_at ? `promoted ${when(ha.promoted_at)}` : "raised by each promotion"),
+    statCard("Replicated acknowledgement", ha.role === "primary" && rows.length ? "Available" : "Off", `LatticeLog-Ack: replicated waits up to ${ha.replicated_ack_timeout_seconds} s for the replica`));
+  const promote = ha.role === "replica" ? h("div", { class: "card" },
+    h("p", { text: "Promote this replica when the primary is lost. From then on it accepts producers, and the old primary is refused as soon as it reaches this server; it has to rejoin as a replica." }),
+    h("button", { type: "button", class: "danger", onclick: () => confirmTyped("Promote to primary", "This server becomes the primary with the next epoch. Point the producers here afterwards.", "promote", "Promote", () => act("Promoted", () => adminApi("POST", "/v1/admin/ha/promote", { confirm: "promote" }))) }, "Promote to primary…")) : null;
+  return section("High availability", "One primary replicates every namespace and its configuration to one replica. Promotion is manual; epochs keep an old primary from writing once a replica has been promoted.",
+    cards, promote,
+    ha.role === "primary" || rows.length ? table(["Namespace", "State", "#Replicated through", "#Lag (records)", "Last error"], rows, "Nothing replicated yet.") : null,
+    notAvailable("Automatic failover and quorum writes", "Not implemented: promotion is a manual decision, and there is one replica. An old primary that cannot reach the promoted server keeps acknowledging writes sent with the default acknowledgement until it does; writes sent with LatticeLog-Ack: replicated are never confirmed by it. See docs/operations/replication.md."));
 }
 
 async function renderSecurity() {

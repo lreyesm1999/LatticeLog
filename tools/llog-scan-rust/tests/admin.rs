@@ -16,6 +16,8 @@ use std::{
 
 const ROOT: &str = "root-admin-secret";
 const TEAM: &str = "team-admin-secret";
+/// A `replicate` token of the tokens file: what a primary uses to reach its replica.
+const REPLICATOR: &str = "replicator-secret";
 
 struct Dir(PathBuf);
 
@@ -64,6 +66,7 @@ impl Server {
             let file = json!({"tokens": [
                 {"id": "root", "sha256": sha256(ROOT), "scopes": ["read", "ingest", "admin"], "namespaces": ["*"]},
                 {"id": "team", "sha256": sha256(TEAM), "scopes": ["read", "ingest", "admin"], "namespaces": ["acme/web/prod"]},
+                {"id": "replicator", "sha256": sha256(REPLICATOR), "scopes": ["replicate"], "namespaces": ["*"]},
             ]});
             fs::write(&tokens, file.to_string()).unwrap();
         }
@@ -138,28 +141,13 @@ impl Server {
         body: &[u8],
         extra: &[(&str, &str)],
     ) -> (u16, String) {
-        let mut stream = TcpStream::connect(&self.address).unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(60)))
-            .unwrap();
-        let mut head = format!(
-            "{method} {path} HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\
-             Content-Type: {kind}\r\nContent-Length: {}\r\n",
-            self.address,
-            body.len()
-        );
-        for (name, value) in extra {
-            head += &format!("{name}: {value}\r\n");
-        }
-        head += "\r\n";
-        stream.write_all(head.as_bytes()).unwrap();
-        stream.write_all(body).unwrap();
-        let mut reply = Vec::new();
-        stream.read_to_end(&mut reply).unwrap();
-        let reply = String::from_utf8_lossy(&reply).into_owned();
-        let status = reply.split(' ').nth(1).unwrap().parse().unwrap();
-        let (_, text) = reply.split_once("\r\n\r\n").unwrap();
-        (status, text.to_owned())
+        http(&self.address, method, path, token, kind, body, extra).expect("the server answers")
+    }
+
+    /// Stops the process at once, as a crash or a power cut would.
+    fn kill(mut self) {
+        let _ = self.process.kill();
+        let _ = self.process.wait();
     }
 
     fn ok(&self, method: &str, path: &str, body: Option<Value>) -> Value {
@@ -170,6 +158,67 @@ impl Server {
 
     /// Sends `count` records from `producer` starting at `first`; returns the status and response text.
     fn ingest(&self, token: &str, ns: &str, producer: u8, first: u64, count: u64) -> (u16, String) {
+        self.ingest_ack(token, ns, producer, first, count, "fsync")
+    }
+
+    fn ingest_ack(
+        &self,
+        token: &str,
+        ns: &str,
+        producer: u8,
+        first: u64,
+        count: u64,
+        ack: &str,
+    ) -> (u16, String) {
+        send_batch(&self.address, token, ns, producer, first, count, ack)
+            .expect("the server answers")
+    }
+}
+
+/// One HTTP/1.1 request; `None` when the connection fails (a stopped server).
+fn http(
+    address: &str,
+    method: &str,
+    path: &str,
+    token: &str,
+    kind: &str,
+    body: &[u8],
+    extra: &[(&str, &str)],
+) -> Option<(u16, String)> {
+    let mut stream = TcpStream::connect(address).ok()?;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(60)))
+        .unwrap();
+    let mut head = format!(
+        "{method} {path} HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\
+         Content-Type: {kind}\r\nContent-Length: {}\r\n",
+        body.len()
+    );
+    for (name, value) in extra {
+        head += &format!("{name}: {value}\r\n");
+    }
+    head += "\r\n";
+    stream.write_all(head.as_bytes()).ok()?;
+    stream.write_all(body).ok()?;
+    let mut reply = Vec::new();
+    stream.read_to_end(&mut reply).ok()?;
+    let reply = String::from_utf8_lossy(&reply).into_owned();
+    let status = reply.split(' ').nth(1)?.parse().ok()?;
+    let (_, text) = reply.split_once("\r\n\r\n")?;
+    Some((status, text.to_owned()))
+}
+
+/// Sends `count` records from `producer` starting at `first` with the acknowledgement mode `ack`.
+fn send_batch(
+    address: &str,
+    token: &str,
+    ns: &str,
+    producer: u8,
+    first: u64,
+    count: u64,
+    ack: &str,
+) -> Option<(u16, String)> {
+    {
         let mut body =
             String::from("{\"type\":\"header\",\"format\":\"latticelog.jsonl\",\"version\":1}\n");
         for seq in first..first + count {
@@ -194,16 +243,19 @@ impl Server {
         out.extend((count as u32).to_le_bytes());
         out.extend(crc32fast::hash(body.as_bytes()).to_le_bytes());
         out.extend(body.as_bytes());
-        self.request(
+        http(
+            address,
             "POST",
             "/v1/ingest",
             token,
             "application/vnd.latticelog.batch",
             &out,
-            &[("LatticeLog-Namespace", ns), ("LatticeLog-Ack", "fsync")],
+            &[("LatticeLog-Namespace", ns), ("LatticeLog-Ack", ack)],
         )
     }
+}
 
+impl Server {
     fn records(&self, ns: &str) -> u64 {
         self.ok("GET", &format!("/v1/admin/namespace?ns={ns}"), None)["usage"]["records"]
             .as_u64()
@@ -1509,4 +1561,288 @@ fn remote_copies_of_encrypted_backups_are_ciphertext() {
         None,
     );
     assert_eq!(checked["ok"], true, "{checked}");
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// High availability: one primary, one replica, epochs and fencing (ADR-0017).
+
+/// Polls `check` for up to 15 s; panics with `what` if it never holds.
+fn eventually(what: &str, mut check: impl FnMut() -> bool) {
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_secs(15) {
+        if check() {
+            return;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    panic!("{what} did not happen within 15 s");
+}
+
+/// A replica, then a primary replicating to it; `ack_timeout` bounds `LatticeLog-Ack: replicated`.
+fn start_pair(primary: &Path, replica: &Path, ack_timeout: &str) -> (Server, Server) {
+    let replica = Server::start_with(replica, &[std::ffi::OsStr::new("--replica")]);
+    let target = format!("http://{}", replica.address);
+    let primary = start_primary(primary, &target, ack_timeout);
+    (primary, replica)
+}
+
+fn start_primary(root: &Path, target: &str, ack_timeout: &str) -> Server {
+    use std::ffi::OsStr;
+    Server::start_env(
+        root,
+        &[
+            OsStr::new("--replicate-to"),
+            OsStr::new(target),
+            OsStr::new("--replicated-ack-timeout"),
+            OsStr::new(ack_timeout),
+        ],
+        &[("LATTICELOG_REPLICA_TOKEN", REPLICATOR.into())],
+    )
+}
+
+fn role(server: &Server) -> Value {
+    server.ok("GET", "/v1/admin/ha", None)
+}
+
+fn body(text: &str) -> Value {
+    serde_json::from_str(text).unwrap_or_else(|_| json!({"raw": text}))
+}
+
+#[test]
+fn a_replica_follows_its_primary_and_promotion_fences_the_old_one() {
+    let (p_dir, r_dir) = (Dir::new("ha-primary"), Dir::new("ha-replica"));
+    let (primary, replica) = start_pair(&p_dir.0, &r_dir.0, "5s");
+    assert_eq!(role(&primary)["role"], "primary");
+    assert_eq!(role(&primary)["epoch"], 1);
+    assert_eq!(role(&replica)["role"], "replica");
+
+    // Producers write to the primary only.
+    let (status, text) = replica.ingest(ROOT, "shop", 1, 1, 10);
+    assert_eq!(
+        (status, body(&text)["error"].clone()),
+        (409, json!("not_primary")),
+        "{text}"
+    );
+    let (status, text) = primary.ingest_ack(ROOT, "shop", 1, 1, 50, "replicated");
+    assert_eq!(status, 200, "{text}");
+    assert_eq!(body(&text)["ack"], "ReplicatedConfirmed", "{text}");
+    assert_eq!(
+        replica.records("shop"),
+        50,
+        "a replicated acknowledgement means the replica has the records"
+    );
+    // A token that may only ingest cannot pose as the primary, and the replicate token cannot write to a primary.
+    let (status, _) = http(
+        &replica.address,
+        "POST",
+        "/v1/ingest",
+        ROOT,
+        "application/vnd.latticelog.batch",
+        b"",
+        &[("LatticeLog-Namespace", "shop"), ("LatticeLog-Epoch", "1")],
+    )
+    .unwrap();
+    assert_eq!(status, 403, "an ingest token lacks the replicate scope");
+    let (status, _) = primary.ingest(REPLICATOR, "shop", 2, 1, 5);
+    assert_eq!(status, 403, "replicate is not ingest");
+
+    // The control plane follows: settings of a namespace, managed tokens, deletion to the trash.
+    primary.ok(
+        "PATCH",
+        "/v1/admin/namespace?ns=shop",
+        Some(json!({"description": "orders", "quota": {"max_mb": 512}, "legal_hold": true})),
+    );
+    let issued = primary.ok(
+        "POST",
+        "/v1/admin/tokens",
+        Some(json!({"scopes": ["read"], "namespaces": ["shop"]})),
+    );
+    let reader = issued["token"].as_str().unwrap().to_owned();
+    assert_eq!(primary.ingest(ROOT, "scratch", 3, 1, 5).0, 200);
+    eventually("the scratch namespace reaches the replica", || {
+        replica
+            .call("GET", "/v1/admin/namespace?ns=scratch", ROOT, None)
+            .0
+            == 200
+    });
+    primary.ok(
+        "POST",
+        "/v1/admin/namespace/delete?ns=scratch&confirm=scratch",
+        None,
+    );
+    eventually("the replica applies the control plane", || {
+        let shop = replica
+            .call("GET", "/v1/admin/namespace?ns=shop", ROOT, None)
+            .1;
+        let scratch = replica
+            .call("GET", "/v1/admin/namespace?ns=scratch", ROOT, None)
+            .1;
+        shop["legal_hold"] == true
+            && shop["description"] == "orders"
+            && scratch["state"] == "deleted"
+    });
+    assert!(
+        r_dir
+            .0
+            .join("data/trash")
+            .read_dir()
+            .unwrap()
+            .next()
+            .is_some(),
+        "the replica moved its copy to its own trash"
+    );
+    let (status, _) = replica.call("GET", "/v1/namespaces", &reader, None);
+    assert_eq!(
+        status, 200,
+        "a managed token issued on the primary works on the replica"
+    );
+    let (status, refused) = replica.call(
+        "PATCH",
+        "/v1/admin/namespace?ns=shop",
+        ROOT,
+        Some(json!({"description": "changed on the replica"})),
+    );
+    assert_eq!(
+        (status, refused["error"].clone()),
+        (409, json!("not_primary"))
+    );
+
+    // Promotion needs a confirmation, raises the epoch, and the replica takes producers.
+    let (status, _) = replica.call("POST", "/v1/admin/ha/promote", ROOT, None);
+    assert_eq!(status, 428);
+    let promoted = replica.ok("POST", "/v1/admin/ha/promote?confirm=promote", None);
+    assert_eq!(promoted["epoch"], 2, "{promoted}");
+    assert_eq!(replica.ingest(ROOT, "shop", 1, 51, 10).0, 200);
+
+    // The old primary is still running. A replicated acknowledgement can no longer succeed there: the promoted
+    // server refuses epoch 1, and the old primary fences itself.
+    let (status, text) = primary.ingest_ack(ROOT, "shop", 1, 51, 20, "replicated");
+    assert_ne!(status, 200, "{text}");
+    eventually("the old primary is fenced", || {
+        role(&primary)["role"] == "fenced"
+    });
+    assert_eq!(role(&primary)["fenced_by_epoch"], 2);
+    let (status, text) = primary.ingest(ROOT, "shop", 1, 71, 10);
+    assert_eq!(
+        (status, body(&text)["error"].clone()),
+        (409, json!("fenced")),
+        "{text}"
+    );
+    let (status, _) = primary.call(
+        "PATCH",
+        "/v1/admin/namespace?ns=shop",
+        ROOT,
+        Some(json!({"description": "x"})),
+    );
+    assert_eq!(
+        status, 409,
+        "a fenced server takes no administrative changes"
+    );
+
+    // It stays fenced across a restart, and rejoins as an empty replica of the new primary.
+    primary.stop();
+    let target = format!("http://{}", replica.address);
+    let primary = start_primary(&p_dir.0, &target, "5s");
+    assert_eq!(role(&primary)["role"], "fenced");
+    primary.stop();
+    let output = Command::new(env!("CARGO_BIN_EXE_latticelog-server"))
+        .args(["ha", "rejoin", "--data"])
+        .arg(p_dir.0.join("data"))
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let shop = report["namespaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|ns| ns["store"] == "shop")
+        .unwrap()
+        .clone();
+    assert_eq!(
+        shop["not_replicated"], 20,
+        "the batch the old primary stored after the promotion is reported: {report}"
+    );
+    replica.stop();
+    let old = Server::start_with(&p_dir.0, &[std::ffi::OsStr::new("--replica")]);
+    let new = start_primary(&r_dir.0, &format!("http://{}", old.address), "5s");
+    assert_eq!(role(&new)["role"], "primary");
+    let (status, text) = new.ingest_ack(ROOT, "shop", 1, 61, 5, "replicated");
+    assert_eq!(
+        (status, body(&text)["ack"].clone()),
+        (200, json!("ReplicatedConfirmed")),
+        "{text}"
+    );
+    assert_eq!(old.records("shop"), new.records("shop"));
+    assert_eq!(
+        role(&old)["epoch"],
+        2,
+        "the rejoined server follows epoch 2"
+    );
+}
+
+#[test]
+fn replicated_acknowledgements_survive_the_primary_being_killed() {
+    let (p_dir, r_dir) = (Dir::new("ha-kill-primary"), Dir::new("ha-kill-replica"));
+    let (primary, replica) = start_pair(&p_dir.0, &r_dir.0, "5s");
+    let address = primary.address.clone();
+    // A producer sends batches of 20 with `replicated` until the primary disappears; it counts what was confirmed.
+    let producer = thread::spawn(move || {
+        let mut confirmed = 0u64;
+        let mut first = 1;
+        while let Some((status, text)) =
+            send_batch(&address, ROOT, "shop", 1, first, 20, "replicated")
+        {
+            if status == 200 {
+                assert_eq!(body(&text)["ack"], "ReplicatedConfirmed", "{text}");
+                confirmed = first + 19;
+                first += 20;
+            } else if status != 503 {
+                panic!("unexpected answer {status}: {text}");
+            }
+        }
+        confirmed
+    });
+    thread::sleep(Duration::from_millis(1500));
+    primary.kill();
+    let confirmed = producer.join().unwrap();
+    assert!(confirmed >= 100, "the producer got going: {confirmed}");
+    assert!(
+        replica.records("shop") >= confirmed,
+        "every confirmed record is on the replica: {} < {confirmed}",
+        replica.records("shop")
+    );
+
+    // With the replica down, `replicated` times out (the batch is durable on the primary) and `fsync` still works.
+    let primary = start_primary(&p_dir.0, &format!("http://{}", replica.address), "1s");
+    replica.stop();
+    let (status, text) = primary.ingest_ack(ROOT, "other", 2, 1, 5, "replicated");
+    assert_eq!(
+        (status, body(&text)["error"].clone()),
+        (503, json!("replication_timeout")),
+        "{text}"
+    );
+    assert_eq!(primary.ingest(ROOT, "other", 2, 6, 5).0, 200);
+    assert_eq!(primary.records("other"), 10);
+
+    // A primary that was away while its replica was promoted starts fenced, before it accepts anything.
+    primary.stop();
+    let replica = Server::start_with(&r_dir.0, &[std::ffi::OsStr::new("--replica")]);
+    replica.ok("POST", "/v1/admin/ha/promote?confirm=promote", None);
+    let primary = start_primary(&p_dir.0, &format!("http://{}", replica.address), "1s");
+    assert_eq!(role(&primary)["role"], "fenced");
+    let (status, _) = primary.ingest(ROOT, "other", 2, 11, 5);
+    assert_eq!(status, 409);
+    let (status, _) = primary.ingest_ack(ROOT, "other", 2, 11, 5, "replicated");
+    assert_eq!(status, 409);
+
+    // Without a replica, `replicated` is refused instead of waiting.
+    let alone = Dir::new("ha-alone");
+    let single = Server::start(&alone.0);
+    let (status, text) = single.ingest_ack(ROOT, "shop", 1, 1, 5, "replicated");
+    assert_eq!(
+        (status, body(&text)["error"].clone()),
+        (409, json!("replication_not_configured")),
+        "{text}"
+    );
 }

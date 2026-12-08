@@ -15,6 +15,7 @@ mod exchange;
 mod formats;
 #[cfg(feature = "fuzzing")]
 pub mod fuzz;
+mod ha;
 pub mod local;
 mod local_index;
 mod log;
@@ -66,7 +67,7 @@ use tokio::{
 };
 
 use crate::{Frame, Scanner};
-use auth::{ADMIN, Auth, INGEST, READ};
+use auth::{ADMIN, Auth, READ};
 use store::{AppendError, Catalog, Snapshot, Store, StoreOptions};
 use wire::{Batch, Block};
 
@@ -169,6 +170,10 @@ struct Server {
     /// Copies backups and archives to S3-compatible storage when set (`--remote-backup`).
     remote: Option<Arc<remote::Target>>,
     replication: replica::Statuses,
+    /// Role and epoch of this server between a primary and a replica (`ha`).
+    ha: ha::Ha,
+    /// How long `LatticeLog-Ack: replicated` waits for the replica.
+    replicated_ack_timeout: std::time::Duration,
     metrics_anonymous: bool,
     control: control::Control,
     operations: operations::Engine,
@@ -438,6 +443,7 @@ pub fn run(data: &Path, namespace: String, token: String, readers: usize) -> io:
         None,
         StoreOptions::BENCHMARK,
         control::Control::memory(),
+        ha::Ha::memory(),
     )
 }
 
@@ -455,6 +461,10 @@ pub struct RunOptions {
     /// `s3://bucket/prefix` for remote copies of backups and archives; endpoint and credentials from the environment.
     pub remote_backup: Option<String>,
     pub replica_target: Option<(String, String)>,
+    /// Receives replication from a primary (`--replica`): refuses producers until promoted.
+    pub replica: bool,
+    /// How long `LatticeLog-Ack: replicated` waits for the replica (default 10 s).
+    pub replicated_ack_timeout: std::time::Duration,
     pub certificate: Option<(PathBuf, String)>,
     pub allow_insecure_http: bool,
     pub metrics_anonymous: bool,
@@ -473,11 +483,18 @@ impl Default for RunOptions {
             encryption_key_file: None,
             remote_backup: None,
             replica_target: None,
+            replica: false,
+            replicated_ack_timeout: std::time::Duration::from_secs(10),
             certificate: None,
             allow_insecure_http: false,
             metrics_anonymous: false,
         }
     }
+}
+
+/// `latticelog-server ha rejoin`: see `ha::rejoin`.
+pub fn ha_rejoin(data: &Path) -> io::Result<Value> {
+    ha::rejoin(data)
 }
 
 pub fn run_with_file(mut options: RunOptions) -> io::Result<()> {
@@ -514,6 +531,17 @@ pub fn run_with_file(mut options: RunOptions) -> io::Result<()> {
         .take()
         .map(|(target, token)| replica::Config::parse(&target, token))
         .transpose()?;
+    let ha = ha::Ha::open(&options.data, replica.is_some(), options.replica)?;
+    if let Some(config) = &replica
+        && ha.role() == ha::Role::Primary
+        && let Some(newer) = replica::newer_epoch(config, ha.epoch())
+    {
+        // The replica was promoted while this server was away: never accept a write as the old primary.
+        ha.fence(newer)?;
+        eprintln!(
+            "the replica follows a newer primary (epoch {newer}): this server starts fenced; run `latticelog-server ha rejoin`"
+        );
+    }
     serve(
         options,
         auth,
@@ -525,6 +553,7 @@ pub fn run_with_file(mut options: RunOptions) -> io::Result<()> {
         tls,
         StoreOptions::SERVER,
         control,
+        ha,
     )
 }
 
@@ -570,6 +599,7 @@ fn serve(
     tls: Option<tokio_native_tls::TlsAcceptor>,
     storage_options: StoreOptions,
     control: control::Control,
+    ha: ha::Ha,
 ) -> io::Result<()> {
     let readers = options.readers;
     let keys = match &options.encryption_key_file {
@@ -612,6 +642,8 @@ fn serve(
         keys,
         remote,
         replication: replica::Statuses::default(),
+        ha,
+        replicated_ack_timeout: options.replicated_ack_timeout,
         metrics_anonymous: options.metrics_anonymous,
         control,
         operations,
@@ -648,6 +680,10 @@ fn serve(
             .route("/v1/catalog", get(catalog))
             .route("/v1/namespaces", get(namespaces))
             .route("/v1/health", get(health))
+            .route("/v1/ha/status", get(ha::status))
+            .route("/v1/ha/control", post(ha::receive_control))
+            .route("/v1/admin/ha", get(ha::admin_status))
+            .route("/v1/admin/ha/promote", post(ha::promote))
             .route("/v1/admin/verify", post(ops::verify))
             .route("/v1/admin/backup", post(admin::backup_now))
             .route("/v1/admin/retention", post(ops::retention))
@@ -745,7 +781,8 @@ fn valid_namespace(value: &str) -> bool {
 
 async fn ingest(State(server): State<Arc<Server>>, request: Request) -> ApiResult<Json<Value>> {
     let headers = request.headers();
-    let token = server.auth.require(headers, INGEST)?;
+    let scope = ha::ingest_scope(&server, headers)?;
+    let token = server.auth.require(headers, scope)?;
     let ns = token
         .namespace(
             headers
@@ -772,9 +809,16 @@ async fn ingest(State(server): State<Arc<Server>>, request: Request) -> ApiResul
             "expected a LatticeLog ingest envelope",
         ));
     }
-    let fsync = headers
-        .get("latticelog-ack")
-        .is_none_or(|value| value != "os");
+    let ack_mode = headers.get("latticelog-ack");
+    let fsync = ack_mode.is_none_or(|value| value != "os");
+    let replicated = ack_mode.is_some_and(|value| value == "replicated");
+    if replicated && !server.replication.active() {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "replication_not_configured",
+            "LatticeLog-Ack: replicated needs a primary started with --replicate-to",
+        ));
+    }
     let slot = server.ingesters.clone().try_acquire_owned().map_err(|_| {
         ApiError::new(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -821,7 +865,9 @@ async fn ingest(State(server): State<Arc<Server>>, request: Request) -> ApiResul
         }
     }
     let observed = now_nanos();
-    let (mut ack, confirmation, _slot) = spawn_blocking(move || {
+    let ns_name = ns.clone();
+    let waiter = server.clone();
+    let (mut ack, confirmation, _slot, namespace) = spawn_blocking(move || {
         let batch = Batch::read(&body).map_err(ApiError::invalid)?;
         server
             .auth
@@ -853,7 +899,7 @@ async fn ingest(State(server): State<Arc<Server>>, request: Request) -> ApiResul
                     .retry_after(30),
                     AppendError::Gap(cursor) => ApiError::gap(cursor),
                 })?;
-        Ok((ack, confirmation, slot))
+        Ok((ack, confirmation, slot, namespace))
     })
     .await
     .map_err(ApiError::storage)??;
@@ -865,6 +911,39 @@ async fn ingest(State(server): State<Arc<Server>>, request: Request) -> ApiResul
                 .map_err(|_| ApiError::persist_failed())?;
         }
         ack["ack"] = json!("FsyncConfirmed");
+    }
+    if replicated {
+        // The batch's last record in this server's store; a batch made only of duplicates waits for everything
+        // stored so far, which includes it.
+        let target = ack["server_seq_last"]
+            .as_str()
+            .and_then(|text| text.parse::<u64>().ok())
+            .filter(|last| *last > 0)
+            .unwrap_or_else(|| namespace.snapshot().last);
+        if !waiter
+            .replication
+            .wait_replicated(&ns_name, target, waiter.replicated_ack_timeout, || {
+                waiter.ha.role() == ha::Role::Fenced
+            })
+            .await
+        {
+            return Err(if waiter.ha.role() == ha::Role::Fenced {
+                ApiError::new(
+                    StatusCode::CONFLICT,
+                    "fenced",
+                    "this server was replaced by a newer primary; the batch is stored here but not on the replica",
+                )
+            } else {
+                ApiError::new(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "replication_timeout",
+                    "the batch is durable on this server but the replica did not confirm it in time; resend it",
+                )
+                .retry_after(1)
+            });
+        }
+        ack["ack"] = json!("ReplicatedConfirmed");
+        ack["replicated_through"] = json!(target.to_string());
     }
     Ok(Json(ack))
 }

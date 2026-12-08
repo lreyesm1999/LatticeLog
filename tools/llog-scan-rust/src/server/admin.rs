@@ -97,6 +97,7 @@ pub async fn whoami(State(server): Shared, headers: HeaderMap) -> ApiResult<Json
             "replication": !server.replication.json().is_empty(),
             "encryption_at_rest": false, "encrypted_backups": server.keys.is_some(),
             "remote_backups": server.remote.is_some(),
+            "ha_role": server.ha.role().name(),
             "object_storage": false, "cluster": false,
         },
     })))
@@ -555,7 +556,7 @@ fn rename_retrying(from: &std::path::Path, to: &std::path::Path) -> std::io::Res
 }
 
 /// Moves a namespace to `trash/`, from where `recover` brings it back and `purge` (or the `purge_trash` job, after
-/// `trash_days`) removes it. Backups, archives and replicas are not touched.
+/// `trash_days`) removes it. Backups and archives are not touched; a replica (`--replica`) follows (`ha`).
 pub async fn delete_namespace(
     State(server): Shared,
     headers: HeaderMap,
@@ -564,82 +565,88 @@ pub async fn delete_namespace(
     let (token, ns) = admin_namespace(&server, &headers, q.ns.as_deref())?;
     confirmed(&q, &ns)?;
     blocking(move || {
-        let namespace = server.open(&ns, false)?;
-        let previous = {
-            let state = server.control.read();
-            let config = state.namespaces.get(&ns);
-            if config.is_some_and(|config| config.legal_hold) {
-                return Err(conflict("legal_hold", "the namespace is under legal hold"));
-            }
-            config.map(|config| config.state).unwrap_or_default()
-        };
-        // From here ingestion is refused, before the writer is closed.
-        set_state(
-            &server,
-            &ns,
-            &[NamespaceState::Active, NamespaceState::Disabled],
-            NamespaceState::Deleting,
-        )?;
-        let stamp = now_nanos();
-        let target = trash_root(&server).join(format!("{}~{stamp}", ns.replace('/', "~")));
-        let moved = (|| {
-            let admin = namespace.admin.lock().expect("admin operation");
-            namespace
-                .writer
-                .lock()
-                .expect("writer lock")
-                .finish()
-                .map_err(ApiError::storage)?;
-            server
-                .stores
-                .write()
-                .expect("namespace registry")
-                .remove(&ns);
-            drop(admin);
-            drop(namespace);
-            fs::create_dir_all(trash_root(&server)).map_err(ApiError::storage)?;
-            rename_retrying(&server.store_path(&ns), &target).map_err(|error| {
-                conflict(
-                    "namespace_busy",
-                    format!("the namespace could not be moved to the trash: {error}"),
-                )
-            })
-        })();
-        if let Err(error) = moved {
-            let _ = server.control.update(|state| {
-                if let Some(config) = state.namespaces.get_mut(&ns) {
-                    config.state = previous;
-                }
-                Ok::<_, std::io::Error>(())
-            });
-            return Err(error);
-        }
-        let relative = target
-            .strip_prefix(&server.data)
-            .unwrap_or(&target)
-            .to_string_lossy()
-            .into_owned();
-        server.control.update(|state| {
-            let config = state.namespaces.entry(ns.clone()).or_default();
-            config.state = NamespaceState::Deleted;
-            config.trash = Some(relative.clone());
-            config.deleted_at = Some(stamp);
-            Ok::<_, std::io::Error>(())
-        })?;
+        let result = delete_local(&server, &ns)?;
         server.audit.action(
             &token,
             "namespace.delete",
             &ns,
             Some(&ns),
-            json!({"trash": relative}),
+            json!({"trash": result["trash"]}),
         );
-        let days = server.control.read().settings.trash_days;
-        Ok(Json(json!({
-            "namespace": ns, "state": "deleted", "trash": relative, "recoverable_days": days,
-            "note": "backups, archives and replicas keep their copies",
-        })))
+        Ok(Json(result))
     })
     .await
+}
+
+/// Moves `ns` to the trash on this server (the API, and a replica following its primary).
+pub fn delete_local(server: &Server, ns: &str) -> ApiResult<Value> {
+    let namespace = server.open(ns, false)?;
+    let previous = {
+        let state = server.control.read();
+        let config = state.namespaces.get(ns);
+        if config.is_some_and(|config| config.legal_hold) {
+            return Err(conflict("legal_hold", "the namespace is under legal hold"));
+        }
+        config.map(|config| config.state).unwrap_or_default()
+    };
+    // From here ingestion is refused, before the writer is closed.
+    set_state(
+        server,
+        ns,
+        &[NamespaceState::Active, NamespaceState::Disabled],
+        NamespaceState::Deleting,
+    )?;
+    let stamp = now_nanos();
+    let target = trash_root(server).join(format!("{}~{stamp}", ns.replace('/', "~")));
+    let moved = (|| {
+        let admin = namespace.admin.lock().expect("admin operation");
+        namespace
+            .writer
+            .lock()
+            .expect("writer lock")
+            .finish()
+            .map_err(ApiError::storage)?;
+        server
+            .stores
+            .write()
+            .expect("namespace registry")
+            .remove(ns);
+        drop(admin);
+        drop(namespace);
+        fs::create_dir_all(trash_root(server)).map_err(ApiError::storage)?;
+        rename_retrying(&server.store_path(ns), &target).map_err(|error| {
+            conflict(
+                "namespace_busy",
+                format!("the namespace could not be moved to the trash: {error}"),
+            )
+        })
+    })();
+    if let Err(error) = moved {
+        let _ = server.control.update(|state| {
+            if let Some(config) = state.namespaces.get_mut(ns) {
+                config.state = previous;
+            }
+            Ok::<_, std::io::Error>(())
+        });
+        return Err(error);
+    }
+    let relative = target
+        .strip_prefix(&server.data)
+        .unwrap_or(&target)
+        .to_string_lossy()
+        .into_owned();
+    server.control.update(|state| {
+        let config = state.namespaces.entry(ns.to_owned()).or_default();
+        config.state = NamespaceState::Deleted;
+        config.trash = Some(relative.clone());
+        config.deleted_at = Some(stamp);
+        Ok::<_, std::io::Error>(())
+    })?;
+    let days = server.control.read().settings.trash_days;
+    Ok(json!({
+        "namespace": ns, "state": "deleted", "trash": relative, "recoverable_days": days,
+        "note": "backups and archives keep their copies; a replica moves its copy to its own trash",
+    }))
 }
 
 pub async fn recover_namespace(
@@ -649,34 +656,7 @@ pub async fn recover_namespace(
 ) -> ApiResult<Json<Value>> {
     let (token, ns) = admin_namespace(&server, &headers, q.ns.as_deref())?;
     blocking(move || {
-        let trash = {
-            let state = server.control.read();
-            let config = state
-                .namespaces
-                .get(&ns)
-                .ok_or_else(|| not_found("namespace_not_found", "namespace is not in the trash"))?;
-            if config.state != NamespaceState::Deleted {
-                return Err(conflict("invalid_state", "the namespace is not deleted"));
-            }
-            config.trash.clone().ok_or_else(|| {
-                conflict("not_recoverable", "the namespace has no copy in the trash")
-            })?
-        };
-        let target = server.store_path(&ns);
-        if target.exists() {
-            return Err(conflict(
-                "namespace_exists",
-                "a store already uses this name",
-            ));
-        }
-        rename_retrying(&server.data.join(&trash), &target).map_err(ApiError::storage)?;
-        server.control.update(|state| {
-            let config = state.namespaces.entry(ns.clone()).or_default();
-            config.state = NamespaceState::Active;
-            config.trash = None;
-            config.deleted_at = None;
-            Ok::<_, std::io::Error>(())
-        })?;
+        recover_local(&server, &ns)?;
         server
             .audit
             .action(&token, "namespace.recover", &ns, Some(&ns), Value::Null);
@@ -686,7 +666,41 @@ pub async fn recover_namespace(
     .await
 }
 
-fn purge(server: &Server, ns: &str) -> ApiResult<Value> {
+/// Brings `ns` back from the trash on this server.
+pub fn recover_local(server: &Server, ns: &str) -> ApiResult<()> {
+    let trash = {
+        let state = server.control.read();
+        let config = state
+            .namespaces
+            .get(ns)
+            .ok_or_else(|| not_found("namespace_not_found", "namespace is not in the trash"))?;
+        if config.state != NamespaceState::Deleted {
+            return Err(conflict("invalid_state", "the namespace is not deleted"));
+        }
+        config
+            .trash
+            .clone()
+            .ok_or_else(|| conflict("not_recoverable", "the namespace has no copy in the trash"))?
+    };
+    let target = server.store_path(ns);
+    if target.exists() {
+        return Err(conflict(
+            "namespace_exists",
+            "a store already uses this name",
+        ));
+    }
+    rename_retrying(&server.data.join(&trash), &target).map_err(ApiError::storage)?;
+    server.control.update(|state| {
+        let config = state.namespaces.entry(ns.to_owned()).or_default();
+        config.state = NamespaceState::Active;
+        config.trash = None;
+        config.deleted_at = None;
+        Ok::<_, std::io::Error>(())
+    })?;
+    Ok(())
+}
+
+pub fn purge(server: &Server, ns: &str) -> ApiResult<Value> {
     let trash = {
         let state = server.control.read();
         let config = state
@@ -1217,6 +1231,15 @@ pub async fn overview(State(server): Shared, headers: HeaderMap) -> ApiResult<Js
                 && at - now < 7 * 86_400_000_000_000
             {
                 alert("info", "token_expiring", format!("token {} expires on {}", item.id, time_text(at)), Some(&item.id));
+            }
+        }
+        if token.global() {
+            if server.ha.role() == super::ha::Role::Fenced {
+                alert("critical", "fenced", "a newer primary replaced this server: it refuses ingestion; send to the new primary and run `latticelog-server ha rejoin` here".into(), None);
+            }
+            let control = server.replication.control_json();
+            if control["state"] == "Failed" {
+                alert("warning", "control_replication_failed", format!("the control plane does not reach the replica: {}", control["last_error"].as_str().unwrap_or("")), None);
             }
         }
         let replication = server.replication.json();

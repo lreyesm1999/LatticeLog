@@ -20,6 +20,7 @@ pub const USAGE: &str = "usage: latticelog-server admin <command> [--server <url
   backups list <ns> | create <ns> | verify <ns> <backup> [--remote [--deep]]
           restore <ns> <backup> --confirm <ns> [--from <ns>] [--remote]
   retention <ns> [--dry-run]
+  ha status | promote --confirm promote   (promote: this replica becomes the primary; the old one is refused)
   settings show | set [--require-explicit true|false] [--default-retention-age 30d] [--default-retention-mb n]
                       [--clear-default-retention] [--min-free-mb n] [--trash-days n] [--max-concurrent-jobs n]
 offline (server stopped or not involved):
@@ -400,6 +401,13 @@ pub fn run(items: impl Iterator<Item = String>) -> io::Result<()> {
             "DELETE",
             &format!("/v1/admin/jobs/{}", encode(args.arg(2, "a job id")?)),
             &[],
+            None,
+        )?,
+        ("ha", "status") => client.call("GET", "/v1/admin/ha", &[], None)?,
+        ("ha", "promote") => client.call(
+            "POST",
+            "/v1/admin/ha/promote",
+            &[("confirm", args.get("confirm").unwrap_or_default())],
             None,
         )?,
         ("backups", "list") => client.call("GET", "/v1/admin/backups", &[("ns", ns(2)?)], None)?,

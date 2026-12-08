@@ -1,49 +1,180 @@
-# Replication between servers (P19, current scope)
+# Replication between servers (P19, ADR-0017)
 
-Status on 2026-11-18. What exists is **asynchronous primary → replica replication with manual producer failover**.
-It is not a cluster: there is no sharding, leader election, consensus or automatic failover.
+Status on 2026-12-08. What exists is **one primary and one replica**, with:
+
+- asynchronous replication of the data;
+- replication of the control plane;
+- epochs and fencing;
+- a manual promotion;
+- an opt-in acknowledgement that waits for the replica (`LatticeLog-Ack: replicated`).
+
+It is not a cluster. There is:
+
+- no automatic failover or leader election;
+- no quorum of more than one replica;
+- no sharding.
+
+Everything here ships in the open-source server binary. It needs no extra feature and no external service.
+
+## Roles
+
+Each server keeps its role in `data/ha.json`, written atomically. Once that file exists, it decides the role, not the
+command-line flags.
+
+| role | how a server gets it | accepts producers | accepts admin changes | runs jobs |
+|---|---|---|---|---|
+| `standalone` | default | yes | yes | all |
+| `primary` | first start with `--replicate-to`, or `admin ha promote` | yes | yes | all |
+| `replica` | first start with `--replica` (or `LATTICELOG_REPLICA=1`), or `ha rejoin` | no: `409 not_primary` | no: `409 not_primary`, except maintenance of its own copy | retention, compaction, verification; **not** backups, backup verification or restore tests |
+| `fenced` | a newer primary exists | no: `409 fenced` | no: `409 fenced` | none |
+
+A replica still accepts the maintenance of its own copy:
+
+- `ha/…`
+- `backups/verify`
+- `verify`
+- `erase`
+- `retention`
+- `compact`
+
+The server refuses to start with a combination that would create two primaries or a chain:
+
+- `--replica` together with `--replicate-to`;
+- `--replica` on a former primary or a fenced server: run `ha rejoin` first;
+- `--replicate-to` on a replica: promote it first.
+
+## Setting up a pair
+
+1. Add a token with the `replicate` scope and namespaces `["*"]` to the **replica's tokens file**. Managed tokens
+   (`POST /v1/admin/tokens`) can never carry `replicate`.
+2. Start the replica with `--replica`.
+3. Start the primary with `--replicate-to https://replica:7400` and `LATTICELOG_REPLICA_TOKEN=<that secret>`.
+
+Every replication request carries a `LatticeLog-Epoch` header, and the replica checks it:
+
+- it refuses an older epoch with `409 stale_epoch`;
+- it adopts a newer one;
+- it accepts only the `replicate` scope on those requests.
+
+The `replicate` token cannot write as a producer, and a producer's `ingest` token cannot pose as the primary.
+
+**Upgrading an existing pair.** A replica started without `--replica` stays `standalone`. It keeps accepting
+replication with an `ingest` token, as before, but there is no fencing and no control-plane replication. To get them:
+
+1. Give the primary's token the `replicate` scope in the replica's tokens file.
+2. Restart the replica with `--replica`.
 
 ## How it works
 
-- The primary starts with `--replicate-to https://replica:7400` and `LATTICELOG_REPLICA_TOKEN` (an `ingest` token
-  valid on the replica for the replicated namespaces).
-- For each namespace on the primary, a `Forwarder` (the same component applications use) reads the namespace's store
-  and sends it to the same namespace on the replica with ingest protocol v1. New namespaces are discovered every 2 s.
-- Each namespace's cursor is stored next to the primary's store. After a primary restart it resumes where it left off;
-  the replica deduplicates whatever is resent.
-- **Provenance**: the replica stores each record with two `ingest` context layers (the primary's and the original
-  producer's). From that the replica learns up to which sequence it has received from each original producer, and keeps
-  it across restarts (`INGEST-CHECKPOINT.json`, field `upstream`).
+### Data
+
+- For each namespace on the primary, a `Forwarder` (the same component applications use) reads the namespace's store.
+  It sends it to the same namespace on the replica with ingest protocol v1. New namespaces are discovered every 2 s.
+- Each namespace's cursor (`RUST-FORWARD-*.json`) is stored next to the primary's store. After a primary restart it
+  resumes where it left off; the replica deduplicates whatever is resent.
+- **Provenance**: the replica stores each record with two `ingest` context layers, the primary's and the original
+  producer's. From that it learns up to which sequence it has received from each original producer. It keeps that
+  across restarts (`INGEST-CHECKPOINT.json`, field `upstream`).
+
+### Control plane
+
+The primary sends its whole `control.json` with its revision number to `POST /v1/ha/control`. It sends it when the
+revision changes, and at least every 30 s; after a failure it retries in 2 s. That covers:
+
+- namespaces and their settings: description, quotas, legal hold, retention;
+- managed tokens and their revocation;
+- policies and job definitions.
+
+The replica applies each change in its own copy:
+
+- a namespace deleted on the primary is moved to the replica's own trash;
+- recovered namespaces come back;
+- purged namespaces are purged.
+
+The replica keeps its own job statuses and trash paths, and records the revision it applied (`applied_revision`).
+
+## Acknowledgements
+
+| `LatticeLog-Ack` | the primary answers when | if it cannot |
+|---|---|---|
+| `fsync` (default) | the batch is durable on the primary's disk | error; the producer retries |
+| `replicated` | the batch is durable on the primary **and** the replica confirmed it, up to the batch's last sequence. The ack is `ReplicatedConfirmed` with `replicated_through` | `503 replication_timeout` after `--replicated-ack-timeout` (default 10 s); the batch **is** durable on the primary. `409 replication_not_configured` on a server without a replica; `409 fenced` on a fenced server |
+
+`replicated` costs at least one round trip to the replica on every batch. It is opt-in per request.
 
 ## Guarantees
 
 | situation | result |
 |---|---|
-| The primary acknowledges a batch to a producer | It does **not** wait for the replica (asynchronous). What is acknowledged but not yet replicated lives only on the primary and in the producer's spool. |
-| The primary fails and producers switch to the replica | The producer resends from its cursor (or from the start if it lost it); the replica drops what it already had from the primary and stores the rest. **Nothing duplicated, nothing lost** as long as the producer's spool still holds the data. Tested in `ReplicationTests`. |
-| The replica fails | The primary keeps accepting; the lag grows and recovers when the replica returns. |
-| Privacy erasure (`/v1/admin/erase`) | **Not replicated**. It has to be run on the replica too. |
-| Retention / compaction | Each server applies its own. |
+| A batch acknowledged with `fsync` | Does **not** wait for the replica. Until it is replicated, it lives only on the primary and in the producer's spool. |
+| A batch acknowledged with `replicated` | It is on both servers' disks. Losing **one** of them loses none of it. Tested by killing the primary mid-stream: every confirmed record was on the replica. Losing both servers at once (same rack, same power) loses what neither still has, so this is not a zero-loss guarantee in general. |
+| A `replicated` request answered with an error or timeout | The batch may or may not have been stored on either server. The producer retries; deduplication by producer and sequence makes the retry safe. |
+| The primary fails and the replica is promoted | Producers resend from their cursors. The new primary drops what it already had and stores the rest. **Nothing duplicated, nothing lost**, as long as the producers' spools still hold what was only acknowledged with `fsync`. |
+| The old primary comes back after a promotion | It is **fenced** and accepts nothing. See [Fencing](#fencing) below. |
+| The replica fails | The primary keeps accepting with `fsync`. The lag grows and recovers when the replica returns. `replicated` answers `503`. |
+| A network partition between primary and replica, and an operator promotes the replica | The old primary keeps accepting `fsync` batches until it learns of the newer epoch. It learns when its next data or control-plane request reaches the promoted server, or when it restarts. Those batches end up only on the old primary; `ha rejoin` reports how many. With `replicated`, the old primary cannot confirm anything once the promotion happened. |
+| Privacy erasure (`/v1/admin/erase`) | **Not replicated**. Run it on the replica too. |
+| Retention and compaction | Each server applies its own, with the policies replicated from the primary. |
+
+## Fencing
+
+A primary fences itself when it learns of a newer epoch:
+
+- the replica answers `409 stale_epoch` to a data or control-plane request;
+- at startup, it asks the replica's `GET /v1/ha/status` and finds a newer epoch there.
+
+A fenced server stays fenced across restarts. It answers producers and admin changes with `409 fenced`, runs no jobs,
+and reports a critical `fenced` alert in the console overview. Reads keep working, so its data can be inspected.
 
 ## Monitoring
 
-- `GET /v1/health` (admin token) includes the status per namespace: replicated sequence, forwarder state and last
+- `GET /v1/admin/ha` (admin) and `latticelog-server admin ha status` show:
+  - role, epoch and applied control revision;
+  - the replication status per namespace;
+  - the last control-plane error.
+- `GET /v1/ha/status` (`replicate` token) is the short version the primary reads at startup.
+- `GET /v1/health` (admin token) includes, per namespace, the replicated sequence, the forwarder state and the last
   error.
 - `latticelog_replication_lag_records{namespace=…}` in `/metrics`. Suggested alert: lag > 0 for 5 min, or growing for
   15 min.
+- The console's **Availability** section shows the role, epoch, replicated ack setting and replication table. It
+  offers **Promote to primary…** on a replica.
 
-## Manual failover (runbook)
+## Failover (runbook)
 
-1. Confirm that the primary is not coming back soon (if it does, there is nothing to do: it resumes on its own).
-2. Point the producers at the replica (DNS or configuration). Their `Forwarder`s resend whatever is still
-   unacknowledged; the replica deduplicates.
-3. What the primary acknowledged but never replicated is **only recoverable** if it is still in the producers' spools.
-   That is why the producers' local retention must cover at least the detection + switch time.
-4. When the old primary comes back, do **not** start it as a primary at the same time: there is no fencing today. Start
-   it as an empty replica (or after copying the new primary's store) and point replication the other way.
+1. Confirm that the primary is not coming back soon. If it does come back, there is nothing to do: it resumes on its
+   own.
+2. Promote the replica. Either:
+   - `latticelog-server admin ha promote --confirm promote`;
+   - `POST /v1/admin/ha/promote?confirm=promote`;
+   - the console's **Promote to primary…**.
+
+   The epoch goes up by one; the action is audited as `ha.promote`.
+3. Point the producers at the new primary (DNS or configuration). Their `Forwarder`s resend whatever is still
+   unacknowledged; the new primary deduplicates.
+4. What the old primary acknowledged with `fsync` but never replicated is **only recoverable** from the producers'
+   spools, or from the old primary's disk (step 5). The producers' local retention must cover at least the detection
+   and switch time.
+5. When the old primary comes back, it is fenced: on its first contact with the promoted server, or at startup. To
+   reuse it as the new replica:
+   1. Stop it.
+   2. Run `latticelog-server ha rejoin --data <dir>`. This moves its `ns/` aside to `rejoined-<stamp>/` (nothing is
+      deleted). It prints, per namespace, how many records it holds that the replica had **not** confirmed
+      (`not_replicated`), and sets its role to `replica`.
+   3. Start it with `--replica`. Restart the new primary with `--replicate-to` pointing at it: it sends everything
+      again.
+6. If `not_replicated` is not zero, those records are in `rejoined-<stamp>/`. Read them with the usual tools and
+   re-ingest what is needed, or archive the directory.
 
 ## What is missing before this can be called a cluster (P19/P20)
 
-Fencing/epochs (T05), a consistency model with replica ACKs (T06–T07), shards and a router (T02–T03), shard movement
-(T10), partition and split-brain tests (T14), measured scaling to N nodes (T15), tiered object storage (P20). None of
-it is done; the plan first asks to measure single-node limits (T01), which needs stable hardware.
+These are not done:
+
+- automatic failover with a lease in an external store (ADR-0017, still proposed);
+- more than one replica and a quorum ack;
+- shards and a router (T02–T03) and shard movement (T10);
+- measured scaling to N nodes (T15);
+- tiered object storage (P20).
+
+Partition tests so far cover a killed primary and a returning old primary in the integration tests. They do not cover
+packet loss or asymmetric partitions.

@@ -41,7 +41,7 @@ Statuses: PASS · CONDITIONAL (gate met with explicit open items) · NOT PASSED 
 | P16 | Remote ingestion protocol and collector | CONDITIONAL (binary body, multi-producer, TLS tested end to end; real network between machines pending) |
 | P17 | Query server and multi-tenancy | CONDITIONAL (online admin, retention, Docker image built and smoke-tested in CI; managed namespaces with lifecycle and quotas since the enterprise foundation; other hardware pending) |
 | P18 | Security, privacy and auditability | NOT PASSED (audit, erasure, brake, headers, managed hashed tokens with expiry, rotation and no escalation, legal hold, encrypted backups and archives; no encryption of live data or pentest) |
-| P19 | Horizontal scalability and replication | NOT PASSED (async replica + manual failover; no cluster) |
+| P19 | Horizontal scalability and replication | NOT PASSED (one replica with epochs, fencing, control-plane replication, manual promotion and an opt-in replicated ack; no automatic failover, quorum or cluster) |
 | P20 | Tiered storage and object storage | NOT STARTED (backups and retention archives can be copied to S3-compatible storage; queries do not read from it) |
 | P21 | SDKs in other languages | CONDITIONAL (Python, Rust, TypeScript/Node.js and PHP; Java/Go out of scope for now) |
 | P22 | Read-only MCP adapter | CONDITIONAL |

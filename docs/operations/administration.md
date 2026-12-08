@@ -173,7 +173,9 @@ latticelog-server serve … --backup-dir /backups --remote-backup s3://backups/l
 
 ### RPO and RTO, honestly
 - **RPO** without a replica: the time since the last backup, minus what producers still hold in their spools. With a
-  replica: the replica lag at the moment of failure (`latticelog_replication_lag_records`). No mode is zero-loss.
+  replica: the replica lag at the moment of failure (`latticelog_replication_lag_records`), for batches acknowledged
+  with `fsync`. Batches acknowledged with `LatticeLog-Ack: replicated` survive the loss of one of the two servers, not
+  of both.
 - **RTO**: the `restore_test` job restores the latest backup into a scratch directory and reports `restore_seconds`;
   that is your measured restore time on that machine and disk. Add the time to repoint producers.
 
@@ -198,6 +200,24 @@ latticelog-server admin jobs runs --limit 20
   e-mail or webhook notifications yet.
 - `cancel` stops a run between namespaces; the namespace in progress finishes.
 
+## High availability
+
+One primary and one replica, with manual promotion and fencing (ADR-0017). The setup, guarantees and runbook are in
+`docs/operations/replication.md`.
+
+```sh
+latticelog-server admin ha status
+latticelog-server admin ha promote --confirm promote   # on the replica
+latticelog-server ha rejoin --data /var/lib/latticelog/data   # offline, on the old primary
+```
+
+- The replica receives the control plane from the primary. Change namespaces, tokens, policies and jobs **on the
+  primary**: a replica answers those changes with `409 not_primary`.
+- On a replica, only retention, compaction and verification jobs run. Backups and their checks run on the primary.
+- A server that answers `409 fenced` was replaced by a newer primary. It runs no jobs and accepts nothing until you
+  `rejoin` it.
+- The console's **Availability** section shows the same and offers the promotion.
+
 ## Audit
 
 `latticelog-server admin audit --limit 100` lists the latest administrative actions (actor token id, action, target,
@@ -205,5 +225,4 @@ outcome). Lines whose checksum does not match are shown as tampered. The audit r
 
 ## Not available (see `docs/enterprise/README.md`)
 Encryption of live data (ADR-0015; use disk encryption), storage tiers that queries read from S3 (ADR-0016; backups
-and archives can be copied there), automatic failover and
-a replicated control plane (ADR-0017), selective retention, CPU/IO throttling of jobs, a KMS or HSM for keys.
+and archives can be copied there), automatic failover and more than one replica (ADR-0017), selective retention, CPU/IO throttling of jobs, a KMS or HSM for keys.
