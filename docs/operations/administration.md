@@ -58,6 +58,9 @@ latticelog-server admin namespaces recover shop/prod/orders    # within trash_da
   after `trash_days`. Purge is permanent.
 - **Legal hold** blocks retention, erasure and delete for that namespace. Backups are still made, and none is pruned by
   `keep` (locally or remotely) while the hold is set: the result says `pruning_skipped: legal_hold`.
+  Setting it records when (`legal_hold_since`) and by which token (`legal_hold_by`), and optionally why
+  (`legal_hold_reason`, up to 500 characters, sent with `legal_hold: true`); setting it again only replaces the reason,
+  and lifting it clears all three. The reason is also written to the audit entry (`namespace.update`).
 - **Who may change limits**: an administrator of only some namespaces may tighten a quota or set a legal hold on them,
   but only an administrator of every namespace (`*`) may raise or remove a quota or lift a hold (403 `forbidden`).
 
@@ -78,6 +81,9 @@ latticelog-server admin tokens revoke tok_…
   without a restart, as before).
 - `--producers` restricts which `producer` ids the token may ingest as.
 - Lifetimes (`--expires-in`, `--grace`) and every other duration are at most 100 years.
+- **Last use**: the token list shows `last_used` for managed and file tokens: the last successful authentication, to
+  the minute. It is kept in memory only, so it starts empty at every restart (`last_used_since` is the start time). A
+  token with `last_used: null` has not been used **since then**, which does not prove it is unused.
 
 ## Retention
 
@@ -180,6 +186,10 @@ latticelog-server serve … --backup-dir /backups --remote-backup s3://backups/l
 - **Retention of remote copies**: the backup job's `keep` applies to both copies. Objects that no remaining backup uses
   are deleted once older than `LATTICELOG_S3_SWEEP_GRACE` (default `24h`). One server writes to a namespace's prefix
   at a time; two servers sharing a prefix for the same namespace are not supported.
+- **From the console**: `POST /v1/admin/remote/check` runs the same probe as `remote check` (administrators of every
+  namespace; audited as `remote.check`), and the overview's `storage.remote.last_upload` says when the last backup
+  upload ran, which backup, and its error if it failed. Both live in memory: after a restart there is no
+  `last_upload` until the next backup.
 - **Checking**: `admin backups verify <ns> <backup> --remote` checks that every object exists with its size;
   `--deep` downloads each one and compares its SHA-256. An upload is not re-checked later, so schedule a
   `verify_backups` job with `--deep` (and a `restore_test` with `--remote` to measure a restore from the remote).
@@ -220,6 +230,9 @@ latticelog-server admin jobs runs --limit 20
 - Watch `latticelog_operations_runs_total{outcome="failed"}` and the `alerts` of `/v1/admin/overview`; there are no
   e-mail or webhook notifications yet.
 - `cancel` stops a run between namespaces; the namespace in progress finishes.
+- **Preview** a schedule before saving it: `GET /v1/admin/schedule/preview?cron=0%202%20*%20*%20*` (or `?every=6h`,
+  with `count` up to 20 and an optional `from`) returns the next runs in UTC, computed by the scheduler's own code. An
+  `every` schedule counts from the end of each run, so the preview assumes runs take no time.
 - A job acts with the authority of the token that created it. If that is a managed token and it is revoked or expires,
   the job's runs fail with `creator_revoked` until it is recreated; a rotation passes the job on to the new token.
   Tokens of the tokens file are the operator's own and never stop a job.
@@ -246,6 +259,36 @@ latticelog-server ha rejoin --data /var/lib/latticelog/data   # offline, on the 
 
 `latticelog-server admin audit --limit 100` lists the latest administrative actions (actor token id, action, target,
 outcome). Lines whose checksum does not match are shown as tampered. The audit records who did what, never secrets.
+
+`GET /v1/admin/audit` filters on the server: `kind=action|request`, `action` (exact, or a prefix ending with a dot such
+as `token.`), `actor`, `namespace`, `since`/`until` (RFC 3339), and pages with `before`: pass the previous answer's
+`next_before` to get older entries. Only the daily files in the time range are read. With any filter, tampered lines
+are left out (they have no time or actor to match) and counted in `tampered`. An administrator of some namespaces
+still sees only actions on them, and no requests.
+
+## What the console measures
+
+The overview and the metrics history report what this process measured since it started; nothing here is stored, so
+a restart begins again from zero.
+
+- `server`: `started`, `uptime_seconds`, `tls` (started with `--certificate`), `insecure_http_allowed`, and `scheduler`
+  (`running`, or `off` in the pilot mode without `control.json`).
+- `ingest.accepted_records`: records stored by ingestion (duplicates excluded). `ingest.rejected`: ingest **requests**
+  refused, by reason (`rate_limited`, `quota_exceeded`, `forbidden`, `unauthorized`, `invalid`, `unavailable`,
+  `namespace_disabled`, `namespace_deleted`, `namespace_not_found`, `conflict`, `auth_rate_limited`, `other`).
+  Requests, not records: a refused batch is often never read. A batch stored on a primary whose replica did not confirm
+  it in time counts as accepted and as `unavailable`. Both are for administrators of every namespace.
+- Alerts carry an `id` (`kind:target`), `since` (when this process first saw it; it starts again if the alert clears
+  and comes back) and `section`, the console section where it is resolved.
+- `storage.dirs`: bytes and files of the backup, archive and trash directories, walked in the background at start and
+  every 5 minutes (`measured_at`). On Linux and macOS a hard-linked file (backups share unchanged segments) counts
+  once; on Windows every link counts, so backups look larger than the disk space they take.
+- **History**: `GET /v1/admin/metrics/history?range=5m|1h|24h|7d` (administrators of every namespace). The scheduler
+  samples every ~2 s and keeps 10 s points for an hour (360) and 5 min points for seven days (2,016): at most 2,376
+  points, a few hundred KB. A point's `records_per_second`, `accepted` and `rejected` cover the step that ends at `t`
+  (steps run 10–12 s and 300–302 s, as the loop wakes); `hot_bytes` (namespaces open in this process),
+  `disk_free` and `failed_namespaces` are read at `t`. After a restart the history is empty and fills as it samples
+  (`collecting_since`).
 
 ## Not available (see `docs/enterprise/README.md`)
 Encryption of live data (ADR-0015; use disk encryption), storage tiers that queries read from S3 (ADR-0016; backups
