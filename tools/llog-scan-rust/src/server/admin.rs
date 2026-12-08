@@ -273,6 +273,8 @@ pub struct NsQuery {
     source: Option<String>,
     /// Remote verification: download every object instead of checking sizes.
     deep: Option<bool>,
+    /// Restore: accept a backup that is not encrypted on a server that encrypts its backups.
+    allow_plaintext: Option<bool>,
 }
 
 fn remote_source(server: &Server, q: &NsQuery) -> ApiResult<Option<Arc<super::remote::Target>>> {
@@ -290,8 +292,8 @@ fn remote_source(server: &Server, q: &NsQuery) -> ApiResult<Option<Arc<super::re
 }
 
 fn valid_backup_name(name: &str) -> ApiResult<()> {
-    if name.is_empty() || name.starts_with('.') || name.contains(['/', '\\']) || name.contains("..")
-    {
+    // One plain name: no separators, drive prefixes (`C:`) or streams, and not hidden.
+    if name.starts_with('.') || name.contains('/') || !super::remote::safe_path(name) {
         return Err(ApiError::invalid("invalid backup name"));
     }
     Ok(())
@@ -358,7 +360,19 @@ pub fn check_retention(policy: &Retention) -> ApiResult<()> {
     Ok(())
 }
 
-fn apply_body(config: &mut NamespaceConfig, body: NamespaceBody) -> ApiResult<()> {
+/// True when `new` allows no more than `old` (a missing limit is no limit).
+fn tighter(old: Option<f64>, new: Option<f64>) -> bool {
+    match (old, new) {
+        (None, _) => true,
+        (Some(_), None) => false,
+        (Some(old), Some(new)) => new <= old,
+    }
+}
+
+/// Applies a namespace body. `global` is whether the caller administers every namespace: an administrator of only
+/// some namespaces may tighten a quota or set a legal hold, never loosen a quota or lift a hold, since both are
+/// limits placed over it.
+fn apply_body(config: &mut NamespaceConfig, body: NamespaceBody, global: bool) -> ApiResult<()> {
     if let Some(description) = body.description {
         if description.len() > 500 {
             return Err(ApiError::invalid(
@@ -381,6 +395,17 @@ fn apply_body(config: &mut NamespaceConfig, body: NamespaceBody) -> ApiResult<()
     }
     if let Some(quota) = body.quota {
         check_quota(&quota)?;
+        let as_f64 = |mb: Option<u64>| mb.map(|mb| mb as f64);
+        if !global
+            && !(tighter(as_f64(config.quota.max_mb), as_f64(quota.max_mb))
+                && tighter(config.quota.records_per_second, quota.records_per_second))
+        {
+            return Err(ApiError::new(
+                StatusCode::FORBIDDEN,
+                "forbidden",
+                "only an administrator of every namespace can raise or remove a quota",
+            ));
+        }
         config.quota = quota;
     }
     if body.clear_retention {
@@ -391,6 +416,13 @@ fn apply_body(config: &mut NamespaceConfig, body: NamespaceBody) -> ApiResult<()
         config.retention = Some(retention);
     }
     if let Some(hold) = body.legal_hold {
+        if !global && config.legal_hold && !hold {
+            return Err(ApiError::new(
+                StatusCode::FORBIDDEN,
+                "forbidden",
+                "only an administrator of every namespace can lift a legal hold",
+            ));
+        }
         config.legal_hold = hold;
     }
     Ok(())
@@ -415,7 +447,7 @@ pub async fn create_namespace(
             // A namespace configured before it was created explicitly keeps that configuration.
             let mut config = state.namespaces.get(&ns).cloned().unwrap_or_default();
             config.created = now;
-            apply_body(&mut config, body)?;
+            apply_body(&mut config, body, token.global())?;
             state.namespaces.insert(ns.clone(), config);
             Ok(())
         })?;
@@ -451,9 +483,10 @@ pub async fn update_namespace(
             "description": body.description.is_some(), "labels": body.labels.is_some(), "quota": body.quota,
             "retention": body.retention, "clear_retention": body.clear_retention, "legal_hold": body.legal_hold,
         });
+        let global = token.global();
         server.control.update(|state| {
             let config = state.namespaces.entry(ns.clone()).or_default();
-            apply_body(config, body)
+            apply_body(config, body, global)
         })?;
         server.audit.action(&token, "namespace.update", &ns, Some(&ns), summary);
         let config = server.control.read().namespaces.get(&ns).cloned();
@@ -533,6 +566,20 @@ fn confirmed(q: &NsQuery, ns: &str) -> ApiResult<()> {
         ));
     }
     Ok(())
+}
+
+/// The directory a namespace's `trash` entry names, only when it is a direct child of the trash: plain components,
+/// nothing that climbs out or is absolute, so a hand-edited or replicated value cannot move or remove other data.
+fn trash_path(server: &Server, relative: &str) -> Option<std::path::PathBuf> {
+    let relative = std::path::Path::new(relative);
+    if !relative
+        .components()
+        .all(|part| matches!(part, std::path::Component::Normal(_)))
+    {
+        return None;
+    }
+    let path = server.data.join(relative);
+    (path.parent() == Some(trash_root(server).as_path())).then_some(path)
 }
 
 fn trash_root(server: &Server) -> PathBuf {
@@ -689,7 +736,13 @@ pub fn recover_local(server: &Server, ns: &str) -> ApiResult<()> {
             "a store already uses this name",
         ));
     }
-    rename_retrying(&server.data.join(&trash), &target).map_err(ApiError::storage)?;
+    let source = trash_path(server, &trash).ok_or_else(|| {
+        conflict(
+            "not_recoverable",
+            "the trash path of this namespace is not in the trash",
+        )
+    })?;
+    rename_retrying(&source, &target).map_err(ApiError::storage)?;
     server.control.update(|state| {
         let config = state.namespaces.entry(ns.to_owned()).or_default();
         config.state = NamespaceState::Active;
@@ -701,6 +754,17 @@ pub fn recover_local(server: &Server, ns: &str) -> ApiResult<()> {
 }
 
 pub fn purge(server: &Server, ns: &str) -> ApiResult<Value> {
+    // A primary purges only once its replica has applied the deletion. Otherwise both could reach the replica in one
+    // push, and a namespace created by its first batch (absent from the control plane) would stay there.
+    if server.replication.active() && server.ha.role() == super::ha::Role::Primary {
+        let current = server.control.read().revision;
+        if server.replication.control_applied() < Some(current) {
+            return Err(conflict(
+                "replica_behind",
+                "the replica has not applied the latest changes yet (this deletion included): purge again in a few seconds",
+            ));
+        }
+    }
     let trash = {
         let state = server.control.read();
         let config = state
@@ -718,14 +782,11 @@ pub fn purge(server: &Server, ns: &str) -> ApiResult<Value> {
         }
         config.trash.clone()
     };
-    if let Some(trash) = &trash {
-        let path = server.data.join(trash);
-        if path.starts_with(trash_root(server)) {
-            match fs::remove_dir_all(&path) {
-                Ok(()) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(ApiError::storage(error)),
-            }
+    if let Some(path) = trash.as_ref().and_then(|trash| trash_path(server, trash)) {
+        match fs::remove_dir_all(&path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(ApiError::storage(error)),
         }
     }
     server.control.update(|state| {
@@ -1256,7 +1317,11 @@ pub async fn overview(State(server): Shared, headers: HeaderMap) -> ApiResult<Js
             .history(None, 40)
             .map_err(ApiError::storage)?
             .into_iter()
-            .filter(|entry| entry["state"] != "started" && state.jobs.get(entry["job"].as_str().unwrap_or_default()).is_none_or(|job| covers(&token, &job.scope)))
+            // Runs of a job that no longer exists are shown to administrators of every namespace only, as in `runs`.
+            .filter(|entry| entry["state"] != "started" && match state.jobs.get(entry["job"].as_str().unwrap_or_default()) {
+                Some(job) => covers(&token, &job.scope),
+                None => token.global(),
+            })
             .take(10)
             .collect();
         Ok(Json(json!({
@@ -1267,10 +1332,11 @@ pub async fn overview(State(server): Shared, headers: HeaderMap) -> ApiResult<Js
             "storage": {
                 "hot": {"bytes": bytes, "disk_free": free, "disk_total": total},
                 "backups": server.backup_dir.is_some(), "archive": server.archive_dir.is_some(),
-                "remote": server.remote.as_ref().map(|target| target.describe()),
+                // Where backups go is server configuration: namespace administrators only learn that there is a copy.
+                "remote": server.remote.as_ref().map(|target| if token.global() { target.describe() } else { json!({"configured": true}) }),
                 "encryption": {
                     "backups_and_archives": server.keys.is_some(),
-                    "key_id": server.keys.as_ref().map(|keys| keys.active_id()),
+                    "key_id": server.keys.as_ref().filter(|_| token.global()).map(|keys| keys.active_id()),
                     "keys": server.keys.as_ref().map_or(0, |keys| keys.ids().len()),
                     "live_data": false,
                 },
@@ -1746,12 +1812,17 @@ pub async fn restore_backup(
         if server.control.read().namespaces.get(&ns).is_some_and(|config| config.state != NamespaceState::Active) {
             return Err(conflict("invalid_state", "the namespace is deleted or disabled; purge or recover it first, or restore under another name"));
         }
+        let allow_plaintext = q.allow_plaintext.unwrap_or(false);
         let restore = |path: &std::path::Path| {
             backups::restore_into(
                 path,
                 &server.store_path(&ns),
                 server.keys.as_deref(),
                 &server.work_dir(),
+                backups::Expect {
+                    namespace: Some(&from),
+                    allow_plaintext,
+                },
             )
         };
         let mut result = match &remote {

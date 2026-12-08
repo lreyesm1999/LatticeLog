@@ -483,7 +483,38 @@ fn error_value(error: ApiError) -> Value {
     error.1
 }
 
+/// A job acts with its creator's authority. When the creator is a managed token that was revoked or expired (and
+/// not rotated into a token still valid), the job stops running. Tokens of the tokens file are the operator's own.
+fn creator_check(server: &Server, job: &Job) -> Result<(), Value> {
+    let state = server.control.read();
+    let now = super::now_nanos();
+    let mut id = job.created_by.as_str();
+    for _ in 0..=state.tokens.len() {
+        let Some(token) = state.tokens.iter().find(|token| token.id == id) else {
+            return Ok(()); // not a managed token
+        };
+        let ended =
+            token.revoked.is_some_and(|at| at <= now) || token.expires.is_some_and(|at| at <= now);
+        if !ended {
+            return Ok(());
+        }
+        match state
+            .tokens
+            .iter()
+            .find(|next| next.rotated_from.as_deref() == Some(id))
+        {
+            Some(next) => id = &next.id,
+            None => break,
+        }
+    }
+    Err(json!({
+        "error": "creator_revoked",
+        "message": format!("token {} that created this job was revoked or has expired; recreate the job with a valid token", job.created_by),
+    }))
+}
+
 fn execute(server: &Server, job: &Job, cancel: &AtomicBool) -> Result<Value, Value> {
+    creator_check(server, job)?;
     if job.kind == JobKind::PurgeTrash {
         return super::admin::purge_expired(server, &job.scope).map_err(error_value);
     }

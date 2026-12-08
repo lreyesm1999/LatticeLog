@@ -91,6 +91,11 @@ into its stores, so there are no feedback loops.
    ```
    Also restore `control.json` and the tokens file from your host backups; they are not in the namespace backups.
 
+### "is in use by a running server"
+`latticelog-server` holds `data/server.lock` while it runs; a second server, `ha rejoin` and an offline `restore` on
+the same directory are refused. Stop the other process. The lock is released by the operating system when the process
+ends, so a crash never leaves it behind; do not delete the file to get around it.
+
 ### Compromised token
 1. Remove it from the tokens file (reloaded without a restart). Issue a new one.
 2. Search the audit log for that `token`'s actions since the suspected date.

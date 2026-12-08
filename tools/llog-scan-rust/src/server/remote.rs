@@ -108,7 +108,9 @@ pub fn list(target: &Target, ns: &str) -> io::Result<Vec<String>> {
         .list(&prefix)?
         .into_iter()
         .filter_map(|object| {
-            object.key[prefix.len()..]
+            object
+                .key
+                .strip_prefix(&prefix)?
                 .strip_suffix(&format!("/{MANIFEST}"))
                 .filter(|name| !name.contains('/'))
                 .map(str::to_owned)
@@ -244,7 +246,9 @@ fn sweep(target: &Target, ns: &str) -> io::Result<usize> {
     let complete: HashSet<&str> = objects
         .iter()
         .filter_map(|object| {
-            object.key[backups_prefix.len().min(object.key.len())..]
+            object
+                .key
+                .strip_prefix(&backups_prefix)?
                 .strip_suffix(&format!("/{MANIFEST}"))
         })
         .collect();
@@ -300,13 +304,22 @@ fn files_of(target: &Target, ns: &str, name: &str) -> io::Result<(Value, Vec<u8>
     Ok((files, manifest))
 }
 
-fn safe_path(path: &str) -> bool {
+/// A relative path of plain names (`segments/0001.llog`): ASCII letters, digits, `.`, `_` and `-`, no part that is
+/// empty, `.` or `..`. Rules out absolute paths, `..`, and on Windows drive prefixes (`C:x`), streams and `\`.
+pub fn safe_path(path: &str) -> bool {
     !path.is_empty()
-        && !path.starts_with('/')
-        && path
-            .split('/')
-            .all(|part| !part.is_empty() && part != "." && part != "..")
-        && !path.contains('\\')
+        && path.split('/').all(|part| {
+            !part.is_empty()
+                && part != "."
+                && part != ".."
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        })
+}
+
+fn valid_sha256(text: &str) -> bool {
+    text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// Downloads a complete remote backup into `dir`, which must not exist, checking every file's SHA-256 as it arrives.
@@ -316,7 +329,8 @@ pub fn download(target: &Target, ns: &str, name: &str, dir: &Path) -> io::Result
     for file in files["files"].as_array().into_iter().flatten() {
         let path = file["path"].as_str().unwrap_or_default();
         let sha256 = file["sha256"].as_str().unwrap_or_default();
-        if !safe_path(path) || sha256.len() != 64 {
+        let declared = file["bytes"].as_u64();
+        if !safe_path(path) || !valid_sha256(sha256) || declared.is_none() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!("invalid entry in {FILES}: {path}"),
@@ -327,9 +341,11 @@ pub fn download(target: &Target, ns: &str, name: &str, dir: &Path) -> io::Result
             fs::create_dir_all(parent)?;
         }
         let mut output = BufWriter::new(fs::File::create(&local)?);
-        let (bytes, got) = target
-            .s3
-            .get_to(&target.object_key(ns, sha256), &mut output)?;
+        let (bytes, got) = target.s3.get_to(
+            &target.object_key(ns, sha256),
+            &mut output,
+            declared.unwrap_or_default(),
+        )?;
         output
             .into_inner()
             .map_err(|error| error.into_error())?
@@ -355,6 +371,10 @@ pub fn verify(target: &Target, ns: &str, name: &str, deep: bool) -> io::Result<V
     for file in &list {
         let path = file["path"].as_str().unwrap_or_default();
         let sha256 = file["sha256"].as_str().unwrap_or_default();
+        if !valid_sha256(sha256) {
+            issues.push(json!({"file": path, "message": "invalid SHA-256 in the remote manifest"}));
+            continue;
+        }
         let key = target.object_key(ns, sha256);
         match target.s3.head(&key)? {
             None => issues.push(json!({"file": path, "message": "missing on the remote"})),
@@ -364,7 +384,7 @@ pub fn verify(target: &Target, ns: &str, name: &str, deep: bool) -> io::Result<V
             Some(size) => {
                 total += size;
                 if deep {
-                    let (_, got) = target.s3.get_to(&key, &mut io::sink())?;
+                    let (_, got) = target.s3.get_to(&key, &mut io::sink(), size)?;
                     if got != sha256 {
                         issues.push(
                             json!({"file": path, "message": "SHA-256 differs on the remote"}),
@@ -452,4 +472,43 @@ pub fn failed(error: io::Error, local_backup: &str) -> ApiError {
                "local_backup": local_backup, "note": "the local backup is complete; the next backup of this namespace uploads it"}),
         None,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn manifest_paths_stay_inside_the_restore_directory() {
+        for good in [
+            "STORE.json",
+            "segments/00000001-abc.llog.enc",
+            "INGEST-CHECKPOINT.json",
+        ] {
+            assert!(safe_path(good), "{good}");
+        }
+        for bad in [
+            "",
+            "/etc/passwd",
+            "../x",
+            "segments/../../x",
+            "a//b",
+            "./x",
+            "C:evil.dll",
+            "c:/x",
+            "x:stream",
+            "a\\b",
+            "..\\x",
+            "seg ments",
+            "é",
+        ] {
+            assert!(!safe_path(bad), "{bad:?}");
+        }
+        assert!(valid_sha256(&"a".repeat(64)));
+        assert!(
+            !valid_sha256(&"A".repeat(64))
+                && !valid_sha256(&"../".repeat(21))
+                && !valid_sha256("ab")
+        );
+    }
 }

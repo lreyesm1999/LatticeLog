@@ -78,6 +78,11 @@ type DurableConfirmation = watch::Receiver<bool>;
 struct ApiError(StatusCode, Value, Option<u64>);
 
 impl ApiError {
+    /// The human-readable part, never a credential.
+    fn message(&self) -> String {
+        self.1["message"].as_str().unwrap_or_default().to_owned()
+    }
+
     fn new(status: StatusCode, code: &str, detail: impl ToString) -> Self {
         Self(
             status,
@@ -348,6 +353,26 @@ impl Server {
         if let Some(store) = stores.get(ns) {
             return Ok(store.clone());
         }
+        // A deletion marks the namespace before it takes the store out of the registry: a request that admitted
+        // the namespace earlier must not reopen, or create again, what is being moved to the trash.
+        if self
+            .control
+            .read()
+            .namespaces
+            .get(ns)
+            .is_some_and(|config| {
+                matches!(
+                    config.state,
+                    control::NamespaceState::Deleting | control::NamespaceState::Deleted
+                )
+            })
+        {
+            return Err(ApiError::new(
+                StatusCode::GONE,
+                "namespace_deleted",
+                "the namespace was deleted; recover it first",
+            ));
+        }
         let store =
             Arc::new(Namespace::open(ns, &path, self.storage_options).map_err(ApiError::storage)?);
         stores.insert(ns.into(), store.clone());
@@ -521,6 +546,8 @@ pub fn run_with_file(mut options: RunOptions) -> io::Result<()> {
         None
     };
     fs::create_dir_all(options.data.join("ns"))?;
+    // Held until the server stops: a second server, or `ha rejoin`, on the same directory is refused.
+    let _data_lock = lock_data(&options.data)?;
     let cursor_key = persistent_key(&options.data)?;
     let auth = Auth::from_file(&options.tokens, cursor_key)?;
     let control = control::Control::open(&options.data)?;
@@ -555,6 +582,28 @@ pub fn run_with_file(mut options: RunOptions) -> io::Result<()> {
         control,
         ha,
     )
+}
+
+/// Locks `data/server.lock` for as long as the returned file lives; fails at once if another process holds it.
+pub fn lock_data(data: &Path) -> io::Result<fs::File> {
+    fs::create_dir_all(data)?;
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(data.join("server.lock"))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(fs::TryLockError::WouldBlock) => Err(io::Error::new(
+            io::ErrorKind::WouldBlock,
+            format!(
+                "{} is in use by a running server: stop it first",
+                data.display()
+            ),
+        )),
+        Err(fs::TryLockError::Error(error)) => Err(error),
+    }
 }
 
 fn new_key() -> io::Result<[u8; 32]> {
@@ -781,8 +830,19 @@ fn valid_namespace(value: &str) -> bool {
 
 async fn ingest(State(server): State<Arc<Server>>, request: Request) -> ApiResult<Json<Value>> {
     let headers = request.headers();
-    let scope = ha::ingest_scope(&server, headers)?;
+    let (scope, epoch) = ha::ingest_scope(&server, headers)?;
     let token = server.auth.require(headers, scope)?;
+    if let Some(epoch) = epoch {
+        // Only a primary's replicate token for every namespace may move this server's epoch.
+        if !token.global() {
+            return Err(ApiError::new(
+                StatusCode::FORBIDDEN,
+                "forbidden",
+                "replication needs a replicate token for every namespace",
+            ));
+        }
+        server.ha.accept_epoch(epoch)?;
+    }
     let ns = token
         .namespace(
             headers
@@ -867,7 +927,7 @@ async fn ingest(State(server): State<Arc<Server>>, request: Request) -> ApiResul
     let observed = now_nanos();
     let ns_name = ns.clone();
     let waiter = server.clone();
-    let (mut ack, confirmation, _slot, namespace) = spawn_blocking(move || {
+    let (mut ack, confirmation, slot, namespace) = spawn_blocking(move || {
         let batch = Batch::read(&body).map_err(ApiError::invalid)?;
         server
             .auth
@@ -912,6 +972,8 @@ async fn ingest(State(server): State<Arc<Server>>, request: Request) -> ApiResul
         }
         ack["ack"] = json!("FsyncConfirmed");
     }
+    // Waiting for the replica takes no ingest slot: a slow replica must not block `fsync` producers.
+    drop(slot);
     if replicated {
         // The batch's last record in this server's store; a batch made only of duplicates waits for everything
         // stored so far, which includes it.
@@ -922,30 +984,38 @@ async fn ingest(State(server): State<Arc<Server>>, request: Request) -> ApiResul
             .unwrap_or_else(|| namespace.snapshot().last);
         if !waiter
             .replication
-            .wait_replicated(&ns_name, target, waiter.replicated_ack_timeout, || {
-                waiter.ha.role() == ha::Role::Fenced
-            })
+            .wait_replicated(
+                &ns_name,
+                &namespace.store_id,
+                target,
+                waiter.replicated_ack_timeout,
+                || waiter.ha.role() == ha::Role::Fenced,
+            )
             .await
         {
-            return Err(if waiter.ha.role() == ha::Role::Fenced {
-                ApiError::new(
-                    StatusCode::CONFLICT,
-                    "fenced",
-                    "this server was replaced by a newer primary; the batch is stored here but not on the replica",
-                )
-            } else {
-                ApiError::new(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "replication_timeout",
-                    "the batch is durable on this server but the replica did not confirm it in time; resend it",
-                )
-                .retry_after(1)
-            });
+            return Err(replicated_failure(&waiter));
         }
         ack["ack"] = json!("ReplicatedConfirmed");
         ack["replicated_through"] = json!(target.to_string());
     }
     Ok(Json(ack))
+}
+
+fn replicated_failure(waiter: &Server) -> ApiError {
+    if waiter.ha.role() == ha::Role::Fenced {
+        ApiError::new(
+            StatusCode::CONFLICT,
+            "fenced",
+            "this server was replaced by a newer primary; the batch is stored here but not on the replica",
+        )
+    } else {
+        ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "replication_timeout",
+            "the batch is durable on this server but the replica did not confirm it in time; resend it",
+        )
+        .retry_after(1)
+    }
 }
 
 #[derive(Deserialize)]

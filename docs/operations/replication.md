@@ -45,7 +45,8 @@ The server refuses to start with a combination that would create two primaries o
 
 ## Setting up a pair
 
-1. Add a token with the `replicate` scope and namespaces `["*"]` to the **replica's tokens file**. Managed tokens
+1. Add a token with the `replicate` scope and namespaces `["*"]` (required: a request with an epoch from any other
+   token is refused) to the **replica's tokens file**. Managed tokens
    (`POST /v1/admin/tokens`) can never carry `replicate`.
 2. Start the replica with `--replica`.
 3. Start the primary with `--replicate-to https://replica:7400` and `LATTICELOG_REPLICA_TOKEN=<that secret>`.
@@ -89,9 +90,17 @@ The replica applies each change in its own copy:
 
 - a namespace deleted on the primary is moved to the replica's own trash;
 - recovered namespaces come back;
-- purged namespaces are purged.
+- purged namespaces are purged;
+- a namespace deleted and purged between two pushes (so the push no longer names it) is deleted and purged too.
 
-The replica keeps its own job statuses and trash paths, and records the revision it applied (`applied_revision`).
+The primary purges a namespace only once the replica has applied its deletion: until then a purge (or the
+`purge_trash` job) answers `409 replica_behind`, and is retried. While the replica is unreachable, deleted namespaces
+stay in the primary's trash.
+
+Legal holds are applied first, so a namespace the primary still holds is never removed. Pushes are applied one at a
+time. If a namespace cannot be changed (a reader holds it open on Windows, for example), the replica applies the rest,
+answers `409 control_partially_applied` and does not advance its revision; the next push tries again. A namespace that
+was deleted on the primary is never reopened by replicated data. The replica keeps its own job statuses and trash paths, and records the revision it applied (`applied_revision`).
 
 ## Acknowledgements
 
@@ -158,9 +167,11 @@ and reports a critical `fenced` alert in the console overview. Reads keep workin
 5. When the old primary comes back, it is fenced: on its first contact with the promoted server, or at startup. To
    reuse it as the new replica:
    1. Stop it.
-   2. Run `latticelog-server ha rejoin --data <dir>`. This moves its `ns/` aside to `rejoined-<stamp>/` (nothing is
-      deleted). It prints, per namespace, how many records it holds that the replica had **not** confirmed
-      (`not_replicated`), and sets its role to `replica`.
+   2. Run `latticelog-server ha rejoin --data <dir>`. It refuses while a server holds the directory
+      (`data/server.lock`). It moves `ns/` aside to `rejoined-<stamp>/` (nothing is deleted). It prints, per
+      namespace, how many records it holds that the replica had **not** confirmed (`not_replicated`; a namespace
+      never replicated counts in full), writes the same report to `rejoined-<stamp>/REJOIN.json`, removes the managed
+      tokens (the new primary sends its own), and sets its role to `replica`.
    3. Start it with `--replica`. Restart the new primary with `--replicate-to` pointing at it: it sends everything
       again.
 6. If `not_replicated` is not zero, those records are in `rejoined-<stamp>/`. Read them with the usual tools and

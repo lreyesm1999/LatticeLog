@@ -80,7 +80,8 @@ impl Config {
 #[derive(Clone, Default)]
 pub struct Statuses {
     namespaces: Arc<Mutex<BTreeMap<String, Value>>>,
-    through: Arc<Mutex<HashMap<String, u64>>>,
+    /// Confirmed sequence per (namespace, store id): a namespace deleted and created again starts from zero.
+    through: Arc<Mutex<HashMap<(String, String), u64>>>,
     control: Arc<Mutex<Value>>,
     notify: Arc<tokio::sync::Notify>,
     worker: Arc<Mutex<Option<thread::Thread>>>,
@@ -100,12 +101,17 @@ impl Statuses {
         self.control.lock().expect("replica status").clone()
     }
 
+    /// The newest control-plane revision the replica accepted (applied, or already had).
+    pub fn control_applied(&self) -> Option<u64> {
+        self.control.lock().expect("replica status")["revision"].as_u64()
+    }
+
     /// True when a replication worker runs (this server was started with `--replicate-to`).
     pub fn active(&self) -> bool {
         self.worker.lock().expect("replica status").is_some()
     }
 
-    fn update(&self, ns: &str, checkpoint: u64, last: u64, error: Option<&str>) {
+    fn update(&self, ns: &str, store: &str, checkpoint: u64, last: u64, error: Option<&str>) {
         self.namespaces.lock().expect("replica status").insert(ns.into(), json!({
             "replicated_through": checkpoint.to_string(), "lag_records": last.saturating_sub(checkpoint),
             "state": if error.is_some() { "Failed" } else { "Running" }, "last_error": error,
@@ -113,24 +119,32 @@ impl Statuses {
         self.through
             .lock()
             .expect("replica status")
-            .insert(ns.into(), checkpoint);
+            .insert((ns.into(), store.into()), checkpoint);
         self.notify.notify_waiters();
     }
 
-    fn through(&self, ns: &str) -> u64 {
+    fn forget_except(&self, names: &std::collections::BTreeSet<String>) {
         self.through
             .lock()
             .expect("replica status")
-            .get(ns)
+            .retain(|(ns, _), _| names.contains(ns));
+    }
+
+    fn through(&self, ns: &str, store: &str) -> u64 {
+        self.through
+            .lock()
+            .expect("replica status")
+            .get(&(ns.to_owned(), store.to_owned()))
             .copied()
             .unwrap_or(0)
     }
 
-    /// Waits until the replica confirmed `ns` through sequence `target` of this server's store, at most `timeout`;
-    /// stops early when `abandon` says so (this server was fenced).
+    /// Waits until the replica confirmed `ns` through sequence `target` of this server's store `store`, at most
+    /// `timeout`; stops early when `abandon` says so (this server was fenced).
     pub async fn wait_replicated(
         &self,
         ns: &str,
+        store: &str,
         target: u64,
         timeout: Duration,
         abandon: impl Fn() -> bool,
@@ -143,14 +157,14 @@ impl Statuses {
             let notified = self.notify.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
-            if self.through(ns) >= target {
+            if self.through(ns, store) >= target {
                 return true;
             }
             if abandon() {
                 return false;
             }
             if tokio::time::timeout_at(deadline, notified).await.is_err() {
-                return self.through(ns) >= target;
+                return self.through(ns, store) >= target;
             }
         }
     }
@@ -188,6 +202,7 @@ impl Drop for Worker {
 }
 
 struct CursorState {
+    store: String,
     path: PathBuf,
     through: u64,
     retry_at: Instant,
@@ -218,6 +233,10 @@ fn listen(server: Arc<Server>, config: Config, stop: Arc<AtomicBool>) {
         control.sync(&server, &agent, &config);
         let mut busy = false;
         if let Ok(names) = server.list_all() {
+            // A namespace gone from disk (deleted, purged) forgets its cursor: if a store comes back under the
+            // name, even restored from a backup with the same store id, it is sent from its own cursor file.
+            states.retain(|ns, _| names.contains(ns));
+            server.replication.forget_except(&names);
             for ns in names {
                 if stop.load(Ordering::Acquire) {
                     break;
@@ -225,12 +244,20 @@ fn listen(server: Arc<Server>, config: Config, stop: Arc<AtomicBool>) {
                 let Ok(namespace) = server.open(&ns, false) else {
                     continue;
                 };
+                if states
+                    .get(&ns)
+                    .is_some_and(|state: &CursorState| state.store != namespace.store_id)
+                {
+                    // Deleted and created again: a new store, whose cursor starts over.
+                    states.remove(&ns);
+                }
                 let state = states.entry(ns.clone()).or_insert_with(|| {
                     let path = server
                         .store_path(&ns)
                         .join(format!("RUST-FORWARD-{}.json", config.key));
                     let through = load(&path, &namespace.store_id);
                     CursorState {
+                        store: namespace.store_id.clone(),
                         path,
                         through,
                         retry_at: Instant::now(),
@@ -246,7 +273,9 @@ fn listen(server: Arc<Server>, config: Config, stop: Arc<AtomicBool>) {
                     Ok(()) => {
                         state.failures = 0;
                         busy |= state.through > before && state.through < last;
-                        server.replication.update(&ns, state.through, last, None);
+                        server
+                            .replication
+                            .update(&ns, &state.store, state.through, last, None);
                     }
                     Err(error) => {
                         if let Some(epoch) = fenced_by(&error) {
@@ -257,6 +286,7 @@ fn listen(server: Arc<Server>, config: Config, stop: Arc<AtomicBool>) {
                             Instant::now() + Duration::from_millis(200 * (1 << state.failures));
                         server.replication.update(
                             &ns,
+                            &state.store,
                             state.through,
                             last,
                             Some(&error.to_string()),

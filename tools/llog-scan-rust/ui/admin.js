@@ -421,12 +421,16 @@ function restoreDialog(from, backup, local = true, remote = false) {
     local ? h("option", { value: "local", text: "Local copy" }) : null,
     remote ? h("option", { value: "remote", text: "Remote copy (downloaded, every SHA-256 checked)" }) : null);
   const go = h("button", { type: "button", class: "primary" }, "Restore");
+  // On a server that encrypts its backups, a backup that is not encrypted cannot have its manifest authenticated.
+  const plain = adm.me.features.encrypted_backups ? h("input", { type: "checkbox", "aria-label": "Accept a backup that is not encrypted" }) : null;
   const d = dialog("Restore a backup", h("div", { class: "adm-form" },
     h("p", { text: `Backup ${backup} of ${from} is verified, then copied in as a new namespace. An existing namespace is never overwritten: delete it first to restore under its own name.` }),
-    field("Restore as", target), field("Restore from", source)), [h("button", { type: "button", class: "ghost", onclick: () => d.close() }, "Cancel"), go]);
+    field("Restore as", target), field("Restore from", source),
+    plain ? field("Accept a backup that is not encrypted (its manifest cannot be authenticated)", plain) : null), [h("button", { type: "button", class: "ghost", onclick: () => d.close() }, "Cancel"), go]);
   go.addEventListener("click", () => {
     const ns = target.value.trim();
     const query = source.value === "remote" ? { ns, from, backup, confirm: ns, source: "remote" } : { ns, from, backup, confirm: ns };
+    if (plain && plain.checked) query.allow_plaintext = "true";
     d.close();
     confirmTyped("Restore", `${ns} is created from the backup.`, ns, "Restore", () => act("Backup restored", () => adminApi("POST", "/v1/admin/namespace/restore", query)));
   });
@@ -497,7 +501,7 @@ async function renderStorage() {
       statCard("Hot (local disk)", bytes(o.namespaces.bytes), o.storage.hot.disk_free === null ? "" : `${bytes(o.storage.hot.disk_free)} free`),
       statCard("Archive directory", adm.me.features.archive ? "Configured" : "Off", "retention copies segments here first", adm.me.features.archive ? "" : "warn"),
       statCard("Backups", adm.me.features.backups ? "Configured" : "Off", "see Backup & recovery", adm.me.features.backups ? "" : "warn"),
-      statCard("Remote copies (S3)", remote ? "Configured" : "Off", remote ? remote.location : "start the server with --remote-backup", remote ? "" : "warn")),
+      statCard("Remote copies (S3)", remote ? "Configured" : "Off", remote ? (remote.location || "set by the server administrator") : "start the server with --remote-backup", remote ? "" : "warn")),
     live.length ? bars : h("div", { class: "card adm-empty muted", text: "No data stored yet." }),
     notAvailable("Warm and cold tiers (S3-compatible object storage)", "Not implemented. Archived segments are kept in the archive directory (and copied to the remote target when one is configured) and can be read with the command-line tools, but the server does not query them. The design is in docs/enterprise."));
 }
@@ -548,7 +552,7 @@ async function renderSecurity() {
       statCard("Expiring tokens", num(active.filter((t) => t.expires).length), "have an expiry date"),
       statCard("Your token", adm.me.id, `${adm.me.scopes.join(", ")} · ${adm.me.global ? "every namespace" : adm.me.namespaces.join(", ")}`),
       statCard("Backup and archive encryption", enc.backups_and_archives ? "On" : "Off",
-        enc.backups_and_archives ? `XChaCha20-Poly1305 · key ${enc.key_id}${enc.keys > 1 ? ` · ${enc.keys - 1} older key(s) for reading` : ""}` : "start the server with --encryption-key-file",
+        enc.backups_and_archives ? `XChaCha20-Poly1305${enc.key_id ? ` · key ${enc.key_id}` : ""}${enc.keys > 1 ? ` · ${enc.keys - 1} older key(s) for reading` : ""}` : "start the server with --encryption-key-file",
         enc.backups_and_archives ? "" : "warn")),
     notAvailable("Encryption of live data", "Not implemented. Segments and indexes in the data directory are stored unencrypted: protect it with disk encryption and file permissions. Backups and retention archives are encrypted when the server has a key file. The design for live data is in ADR-0015."),
     form_);

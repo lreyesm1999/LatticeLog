@@ -353,6 +353,9 @@ pub fn sync_parent(path: &Path) -> io::Result<()> {
 /// Parses `90s`, `15m`, `1.5h`, `30d` or `2w` into nanoseconds.
 pub fn duration(text: &str) -> Option<i64> {
     let text = text.trim();
+    if !text.is_ascii() {
+        return None; // the unit is one ASCII letter; slicing below must stay on a character boundary
+    }
     let split = text.len().checked_sub(1)?;
     let (number, unit) = text.split_at(split);
     let number: f64 = number
@@ -368,12 +371,35 @@ pub fn duration(text: &str) -> Option<i64> {
         _ => return None,
     };
     let value = number * unit;
-    (value >= 1.0 && value < i64::MAX as f64).then_some(value as i64)
+    // At most 100 years: added to the current time it stays far inside an i64 of nanoseconds.
+    const LIMIT: f64 = 100.0 * 365.25 * 86400e9;
+    (1.0..=LIMIT).contains(&value).then_some(value as i64)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn durations_never_panic_or_overflow() {
+        assert_eq!(duration("90s"), Some(90_000_000_000));
+        assert_eq!(duration("1.5h"), Some(5_400_000_000_000));
+        // A multibyte last character once panicked inside a lock (finding of the phase 5 review).
+        for text in ["1é", "é", "1日", "", "s", "-1d", "NaNd", "infd"] {
+            assert_eq!(duration(text), None, "{text:?}");
+        }
+        assert!(duration("5200w").is_some(), "100 years is accepted");
+        assert_eq!(
+            duration("15000w"),
+            None,
+            "beyond 100 years would overflow when added to now"
+        );
+        assert!(
+            super::super::now_nanos()
+                .checked_add(duration("5200w").unwrap())
+                .is_some()
+        );
+    }
 
     #[test]
     fn updates_are_atomic_and_survive_a_reopen() {

@@ -18,7 +18,7 @@ pub const USAGE: &str = "usage: latticelog-server admin <command> [--server <url
               [--every 6h | --cron \"30 2 * * *\"] [--keep N] [--dry-run] [--max-retries N] [--disabled]
               [--remote (restore_test from the remote copy)] [--deep (verify_backups: hash remote objects)]
   backups list <ns> | create <ns> | verify <ns> <backup> [--remote [--deep]]
-          restore <ns> <backup> --confirm <ns> [--from <ns>] [--remote]
+          restore <ns> <backup> --confirm <ns> [--from <ns>] [--remote] [--allow-plaintext]
   retention <ns> [--dry-run]
   ha status | promote --confirm promote   (promote: this replica becomes the primary; the old one is refused)
   settings show | set [--require-explicit true|false] [--default-retention-age 30d] [--default-retention-mb n]
@@ -37,6 +37,7 @@ const FLAGS: &[&str] = &[
     "clear-default-retention",
     "remote",
     "deep",
+    "allow-plaintext",
 ];
 
 struct Args {
@@ -440,6 +441,14 @@ pub fn run(items: impl Iterator<Item = String>) -> io::Result<()> {
                             "local"
                         },
                     ),
+                    (
+                        "allow_plaintext",
+                        if args.has("allow-plaintext") {
+                            "true"
+                        } else {
+                            "false"
+                        },
+                    ),
                 ],
                 None,
             )?
@@ -511,7 +520,18 @@ fn keyring(key_file: Option<&Path>) -> io::Result<Option<super::crypt::Keyring>>
 /// the system's temporary directory and removed.
 pub fn verify_backup(dir: &Path, key_file: Option<&Path>) -> io::Result<()> {
     let keys = keyring(key_file)?;
-    let work = std::env::temp_dir().join(format!("latticelog-verify-{}", std::process::id()));
+    // A new directory with an unpredictable name, readable by this user only: it holds decrypted segments.
+    let work = std::env::temp_dir().join(format!(
+        "latticelog-verify-{}",
+        super::hex(&super::new_key()?[..8])
+    ));
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(&work)?;
     let result = super::backups::verify(dir, keys.as_ref(), &work);
     let _ = std::fs::remove_dir_all(&work);
     let result = result?;
@@ -535,19 +555,39 @@ pub fn restore(
     ns: &str,
     key_file: Option<&Path>,
     remote: Option<(&str, &str)>,
+    allow_plaintext: bool,
 ) -> io::Result<()> {
+    // Offline only: a running server on the same directory would not see the restored store, or would race it.
+    let _stopped = super::lock_data(data)?;
     if let Some((target, from)) = remote {
         let target = super::remote::Target::from_env(target)?;
         let name = backup.to_string_lossy().into_owned();
+        if !super::valid_namespace(from) || !super::remote::safe_path(&name) || name.contains('/') {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "--from must be a namespace name and --backup a backup name",
+            ));
+        }
         let work = data.join("ops").join("work");
         std::fs::create_dir_all(&work)?;
         let dir = work.join(format!("remote-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let result = super::remote::download(&target, from, &name, &dir)
-            .and_then(|()| restore(&dir, data, ns, key_file, None));
+            .and_then(|()| restore_unlocked(&dir, data, ns, key_file, Some(from), allow_plaintext));
         let _ = std::fs::remove_dir_all(&dir);
         return result;
     }
+    restore_unlocked(backup, data, ns, key_file, None, allow_plaintext)
+}
+
+fn restore_unlocked(
+    backup: &Path,
+    data: &Path,
+    ns: &str,
+    key_file: Option<&Path>,
+    from: Option<&str>,
+    allow_plaintext: bool,
+) -> io::Result<()> {
     let keys = keyring(key_file)?;
     if !super::valid_namespace(ns) {
         return Err(io::Error::other("invalid namespace"));
@@ -555,8 +595,12 @@ pub fn restore(
     let target = data.join("ns").join(ns.replace('/', "~"));
     std::fs::create_dir_all(data.join("ns"))?;
     let work = data.join("ops").join("work");
-    let result =
-        super::backups::restore_into(backup, &target, keys.as_ref(), &work).map_err(api_error)?;
+    let expect = super::backups::Expect {
+        namespace: from,
+        allow_plaintext,
+    };
+    let result = super::backups::restore_into(backup, &target, keys.as_ref(), &work, expect)
+        .map_err(api_error)?;
     println!(
         "{}",
         serde_json::to_string_pretty(

@@ -125,18 +125,18 @@ replication status are for administrators of `*` only.
 | `GET /v1/admin/overview` | — | health, ingest rate (last minute), namespaces, disk, replication, alerts, latest job runs |
 | `GET /v1/admin/namespaces` | — | every reachable namespace with state, configuration and usage (records, bytes, segments, producers, quota use) |
 | `POST /v1/admin/namespaces` | `{name, description?, labels?, quota?, retention?, legal_hold?}` | creates a namespace (adopts an existing store with that name) |
-| `GET`/`PATCH /v1/admin/namespace?ns=` | `{description?, labels?, quota?: {max_mb?, records_per_second?}, retention?: {max_age?, max_mb?, archive?}, clear_retention?, legal_hold?}` | reads / changes one namespace |
+| `GET`/`PATCH /v1/admin/namespace?ns=` | `{description?, labels?, quota?: {max_mb?, records_per_second?}, retention?: {max_age?, max_mb?, archive?}, clear_retention?, legal_hold?}` | reads / changes one namespace. Only `*` administrators may raise or remove a quota or lift a legal hold (403 `forbidden`); others may only tighten |
 | `POST /v1/admin/namespace/disable`, `/enable` | `ns` | a disabled namespace refuses ingestion (403 `namespace_disabled`); reads keep working |
 | `POST /v1/admin/namespace/delete` | `ns`, `confirm=<ns>` | 428 without the confirmation; 409 `legal_hold`. Closes the store and moves it to `data/trash/`; ingestion answers 410 `namespace_deleted` |
 | `POST /v1/admin/namespace/recover` | `ns` | moves it back from the trash |
-| `POST /v1/admin/namespace/purge` | `ns`, `confirm=<ns>` | removes a deleted namespace for good (also the `purge_trash` job after `trash_days`) |
-| `POST /v1/admin/namespace/restore` | `ns`, `backup`, `from` (default `ns`), `confirm=<ns>`, `source` (`local` \| `remote`) | verifies a backup and restores it as `ns`, which must not exist; `source=remote` downloads it first (every SHA-256 checked; a mismatch is 502 and creates nothing) |
+| `POST /v1/admin/namespace/purge` | `ns`, `confirm=<ns>` | removes a deleted namespace for good (also the `purge_trash` job after `trash_days`). On a primary, 409 `replica_behind` until the replica has applied the deletion |
+| `POST /v1/admin/namespace/restore` | `ns`, `backup`, `from` (default `ns`), `confirm=<ns>`, `source` (`local` \| `remote`) | verifies a backup and restores it as `ns`, which must not exist; `source=remote` downloads it first (every SHA-256 checked, no object larger than its manifest says; a mismatch is 502 and creates nothing). 409 `plaintext_backup` for an unencrypted backup on a server with a key unless `allow_plaintext=true`; a backup whose manifest names another namespace than `from` is refused |
 | `GET`/`POST /v1/admin/tokens` | `{scopes, namespaces, producers?, records_per_second?, expires_in?, description?}` | lists / issues a managed token. The secret (`llog_…`) is in the creation response only |
 | `POST /v1/admin/tokens/{id}/revoke` | — | the token stops working at once (409 for tokens of the tokens file) |
 | `POST /v1/admin/tokens/{id}/rotate` | `{grace?: "1h"}` | issues a new secret with the same rights; the old one stops now or after `grace` |
 | `GET`/`PUT /v1/admin/settings` | `{require_explicit_namespaces, default_retention, min_free_mb, trash_days, max_concurrent_jobs}` | server-wide settings (`*` administrators) |
 | `GET /v1/admin/audit` | `limit` | newest audit entries; a line whose CRC does not match is returned as `{"tampered": true}` |
-| `GET`/`POST /v1/admin/jobs` | `{kind, namespace ("*" = all in the creator's scope), every? \| cron?, enabled?, max_retries?, options?}` | lists / creates scheduled jobs (`retention`, `verify`, `backup` (`keep`), `verify_backups`, `restore_test`, `compact` (`policy`, `target_mb`), `purge_trash`) |
+| `GET`/`POST /v1/admin/jobs` | `{kind, namespace ("*" = all in the creator's scope), every? \| cron?, enabled?, max_retries?, options?}` | lists / creates scheduled jobs (`retention`, `verify`, `backup` (`keep`; not applied under legal hold: `pruning_skipped: "legal_hold"`), `verify_backups`, `restore_test`, `compact` (`policy`, `target_mb`), `purge_trash`). A job runs with its creator's rights; once a managed creator is revoked or expired (following rotations) its runs fail with `creator_revoked`. Runs of deleted jobs are listed to `*` administrators only |
 | `PATCH`/`DELETE /v1/admin/jobs/{id}` | `{enabled?, every?, cron?, max_retries?, options?}` | changes / removes a job (409 while it runs) |
 | `POST /v1/admin/jobs/{id}/run`, `/cancel` | — | runs now; cancel stops a running job before its next namespace, or drops a pending retry |
 | `GET /v1/admin/runs` | `job`, `limit` | run history (`ops/runs.jsonl`): started, succeeded, failed, cancelled, interrupted |
@@ -147,8 +147,10 @@ replication status are for administrators of `*` only.
 `LATTICELOG_ENCRYPTION_KEY_FILE`; ADR-0015). Every backup file except `BACKUP.json` is written as `<name>.enc`
 (XChaCha20-Poly1305 in STREAM, 64 KiB chunks), and `BACKUP.json` gains `encryption: {algorithm, key_id}` and, per
 segment, `plain_bytes`, `plain_sha256` and `footer_crc`. Archived segments and the archive's `STORE.json` are
-encrypted the same way, and their `ARCHIVE.jsonl` lines carry `key_id` and `plain_sha256`. Restoring an encrypted
-backup without its key is refused with 409 `encryption_key_missing`. `whoami.features.encrypted_backups` and
+encrypted the same way, and their `ARCHIVE.jsonl` lines carry `key_id` and `plain_sha256`. An encrypted backup also
+holds `BACKUP.json.enc`, its manifest encrypted with the same key; verify with the key requires it to match
+`BACKUP.json` (`manifest_authenticated`). Restoring an encrypted backup without its key is refused with 409
+`encryption_key_missing`. `whoami.features.encrypted_backups` and
 `overview.storage.encryption` (`backups_and_archives`, `key_id`, `keys`, `live_data: false`) report the state. Live
 data is not encrypted.
 
@@ -164,7 +166,8 @@ without it is incomplete and neither listed nor restored. Retention archives are
 counts as archived only when its upload succeeded. Job options: `restore_test` `source: "remote"` (downloads the
 newest remote backup; `restore_seconds` includes the download), `verify_backups` `deep: true` (also checks remote
 copies, which it always lists). `whoami.features.remote_backups` and `overview.storage.remote` (`target`, `location`,
-`sweep_grace_seconds`) report the target. Configuration comes from the environment: `LATTICELOG_S3_ENDPOINT` (any
+`sweep_grace_seconds`) report the target to `*` administrators (others see neither the target nor `key_id`). Paths
+in `FILES.json` are limited to `[A-Za-z0-9._-]` segments. Configuration comes from the environment: `LATTICELOG_S3_ENDPOINT` (any
 S3-compatible endpoint; path-style addressing), `LATTICELOG_S3_REGION`/`AWS_REGION`, `LATTICELOG_S3_PATH_STYLE`,
 `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `LATTICELOG_S3_SWEEP_GRACE` (default `24h`).
 Requests are signed with AWS Signature Version 4, with the SHA-256 of each payload; credentials never appear in
@@ -178,6 +181,9 @@ responses, errors or the audit log.
   - `epoch`, `applied_revision`, `promoted_at`, `fenced_at` and `fenced_by_epoch`.
 - Replication requests (ingest and control) carry `LatticeLog-Epoch` and need a token with the scope `replicate`.
   - That scope is accepted in the tokens file only, and a managed token can never carry it.
+  - The token must cover every namespace (`*`) when the header is present; the token is checked before the epoch is
+    looked at, so an unauthenticated request never moves it.
+  - Epochs are at most 2^53 (400 `invalid_epoch` above it); a promotion that would pass it is refused.
   - A server answers an older epoch with 409 `stale_epoch` and adopts a newer one.
 - A replica answers producers with 409 `not_primary`. It answers admin changes with 409 `not_primary` too, except
   `ha/…`, `backups/verify`, `verify`, `erase`, `retention` and `compact`, which act on its own copy.
@@ -187,7 +193,7 @@ responses, errors or the audit log.
 | endpoint | body / parameters | effect |
 |---|---|---|
 | `GET /v1/ha/status` | `replicate` or admin token | `role`, `epoch`, `applied_revision`, `promoted_at`, `fenced_at`, `fenced_by_epoch` |
-| `POST /v1/ha/control` | `replicate` token (tokens file, `*`); `{epoch, revision, state}` | the primary's control plane; a replica applies it (namespace deletion, recovery and purge in its own copy) and answers `{applied, epoch, revision}` |
+| `POST /v1/ha/control` | `replicate` token (tokens file, `*`); `{epoch, revision, state}` | the primary's control plane; a replica applies it (namespace deletion, recovery and purge in its own copy, including a namespace deleted and purged between two pushes) and answers `{applied, epoch, revision}`. One apply runs at a time; if some namespace could not be changed it answers 409 `control_partially_applied` and keeps its revision, so the next push retries |
 | `GET /v1/admin/ha` | `*` administrators | the status above plus `replication` (per namespace), `control` (last push: revision, time, error) and `replicated_ack_timeout_seconds` |
 | `POST /v1/admin/ha/promote` | `confirm=promote` (428 without it); `*` administrators | a replica becomes the primary with the next epoch (409 `not_replica` otherwise); audited as `ha.promote` |
 
@@ -199,9 +205,11 @@ responses, errors or the audit log.
 - 409 `fenced`.
 
 `whoami.features.ha_role` reports the role. `overview.alerts` gains `fenced` (critical) and
-`control_replication_failed` (warning). Offline: `latticelog-server ha rejoin --data <dir>`.
+`control_replication_failed` (warning). Offline: `latticelog-server ha rejoin --data <dir>` (refused while a server
+holds `data/server.lock`; writes `REJOIN.json` into the set-aside copy).
 
-Ingestion checks, in this order and only when configured: the namespace state, `require_explicit_namespaces` (404
+Ingestion checks, in this order and only when configured: the namespace state (a namespace that is deleted, or being
+deleted, answers 410 `namespace_deleted` and is never reopened), `require_explicit_namespaces` (404
 `namespace_not_found`), the namespace rate quota (429 `namespace_rate_limited`), and the storage quota (507
 `quota_exceeded`, checked against a size refreshed every 5 s, so a namespace can exceed it by what arrives in that
 time).

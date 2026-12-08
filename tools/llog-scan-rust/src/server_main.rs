@@ -7,7 +7,7 @@ use std::{
     path::PathBuf,
 };
 
-const USAGE: &str = "usage: latticelog-server [serve] --data <path> --tokens <path> [--listen <url>] [--cert <pfx>] [--backup-dir <path>] [--archive-dir <path>] [--encryption-key-file <path>] [--remote-backup s3://bucket/prefix] [--metrics-anonymous] [--replicate-to <url> [--replicated-ack-timeout 10s] | --replica] [--allow-insecure-http] [--max-readers 8]\n       latticelog-server hash-token <secret>\n       latticelog-server admin <command> ...   (latticelog-server admin help)\n       latticelog-server verify-backup <backup-dir> [--key-file <path>]\n       latticelog-server restore --backup <backup-dir> --data <data-dir> --ns <namespace> [--key-file <path>]\n       latticelog-server restore --remote-backup s3://bucket/prefix --backup <name> [--from <namespace>] --data <data-dir> --ns <namespace> [--key-file <path>]\n       latticelog-server keygen <key-file> [--rotate]\n       latticelog-server ha rejoin --data <data-dir>   (server stopped: a replaced primary becomes an empty replica)\n       latticelog-server decrypt --key-file <path> <encrypted-file> <output-file>\n       latticelog-server remote check [--create-bucket] | list <namespace>   [--remote-backup s3://bucket/prefix]\n(environment: LATTICELOG_ENCRYPTION_KEY_FILE; LATTICELOG_REMOTE_BACKUP, LATTICELOG_S3_ENDPOINT, LATTICELOG_S3_REGION,\n LATTICELOG_S3_PATH_STYLE, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN)";
+const USAGE: &str = "usage: latticelog-server [serve] --data <path> --tokens <path> [--listen <url>] [--cert <pfx>] [--backup-dir <path>] [--archive-dir <path>] [--encryption-key-file <path>] [--remote-backup s3://bucket/prefix] [--metrics-anonymous] [--replicate-to <url> [--replicated-ack-timeout 10s] | --replica] [--allow-insecure-http] [--max-readers 8]\n       latticelog-server hash-token <secret>\n       latticelog-server admin <command> ...   (latticelog-server admin help)\n       latticelog-server verify-backup <backup-dir> [--key-file <path>]\n       latticelog-server restore --backup <backup-dir> --data <data-dir> --ns <namespace> [--key-file <path>] [--allow-plaintext]\n       latticelog-server restore --remote-backup s3://bucket/prefix --backup <name> [--from <namespace>] --data <data-dir> --ns <namespace> [--key-file <path>] [--allow-plaintext]\n       latticelog-server keygen <key-file> [--rotate]\n       latticelog-server ha rejoin --data <data-dir>   (server stopped: a replaced primary becomes an empty replica)\n       latticelog-server decrypt --key-file <path> <encrypted-file> <output-file>\n       latticelog-server remote check [--create-bucket] | list <namespace>   [--remote-backup s3://bucket/prefix]\n(environment: LATTICELOG_ENCRYPTION_KEY_FILE; LATTICELOG_REMOTE_BACKUP, LATTICELOG_S3_ENDPOINT, LATTICELOG_S3_REGION,\n LATTICELOG_S3_PATH_STYLE, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN)";
 
 fn main() -> io::Result<()> {
     let mut args = env::args_os().skip(1).peekable();
@@ -87,9 +87,10 @@ fn main() -> io::Result<()> {
     if args.peek().is_some_and(|arg| arg == "restore") {
         args.next();
         let (mut backup, mut data, mut ns, mut key) = (None, None, None, key_file_env());
-        let (mut remote, mut from) = (None, None);
+        let (mut remote, mut from, mut allow_plaintext) = (None, None, false);
         while let Some(arg) = args.next() {
             match arg.to_str() {
+                Some("--allow-plaintext") => allow_plaintext = true,
                 Some("--remote-backup") => remote = Some(string_arg(&mut args)?),
                 Some("--from") => from = Some(string_arg(&mut args)?),
                 Some("--key-file") => key = Some(PathBuf::from(args.next().ok_or_else(input)?)),
@@ -107,6 +108,7 @@ fn main() -> io::Result<()> {
             &ns,
             key.as_deref(),
             remote.as_deref().map(|target| (target, from.as_str())),
+            allow_plaintext,
         );
     }
     if args.peek().is_some_and(|arg| arg == "serve") {

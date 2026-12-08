@@ -460,8 +460,14 @@ impl Remote {
         Ok(Some(size))
     }
 
-    /// Streams an object into `output`; returns its length and SHA-256.
-    pub fn get_to(&self, key: &str, output: &mut dyn Write) -> io::Result<(u64, String)> {
+    /// Streams an object into `output`; returns its length and SHA-256. Fails as soon as more than `limit` bytes
+    /// arrive, so a remote that sends more than the manifest says cannot fill the disk.
+    pub fn get_to(
+        &self,
+        key: &str,
+        output: &mut dyn Write,
+        limit: u64,
+    ) -> io::Result<(u64, String)> {
         let response = self.request(
             "GET",
             key,
@@ -478,9 +484,17 @@ impl Remote {
             if read == 0 {
                 break;
             }
+            total += read as u64;
+            if total > limit {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!(
+                        "download of {key}: larger than the {limit} bytes its manifest declares"
+                    ),
+                ));
+            }
             hash.update(&buffer[..read]);
             output.write_all(&buffer[..read])?;
-            total += read as u64;
         }
         output.flush()?;
         Ok((total, super::hex(&hash.finalize())))

@@ -1386,6 +1386,40 @@ fn backups_are_copied_to_s3_restored_from_it_and_repaired() {
     );
     let (status, _) = server.call("GET", "/v1/admin/namespace?ns=shop-bad", ROOT, None);
     assert_eq!(status, 404, "a refused restore leaves nothing behind");
+    // A remote that sends more than the manifest declares is cut off, instead of filling the disk.
+    let mut larger = bytes.clone();
+    larger.extend(std::iter::repeat_n(0u8, 4 << 20));
+    assert_eq!(lab.filer("PUT", &object, &larger).0, 201);
+    let restore_bad = || {
+        server.call(
+            "POST",
+            &format!("/v1/admin/namespace/restore?ns=shop-bad&from={ns}&backup={b2}&confirm=shop-bad&source=remote"),
+            ROOT,
+            None,
+        )
+    };
+    let (status, refused) = restore_bad();
+    assert_eq!(status, 502, "{refused}");
+    assert!(
+        refused["message"].as_str().unwrap().contains("larger than"),
+        "{refused}"
+    );
+    // A manifest naming a path outside the restore directory (here a Windows drive prefix) is refused.
+    let files_key = format!("{stored}/backups/{b2}/FILES.json");
+    let (_, original_files) = lab.filer("GET", &files_key, b"");
+    let mut hostile: Value = serde_json::from_slice(&original_files).unwrap();
+    hostile["files"][0]["path"] = json!("C:evil.dll");
+    assert_eq!(
+        lab.filer("PUT", &files_key, hostile.to_string().as_bytes())
+            .0,
+        201
+    );
+    let (status, refused) = restore_bad();
+    assert_ne!(status, 200, "{refused}");
+    assert!(refused.to_string().contains("invalid entry"), "{refused}");
+    assert_eq!(lab.filer("PUT", &files_key, &original_files).0, 201);
+    let (status, _) = server.call("GET", "/v1/admin/namespace?ns=shop-bad", ROOT, None);
+    assert_eq!(status, 404, "a refused restore leaves nothing behind");
     assert_eq!(lab.filer("DELETE", &object, b"").0, 204);
     let checked = verify(&server, &b2, false);
     assert!(
@@ -1715,9 +1749,16 @@ fn a_replica_follows_its_primary_and_promotion_fences_the_old_one() {
     assert_eq!(replica.ingest(ROOT, "shop", 1, 51, 10).0, 200);
 
     // The old primary is still running. A replicated acknowledgement can no longer succeed there: the promoted
-    // server refuses epoch 1, and the old primary fences itself.
+    // server refuses epoch 1, and the old primary fences itself. Depending on whether it learned of the promotion
+    // before this batch (its control-plane heartbeat may have reached the promoted server first), the batch is
+    // stored and reported by `rejoin` below, or refused before anything was stored.
     let (status, text) = primary.ingest_ack(ROOT, "shop", 1, 51, 20, "replicated");
-    assert_ne!(status, 200, "{text}");
+    assert_eq!(
+        (status, body(&text)["error"].clone()),
+        (409, json!("fenced")),
+        "{text}"
+    );
+    let stored_after_promotion = if text.contains("stored here") { 20 } else { 0 };
     eventually("the old primary is fenced", || {
         role(&primary)["role"] == "fenced"
     });
@@ -1760,7 +1801,7 @@ fn a_replica_follows_its_primary_and_promotion_fences_the_old_one() {
         .unwrap()
         .clone();
     assert_eq!(
-        shop["not_replicated"], 20,
+        shop["not_replicated"], stored_after_promotion,
         "the batch the old primary stored after the promotion is reported: {report}"
     );
     replica.stop();
@@ -1787,6 +1828,8 @@ fn replicated_acknowledgements_survive_the_primary_being_killed() {
     let (primary, replica) = start_pair(&p_dir.0, &r_dir.0, "5s");
     let address = primary.address.clone();
     // A producer sends batches of 20 with `replicated` until the primary disappears; it counts what was confirmed.
+    let progress = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let seen = progress.clone();
     let producer = thread::spawn(move || {
         let mut confirmed = 0u64;
         let mut first = 1;
@@ -1797,13 +1840,18 @@ fn replicated_acknowledgements_survive_the_primary_being_killed() {
                 assert_eq!(body(&text)["ack"], "ReplicatedConfirmed", "{text}");
                 confirmed = first + 19;
                 first += 20;
+                seen.store(confirmed, std::sync::atomic::Ordering::Release);
             } else if status != 503 {
                 panic!("unexpected answer {status}: {text}");
             }
         }
         confirmed
     });
-    thread::sleep(Duration::from_millis(1500));
+    // Killed mid-stream, once the producer is well under way (how long that takes depends on the machine's load).
+    eventually("the producer confirms 100 records", || {
+        progress.load(std::sync::atomic::Ordering::Acquire) >= 100
+    });
+    thread::sleep(Duration::from_millis(300));
     primary.kill();
     let confirmed = producer.join().unwrap();
     assert!(confirmed >= 100, "the producer got going: {confirmed}");
@@ -1835,6 +1883,27 @@ fn replicated_acknowledgements_survive_the_primary_being_killed() {
     assert_eq!(status, 409);
     let (status, _) = primary.ingest_ack(ROOT, "other", 2, 11, 5, "replicated");
     assert_eq!(status, 409);
+    // What it took while the replica was down never reached the replica: `rejoin` reports exactly those 10.
+    primary.stop();
+    let output = Command::new(env!("CARGO_BIN_EXE_latticelog-server"))
+        .args(["ha", "rejoin", "--data"])
+        .arg(p_dir.0.join("data"))
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let other = report["namespaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|ns| ns["store"] == "other")
+        .cloned()
+        .unwrap_or_else(|| panic!("{report}"));
+    assert_eq!(other["not_replicated"], 10, "{report}");
+    assert!(p_dir.0.join("data").read_dir().unwrap().any(|entry| {
+        let path = entry.unwrap().path();
+        path.join("REJOIN.json").is_file() && path.join("ns/other").is_dir()
+    }));
 
     // Without a replica, `replicated` is refused instead of waiting.
     let alone = Dir::new("ha-alone");
@@ -1845,4 +1914,718 @@ fn replicated_acknowledgements_survive_the_primary_being_killed() {
         (409, json!("replication_not_configured")),
         "{text}"
     );
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Upgrade from the previous release. Runs only with `LATTICELOG_OLD_SERVER`, the path of a `latticelog-server` built
+// from the previous tag (CI builds v0.3.0-alpha.2); see `tests/upgrade/README.md`.
+
+/// The previous release's server on `root`, with only the flags it knows.
+fn start_old(binary: &Path, root: &Path, extra: &[&str], envs: &[(&str, &str)]) -> Server {
+    let mut process = Command::new(binary)
+        .arg("serve")
+        .arg("--data")
+        .arg(root.join("data"))
+        .arg("--tokens")
+        .arg(root.join("tokens.json"))
+        .arg("--backup-dir")
+        .arg(root.join("backups"))
+        .args(["--listen", "http://127.0.0.1:0", "--stdin-shutdown"])
+        .args(extra)
+        .envs(envs.iter().copied())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(process.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let address = line
+        .trim()
+        .strip_prefix("http://")
+        .unwrap_or_else(|| panic!("the previous server did not start: {line:?}"))
+        .trim_end_matches('/')
+        .to_owned();
+    let stdin = process.stdin.take();
+    Server {
+        process,
+        stdin,
+        address,
+    }
+}
+
+/// Records in `ns` as the read API counts them (an endpoint both releases have).
+fn counted(server: &Server, token: &str, ns: &str) -> u64 {
+    let (status, stats) = server.call("GET", &format!("/v1/stats?ns={ns}"), token, None);
+    if status == 404 {
+        return 0; // not created yet (a replica that has not caught up)
+    }
+    assert_eq!(status, 200, "{stats}");
+    stats["total"].as_u64().unwrap_or_else(|| panic!("{stats}"))
+}
+
+#[test]
+fn data_tokens_and_a_replica_of_the_previous_release_keep_working() {
+    let Some(old) = std::env::var_os("LATTICELOG_OLD_SERVER").map(PathBuf::from) else {
+        eprintln!("skipped: LATTICELOG_OLD_SERVER is not set");
+        return;
+    };
+    let (p_dir, r_dir) = (Dir::new("upgrade-primary"), Dir::new("upgrade-replica"));
+    // The tokens file of the previous release: no `replicate` scope, which it would refuse.
+    let tokens = json!({"tokens": [
+        {"id": "root", "sha256": sha256(ROOT), "scopes": ["read", "ingest", "admin"], "namespaces": ["*"]},
+        {"id": "team", "sha256": sha256(TEAM), "scopes": ["read", "ingest", "admin"], "namespaces": ["acme/web/prod"]},
+    ]})
+    .to_string();
+    for dir in [&p_dir, &r_dir] {
+        fs::create_dir_all(&dir.0).unwrap();
+        fs::write(dir.0.join("tokens.json"), &tokens).unwrap();
+    }
+
+    // The previous release: a primary replicating to a replica, data in two namespaces, a backup.
+    let replica = start_old(&old, &r_dir.0, &[], &[]);
+    let target = format!("http://{}", replica.address);
+    let primary = start_old(
+        &old,
+        &p_dir.0,
+        &["--replicate-to", &target],
+        &[("LATTICELOG_REPLICA_TOKEN", ROOT)],
+    );
+    assert_eq!(primary.ingest(ROOT, "shop", 1, 1, 50).0, 200);
+    assert_eq!(primary.ingest(TEAM, "acme/web/prod", 2, 1, 30).0, 200);
+    let (status, backup) = primary.call("POST", "/v1/admin/backup?ns=shop", ROOT, None);
+    assert_eq!(status, 200, "{backup}");
+    eventually("the previous replica catches up", || {
+        counted(&replica, ROOT, "shop") == 50 && counted(&replica, ROOT, "acme/web/prod") == 30
+    });
+    primary.stop();
+    replica.stop();
+
+    // This release on the same directories and the same tokens file. The replica is started as before (without
+    // `--replica`), so it stays standalone and keeps accepting the primary's ingest token.
+    let replica = Server::start(&r_dir.0);
+    let primary = Server::start_env(
+        &p_dir.0,
+        &[
+            std::ffi::OsStr::new("--replicate-to"),
+            std::ffi::OsStr::new(&format!("http://{}", replica.address)),
+        ],
+        &[("LATTICELOG_REPLICA_TOKEN", ROOT.into())],
+    );
+    assert_eq!(role(&replica)["role"], "standalone");
+    assert_eq!(role(&primary)["role"], "primary");
+    assert_eq!(primary.records("shop"), 50);
+    assert_eq!(counted(&primary, TEAM, "acme/web/prod"), 30);
+    // Isolation of the old file token still holds.
+    assert_eq!(primary.call("GET", "/v1/stats?ns=shop", TEAM, None).0, 403);
+    // Producers resume: what was already stored is deduplicated, the rest is appended and replicated.
+    assert_eq!(primary.ingest(ROOT, "shop", 1, 41, 20).0, 200);
+    assert_eq!(primary.records("shop"), 60);
+    eventually("the upgraded replica receives new records", || {
+        counted(&replica, ROOT, "shop") == 60
+    });
+    // Namespaces created implicitly by the previous release are listed and administrable.
+    let listed = primary.ok("GET", "/v1/admin/namespaces", None);
+    let names: Vec<&str> = listed["namespaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|ns| ns["name"].as_str())
+        .collect();
+    assert!(
+        names.contains(&"shop") && names.contains(&"acme/web/prod"),
+        "{listed}"
+    );
+    primary.ok(
+        "PATCH",
+        "/v1/admin/namespace?ns=shop",
+        Some(json!({"description": "upgraded"})),
+    );
+    // A backup of the previous release is listed without a manifest; a new one is complete and verifies.
+    let backups = primary.ok("GET", "/v1/admin/backups?ns=shop", None);
+    assert!(
+        backups
+            .to_string()
+            .contains(backup["backup"].as_str().unwrap_or("-"))
+            || backup["backup"].is_null(),
+        "the previous backup is listed: {backups} / {backup}"
+    );
+    let fresh = primary.ok("POST", "/v1/admin/backup?ns=shop", None);
+    let verified = primary.ok(
+        "POST",
+        &format!(
+            "/v1/admin/backups/verify?ns=shop&backup={}",
+            fresh["backup"].as_str().unwrap()
+        ),
+        None,
+    );
+    assert_eq!(verified["ok"], true, "{verified}");
+    primary.stop();
+    replica.stop();
+
+    // Rollback: the previous release still opens what this one wrote and ignores its new files.
+    let primary = start_old(&old, &p_dir.0, &[], &[]);
+    assert_eq!(counted(&primary, ROOT, "shop"), 60);
+    assert_eq!(counted(&primary, TEAM, "acme/web/prod"), 30);
+    assert_eq!(primary.ingest(ROOT, "shop", 1, 61, 5).0, 200);
+    assert_eq!(counted(&primary, ROOT, "shop"), 65);
+    primary.stop();
+    let replica = start_old(&old, &r_dir.0, &[], &[]);
+    assert_eq!(counted(&replica, ROOT, "shop"), 60);
+    replica.stop();
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Findings of the phase 5 security review (docs/enterprise/README.md §7), one test each.
+
+#[test]
+fn only_an_authenticated_primary_moves_a_replicas_epoch() {
+    let dir = Dir::new("sec-epoch");
+    let replica = Server::start_with(&dir.0, &[std::ffi::OsStr::new("--replica")]);
+    let before = role(&replica)["epoch"].clone();
+    let epoch = |value: &str, token: &str| {
+        http(
+            &replica.address,
+            "POST",
+            "/v1/ingest",
+            token,
+            "application/vnd.latticelog.batch",
+            b"",
+            &[
+                ("LatticeLog-Namespace", "shop"),
+                ("LatticeLog-Epoch", value),
+            ],
+        )
+        .unwrap()
+        .0
+    };
+    // No token, a wrong one, and a token without the replicate scope: refused, and nothing was written.
+    assert_eq!(epoch("9007199254740992", "nope"), 401);
+    assert_eq!(epoch("9007199254740992", ROOT), 403);
+    assert_eq!(
+        role(&replica)["epoch"],
+        before,
+        "an unauthenticated request moved the epoch"
+    );
+    // An epoch beyond 2^53 is not a number this server accepts.
+    assert_eq!(epoch("9007199254740993", REPLICATOR), 400);
+    assert_eq!(epoch("18446744073709551615", REPLICATOR), 400);
+    // At the largest epoch, promotion is refused instead of wrapping to zero.
+    assert_ne!(epoch("9007199254740992", REPLICATOR), 401);
+    assert_eq!(role(&replica)["epoch"], 9007199254740992u64);
+    let (status, refused) =
+        replica.call("POST", "/v1/admin/ha/promote?confirm=promote", ROOT, None);
+    assert_eq!(
+        (status, refused["error"].clone()),
+        (409, json!("not_replica")),
+        "{refused}"
+    );
+    assert_eq!(role(&replica)["role"], "replica");
+}
+
+#[test]
+fn a_malformed_duration_is_refused_without_harming_the_server() {
+    let dir = Dir::new("sec-duration");
+    let server = Server::start(&dir.0);
+    assert_eq!(server.ingest(TEAM, "acme/web/prod", 1, 1, 5).0, 200);
+    for body in [
+        json!({"retention": {"max_age": "1é"}}),
+        json!({"retention": {"max_age": "日"}}),
+    ] {
+        let (status, refused) = server.call(
+            "PATCH",
+            "/v1/admin/namespace?ns=acme/web/prod",
+            TEAM,
+            Some(body),
+        );
+        assert_eq!(status, 400, "{refused}");
+    }
+    let (status, refused) = server.call(
+        "POST",
+        "/v1/admin/tokens",
+        TEAM,
+        Some(json!({"scopes": ["read"], "namespaces": ["acme/web/prod"], "expires_in": "15000w"})),
+    );
+    assert_eq!(
+        status, 400,
+        "a lifetime that would overflow is refused: {refused}"
+    );
+    // The control state is still usable: the panic used to poison its lock.
+    server.ok("GET", "/v1/admin/overview", None);
+    assert_eq!(server.ingest(TEAM, "acme/web/prod", 1, 6, 5).0, 200);
+    server.ok(
+        "PATCH",
+        "/v1/admin/namespace?ns=acme/web/prod",
+        Some(json!({"description": "fine"})),
+    );
+}
+
+#[test]
+fn namespace_administrators_tighten_limits_but_never_lift_them() {
+    let dir = Dir::new("sec-limits");
+    let server = Server::start(&dir.0);
+    assert_eq!(server.ingest(TEAM, "acme/web/prod", 1, 1, 5).0, 200);
+    server.ok(
+        "PATCH",
+        "/v1/admin/namespace?ns=acme/web/prod",
+        Some(json!({"quota": {"max_mb": 100, "records_per_second": 500.0}, "legal_hold": true})),
+    );
+    let team = |body: Value| {
+        server
+            .call(
+                "PATCH",
+                "/v1/admin/namespace?ns=acme/web/prod",
+                TEAM,
+                Some(body),
+            )
+            .0
+    };
+    assert_eq!(team(json!({"quota": {}})), 403, "removing the quota");
+    assert_eq!(
+        team(json!({"quota": {"max_mb": 200, "records_per_second": 500.0}})),
+        403,
+        "raising it"
+    );
+    assert_eq!(
+        team(json!({"quota": {"max_mb": 100}})),
+        403,
+        "dropping the rate limit"
+    );
+    assert_eq!(team(json!({"legal_hold": false})), 403, "lifting the hold");
+    assert_eq!(
+        team(json!({"quota": {"max_mb": 50, "records_per_second": 100.0}})),
+        200,
+        "tightening"
+    );
+    assert_eq!(
+        team(json!({"legal_hold": true, "description": "still held"})),
+        200
+    );
+    let config = server.ok("GET", "/v1/admin/namespace?ns=acme/web/prod", None);
+    assert_eq!(config["legal_hold"], true);
+    assert_eq!(config["quota"]["max_mb"], 50);
+    // The administrator of every namespace still can.
+    server.ok(
+        "PATCH",
+        "/v1/admin/namespace?ns=acme/web/prod",
+        Some(json!({"quota": {}, "legal_hold": false})),
+    );
+}
+
+#[test]
+fn jobs_stop_with_their_creator_and_their_runs_stay_private() {
+    let dir = Dir::new("sec-jobs");
+    let server = Server::start(&dir.0);
+    assert_eq!(server.ingest(TEAM, "acme/web/prod", 1, 1, 5).0, 200);
+    assert_eq!(server.ingest(ROOT, "other/app/prod", 1, 1, 5).0, 200);
+    let issue = || {
+        server.ok(
+            "POST",
+            "/v1/admin/tokens",
+            Some(json!({"scopes": ["admin", "read"], "namespaces": ["acme/web/prod"]})),
+        )
+    };
+    let job_by = |secret: &str| {
+        let (status, job) = server.call(
+            "POST",
+            "/v1/admin/jobs",
+            secret,
+            Some(json!({"kind": "verify", "namespace": "acme/web/prod"})),
+        );
+        assert_eq!(status, 200, "{job}");
+        job["id"].as_str().unwrap().to_owned()
+    };
+    // Revoked creator: the job stops.
+    let revoked = issue();
+    let job = job_by(revoked["token"].as_str().unwrap());
+    assert_eq!(server.run_job(&job)["state"], "succeeded");
+    server.ok(
+        "POST",
+        &format!(
+            "/v1/admin/tokens/{}/revoke",
+            revoked["id"].as_str().unwrap()
+        ),
+        None,
+    );
+    let run = server.run_job(&job);
+    assert_eq!(run["state"], "failed", "{run}");
+    assert_eq!(run["error"]["error"], "creator_revoked", "{run}");
+    // Rotated creator: the job follows the new token.
+    let rotated = issue();
+    let job = job_by(rotated["token"].as_str().unwrap());
+    server.ok(
+        "POST",
+        &format!(
+            "/v1/admin/tokens/{}/rotate",
+            rotated["id"].as_str().unwrap()
+        ),
+        Some(json!({})),
+    );
+    assert_eq!(
+        server.run_job(&job)["state"],
+        "succeeded",
+        "a rotation keeps the job"
+    );
+    // Runs of a deleted job for every namespace are not shown to an administrator of one namespace.
+    let everywhere = server.ok(
+        "POST",
+        "/v1/admin/jobs",
+        Some(json!({"kind": "verify", "namespace": "*"})),
+    );
+    let everywhere = everywhere["id"].as_str().unwrap().to_owned();
+    assert_eq!(server.run_job(&everywhere)["state"], "succeeded");
+    server.ok("DELETE", &format!("/v1/admin/jobs/{everywhere}"), None);
+    let (_, overview) = server.call("GET", "/v1/admin/overview", TEAM, None);
+    assert!(
+        !overview["operations"]["recent"]
+            .to_string()
+            .contains(&everywhere),
+        "{overview}"
+    );
+    assert!(
+        !overview.to_string().contains("other/app/prod"),
+        "{overview}"
+    );
+}
+
+#[test]
+fn a_backup_under_legal_hold_is_never_pruned() {
+    let dir = Dir::new("sec-hold-backups");
+    let server = Server::start(&dir.0);
+    assert_eq!(server.ingest(ROOT, "shop", 1, 1, 5).0, 200);
+    server.ok(
+        "PATCH",
+        "/v1/admin/namespace?ns=shop",
+        Some(json!({"legal_hold": true})),
+    );
+    let job = server.ok(
+        "POST",
+        "/v1/admin/jobs",
+        Some(json!({"kind": "backup", "namespace": "shop", "options": {"keep": 1}})),
+    );
+    let job = job["id"].as_str().unwrap().to_owned();
+    for _ in 0..3 {
+        let run = server.run_job(&job);
+        assert_eq!(run["state"], "succeeded", "{run}");
+        assert_eq!(
+            run["result"]["namespaces"][0]["pruning_skipped"], "legal_hold",
+            "{run}"
+        );
+    }
+    let listed = server.ok("GET", "/v1/admin/backups?ns=shop", None);
+    assert_eq!(listed["backups"].as_array().unwrap().len(), 3, "{listed}");
+    let (status, _) = server.call(
+        "POST",
+        "/v1/admin/namespace/restore?ns=x&backup=C:evil&confirm=x&from=shop",
+        ROOT,
+        None,
+    );
+    assert_eq!(status, 400, "a backup name with a drive prefix is refused");
+}
+
+#[test]
+fn a_data_directory_serves_one_server_at_a_time() {
+    let dir = Dir::new("sec-lock");
+    let server = Server::start(&dir.0);
+    let second = Command::new(env!("CARGO_BIN_EXE_latticelog-server"))
+        .arg("serve")
+        .arg("--data")
+        .arg(dir.0.join("data"))
+        .arg("--tokens")
+        .arg(dir.0.join("tokens.json"))
+        .args(["--listen", "http://127.0.0.1:0"])
+        .output()
+        .unwrap();
+    assert!(!second.status.success());
+    assert!(
+        String::from_utf8_lossy(&second.stderr).contains("in use"),
+        "{second:?}"
+    );
+    let rejoin = Command::new(env!("CARGO_BIN_EXE_latticelog-server"))
+        .args(["ha", "rejoin", "--data"])
+        .arg(dir.0.join("data"))
+        .output()
+        .unwrap();
+    assert!(
+        !rejoin.status.success(),
+        "rejoin while the server runs: {rejoin:?}"
+    );
+    assert_eq!(server.ok("GET", "/v1/admin/ha", None)["role"], "standalone");
+    server.stop();
+}
+
+#[test]
+fn the_replica_control_plane_never_wedges() {
+    let (p_dir, r_dir) = (Dir::new("sec-wedge-primary"), Dir::new("sec-wedge-replica"));
+    let (primary, replica) = start_pair(&p_dir.0, &r_dir.0, "5s");
+    // (a) A namespace deleted before the replica held any of it, then recovered on the primary.
+    primary.ok(
+        "POST",
+        "/v1/admin/namespaces",
+        Some(json!({"name": "ghost"})),
+    );
+    primary.ok(
+        "POST",
+        "/v1/admin/namespace/delete?ns=ghost&confirm=ghost",
+        None,
+    );
+    eventually("the replica learns of the deletion", || {
+        replica
+            .call("GET", "/v1/admin/namespace?ns=ghost", ROOT, None)
+            .1["state"]
+            == "deleted"
+    });
+    primary.ok("POST", "/v1/admin/namespace/recover?ns=ghost", None);
+    // (b) A legal hold lifted and the namespace deleted right away.
+    assert_eq!(primary.ingest(ROOT, "held", 1, 1, 5).0, 200);
+    primary.ok(
+        "PATCH",
+        "/v1/admin/namespace?ns=held",
+        Some(json!({"legal_hold": true})),
+    );
+    eventually("the hold and the data reach the replica", || {
+        replica
+            .call("GET", "/v1/admin/namespace?ns=held", ROOT, None)
+            .1["legal_hold"]
+            == true
+            && replica.records("held") == 5
+    });
+    primary.ok(
+        "PATCH",
+        "/v1/admin/namespace?ns=held",
+        Some(json!({"legal_hold": false})),
+    );
+    primary.ok(
+        "POST",
+        "/v1/admin/namespace/delete?ns=held&confirm=held",
+        None,
+    );
+    // A token issued afterwards still reaches the replica: nothing above blocked the control plane.
+    let issued = primary.ok(
+        "POST",
+        "/v1/admin/tokens",
+        Some(json!({"scopes": ["read"], "namespaces": ["*"]})),
+    );
+    let reader = issued["token"].as_str().unwrap().to_owned();
+    eventually("the replica applies everything", || {
+        replica.call("GET", "/v1/namespaces", &reader, None).0 == 200
+            && replica
+                .call("GET", "/v1/admin/namespace?ns=held", ROOT, None)
+                .1["state"]
+                == "deleted"
+            && replica
+                .call("GET", "/v1/admin/namespace?ns=ghost", ROOT, None)
+                .1["state"]
+                == "active"
+    });
+    assert_eq!(
+        primary.ok("GET", "/v1/admin/ha", None)["control"]["state"],
+        "Running"
+    );
+}
+
+#[test]
+fn a_recreated_namespace_is_replicated_before_it_is_confirmed() {
+    let (p_dir, r_dir) = (
+        Dir::new("sec-recreate-primary"),
+        Dir::new("sec-recreate-replica"),
+    );
+    let (primary, replica) = start_pair(&p_dir.0, &r_dir.0, "5s");
+    let (status, text) = primary.ingest_ack(ROOT, "shop", 1, 1, 50, "replicated");
+    assert_eq!(status, 200, "{text}");
+    primary.ok(
+        "POST",
+        "/v1/admin/namespace/delete?ns=shop&confirm=shop",
+        None,
+    );
+    // The primary purges only after the replica applied the deletion (409 replica_behind until then).
+    eventually(
+        "the primary purges once the replica has the deletion",
+        || {
+            let (status, text) = primary.call(
+                "POST",
+                "/v1/admin/namespace/purge?ns=shop&confirm=shop",
+                ROOT,
+                None,
+            );
+            assert!(
+                status == 200 || text["error"] == "replica_behind",
+                "{status} {text}"
+            );
+            status == 200
+        },
+    );
+    let mut last = String::new();
+    let purged = (0..150).any(|_| {
+        let (status, text) = replica.call("GET", "/v1/admin/namespace?ns=shop", ROOT, None);
+        last = format!("{status} {text}");
+        status == 404 || {
+            thread::sleep(Duration::from_millis(100));
+            false
+        }
+    });
+    if !purged {
+        let ha = primary.call("GET", "/v1/admin/ha", ROOT, None);
+        let replica_ha = replica.call("GET", "/v1/admin/ha", ROOT, None);
+        panic!("the replica kept shop: {last}\nprimary: {ha:?}\nreplica: {replica_ha:?}");
+    }
+    // The new store starts at sequence 1: a confirmation must wait for it, not reuse the old store's position.
+    let (status, text) = primary.ingest_ack(ROOT, "shop", 2, 1, 10, "replicated");
+    assert_eq!(
+        (status, body(&text)["ack"].clone()),
+        (200, json!("ReplicatedConfirmed")),
+        "{text}"
+    );
+    assert_eq!(
+        replica.records("shop"),
+        10,
+        "confirmed records are on the replica"
+    );
+
+    // With the replica out of reach, a deletion is kept in the trash: purging it now would leave the replica's copy.
+    replica.stop();
+    assert_eq!(primary.ingest(ROOT, "gone", 3, 1, 5).0, 200);
+    primary.ok(
+        "POST",
+        "/v1/admin/namespace/delete?ns=gone&confirm=gone",
+        None,
+    );
+    let (status, text) = primary.call(
+        "POST",
+        "/v1/admin/namespace/purge?ns=gone&confirm=gone",
+        ROOT,
+        None,
+    );
+    assert_eq!(
+        (status, text["error"].clone()),
+        (409, json!("replica_behind")),
+        "{text}"
+    );
+}
+
+#[test]
+fn waiting_for_the_replica_does_not_starve_other_producers() {
+    let (p_dir, r_dir) = (Dir::new("sec-slots-primary"), Dir::new("sec-slots-replica"));
+    let (primary, replica) = start_pair(&p_dir.0, &r_dir.0, "4s");
+    replica.stop();
+    let address = primary.address.clone();
+    let waiting: Vec<_> = (0..40u8)
+        .map(|producer| {
+            let address = address.clone();
+            thread::spawn(move || {
+                send_batch(&address, ROOT, "slow", producer + 10, 1, 1, "replicated")
+                    .map(|(s, _)| s)
+            })
+        })
+        .collect();
+    thread::sleep(Duration::from_millis(800));
+    let started = Instant::now();
+    let (status, text) = primary.ingest(ROOT, "fast", 1, 1, 5);
+    assert_eq!(
+        status, 200,
+        "an fsync producer is served while 40 replicated requests wait: {text}"
+    );
+    assert!(started.elapsed() < Duration::from_secs(3));
+    for handle in waiting {
+        assert_eq!(handle.join().unwrap(), Some(503));
+    }
+}
+
+#[cfg(feature = "encryption")]
+#[test]
+fn an_encrypted_backup_cannot_be_changed_or_downgraded_without_the_key() {
+    use std::ffi::OsStr;
+    let dir = Dir::new("sec-manifest");
+    let key = dir.0.join("backup.key");
+    assert!(server_command(&[OsStr::new("keygen"), key.as_os_str()]).0);
+    // A backup taken before encryption was turned on: plaintext.
+    let server = Server::start(&dir.0);
+    assert_eq!(server.ingest(ROOT, "shop", 1, 1, 30).0, 200);
+    let plain = server.ok("POST", "/v1/admin/backup?ns=shop", None)["backup"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    server.stop();
+    let server = Server::start_with(
+        &dir.0,
+        &[OsStr::new("--encryption-key-file"), key.as_os_str()],
+    );
+    let sealed = server.ok("POST", "/v1/admin/backup?ns=shop", None)["backup"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let verify = |name: &str| {
+        server.ok(
+            "POST",
+            &format!("/v1/admin/backups/verify?ns=shop&backup={name}"),
+            None,
+        )
+    };
+    let checked = verify(&sealed);
+    assert_eq!(
+        (
+            checked["ok"].clone(),
+            checked["manifest_authenticated"].clone()
+        ),
+        (json!(true), json!(true)),
+        "{checked}"
+    );
+
+    // Someone with write access to the backups but no key edits the manifest: noticed.
+    let backup = dir.0.join("backups/shop").join(&sealed);
+    let original = fs::read(backup.join("BACKUP.json")).unwrap();
+    let mut edited: Value = serde_json::from_slice(&original).unwrap();
+    edited["records"] = json!(999);
+    fs::write(
+        backup.join("BACKUP.json"),
+        serde_json::to_vec_pretty(&edited).unwrap(),
+    )
+    .unwrap();
+    let checked = verify(&sealed);
+    assert_eq!(checked["ok"], false, "{checked}");
+    assert!(
+        checked["issues"].to_string().contains("authenticated copy"),
+        "{checked}"
+    );
+    // Removing the authenticated copy does not help either.
+    fs::write(backup.join("BACKUP.json"), &original).unwrap();
+    fs::remove_file(backup.join("BACKUP.json.enc")).unwrap();
+    let checked = verify(&sealed);
+    assert_eq!(checked["ok"], false, "{checked}");
+    let (status, refused) = server.call(
+        "POST",
+        &format!("/v1/admin/namespace/restore?ns=copy&backup={sealed}&from=shop&confirm=copy"),
+        ROOT,
+        None,
+    );
+    assert_eq!(status, 409, "{refused}");
+
+    // A backup that is not encrypted is restored on this server only when asked for.
+    let (status, refused) = server.call(
+        "POST",
+        &format!("/v1/admin/namespace/restore?ns=old&backup={plain}&from=shop&confirm=old"),
+        ROOT,
+        None,
+    );
+    assert_eq!(
+        (status, refused["error"].clone()),
+        (409, json!("plaintext_backup")),
+        "{refused}"
+    );
+    server.ok(
+        "POST",
+        &format!("/v1/admin/namespace/restore?ns=old&backup={plain}&from=shop&confirm=old&allow_plaintext=true"),
+        None,
+    );
+    assert_eq!(server.records("old"), 30);
+    // A backup of another namespace is not restored as if it were this one.
+    let (status, refused) = server.call(
+        "POST",
+        &format!("/v1/admin/namespace/restore?ns=again&backup={plain}&from=old&confirm=again&allow_plaintext=true"),
+        ROOT,
+        None,
+    );
+    assert_ne!(status, 200, "{refused}");
 }

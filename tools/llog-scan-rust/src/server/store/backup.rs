@@ -438,9 +438,16 @@ pub fn copy_backup_encrypted(
         document["encryption"] =
             json!({"algorithm": crate::server::crypt::ALGORITHM, "key_id": key_id});
         document["segments"] = json!(copy.files);
+        let bytes = serde_json::to_vec_pretty(&document)?;
         let mut output = File::create(staging.join("BACKUP.json"))?;
-        output.write_all(&serde_json::to_vec_pretty(&document)?)?;
+        output.write_all(&bytes)?;
         output.sync_all()?;
+        // The same manifest under the backup's key: whoever can write where backups are kept, but has no key,
+        // cannot change names, counts or hashes (and so cannot swap, drop or replace encrypted files) unnoticed.
+        keys.encrypt_bytes_to(
+            &bytes,
+            &staging.join(crate::server::backups::AUTHENTICATED_MANIFEST),
+        )?;
         sync_dir(&segments_dir)?;
         sync_dir(&staging)?;
         if destination.exists() {

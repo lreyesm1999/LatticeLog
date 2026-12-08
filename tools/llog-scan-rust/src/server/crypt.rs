@@ -166,7 +166,14 @@ impl Keyring {
     }
 
     pub fn decrypt_file(&self, from: &Path, to: &Path) -> io::Result<Digest> {
-        let mut output = BufWriter::new(OpenOptions::new().write(true).create_new(true).open(to)?);
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600); // decrypted log data: readable by this user only
+        }
+        let mut output = BufWriter::new(options.open(to)?);
         let result = self.decrypt(&mut BufReader::new(File::open(from)?), &mut output);
         match result {
             Ok(digest) => {

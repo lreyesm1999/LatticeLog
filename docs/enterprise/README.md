@@ -104,7 +104,8 @@ paralelo (ramas distintas, ficheros distintos).
 | F4 | Fencing por epoch, promoción manual, replicación del plano de control, ack `replicated` con una réplica | hecha (2026-12-08, decisión del propietario: base segura, `fsync` por defecto, en el servidor open source) | ver fila 10 de la matriz; `docs/operations/replication.md` |
 | F4 | Elección automática con lease externo, quórum de N réplicas, pruebas de partición con pérdida de paquetes | diseño (ADR-0017) | — |
 | F5 | Consola para F3/F4 | hecha para lo implementado: copias remotas, rol, epoch, replicación y promoción | `ui/admin.js` |
-| F6 | Integración, benchmarks en hardware estable, revisión de seguridad, versión candidata | pendiente | — |
+| F6 | Revisión de seguridad, prueba de actualización desde 0.3, revisión de la consola | hecha (2026-12-08) | §7; `tests/upgrade/README.md` |
+| F6 | Benchmarks en hardware estable, versión candidata | pendiente (no hay hardware estable) | — |
 
 **Por qué el cifrado de los datos vivos y partes de F3 y F4 siguen sin implementar.** Cada uno cambia garantías de durabilidad o
 el formato en disco, y el encargo pide no declarar hecho nada parcial ni introducir regresiones. El propietario eligió
@@ -128,7 +129,8 @@ corren en hilos bloqueantes, uno a la vez por defecto. Medición: `reports/enter
 - Un backup anterior a 0.4 (sin `BACKUP.json`) no se restaura por la API (no hay manifiesto que comprobar); se
   restaura a mano siguiendo el runbook.
 - La cancelación de un job actúa entre namespaces, no a mitad de uno.
-- Borrar un namespace no toca backups, archivos ni réplicas; la réplica debe recibir la misma operación.
+- Borrar un namespace no toca backups ni archivos. Con una réplica, el plano de control le lleva el borrado, la
+  recuperación y la purga.
 - Restaurar con otro nombre conserva el `store_id` original.
 - En Windows, borrar un namespace con un lector abierto puede fallar con 409 `namespace_busy` (reintentar).
 - La consola muestra los servicios solo de segmentos sellados con índice.
@@ -137,4 +139,44 @@ corren en hilos bloqueantes, uno a la vez por defecto. Medición: `reports/enter
   todos los segmentos de nuevo; tamaños, número de ficheros y `BACKUP.json` quedan visibles; el directorio de datos no
   se cifra.
 - La verificación sin conexión de un backup cifrado (`verify-backup --key-file`) descifra cada segmento, de uno en uno,
-  en el directorio temporal del sistema.
+  en un directorio nuevo, de nombre aleatorio y solo para su dueño, dentro del directorio temporal del sistema.
+- Un backup cifrado puede sustituirse por otro backup auténtico, más antiguo, del mismo namespace sin que se detecte;
+  las líneas de `ARCHIVE.jsonl` no están autenticadas (cada fichero archivado sí).
+- Dos servidores no deben compartir el mismo prefijo S3 para el mismo namespace: el barrido de uno puede borrar
+  objetos que el otro acaba de subir.
+- Una verificación remota `deep` descarga cada objeto: puede tardar mucho en backups grandes.
+- Cualquier administrador de `*` puede promover una réplica.
+
+## 7. Revisión de seguridad (F6, 2026-12-08)
+
+Alcance: toda la superficie nueva de las fases 1–4 (tokens y scopes, aislamiento entre namespaces, confirmaciones,
+jobs, backups cifrados, S3, HA) y la actualización desde 0.3.0-alpha.2. Cada hallazgo tiene una prueba en
+`tests/admin.rs` (sección "Findings of the phase 5 security review") o una prueba unitaria; los dos más delicados
+(H1, M3) se comprobaron además con mutantes: al deshacer la corrección, la prueba falla.
+
+| id | hallazgo | corrección | prueba |
+|---|---|---|---|
+| H1 | Una petición sin autenticar con `LatticeLog-Epoch` alto hacía que la réplica adoptara ese epoch y quedara aislada del primario legítimo | el token se comprueba antes que el epoch; con epoch hace falta `replicate` sobre `*`; epoch máximo 2^53 (400 `invalid_epoch`); una promoción que lo superaría se rechaza sin cambiar el rol | `only_an_authenticated_primary_moves_a_replicas_epoch` |
+| H2 | Una duración con caracteres no ASCII o enorme (`expires_in`, `grace`, `every`) hacía entrar en pánico al hilo o desbordaba | `duration()` devuelve error para no ASCII y limita a 100 años | `a_malformed_duration_is_refused_without_harming_the_server`, `durations_never_panic_or_overflow` |
+| H3 | Un administrador de un namespace podía quitar su cuota o levantar la conservación legal | solo un administrador de `*` puede subir o quitar cuotas y levantar la conservación; los demás solo endurecen (403) | `namespace_administrators_tighten_limits_but_never_lift_them` |
+| H4 | Un job seguía ejecutándose con los permisos de un token ya revocado; el historial de jobs borrados era visible para cualquier administrador | el creador se comprueba en cada ejecución, siguiendo las rotaciones (`creator_revoked`); las ejecuciones de jobs borrados solo las ve `*` | `jobs_stop_with_their_creator_and_their_runs_stay_private` |
+| H5 | `keep` borraba backups de un namespace en conservación legal | no se poda en conservación legal (`pruning_skipped: legal_hold`), ni en local ni en remoto | `a_backup_under_legal_hold_is_never_pruned` |
+| H6 | Dos servidores, o `ha rejoin` / `restore` sin conexión, podían abrir el mismo directorio de datos a la vez | `data/server.lock` con bloqueo exclusivo | `a_data_directory_serves_one_server_at_a_time` |
+| M1 | Rutas de `FILES.json` remoto (`..`, `C:`) y nombres de segmento en manifiestos podían salir del directorio de restauración; un objeto remoto podía ser más grande que lo declarado | solo segmentos `[A-Za-z0-9._-]`; descarga limitada al tamaño del manifiesto (502) | `manifest_paths_stay_inside_the_restore_directory`; prueba S3 (`C:evil.dll`, objeto sobredimensionado) |
+| M2 | El plano de control de la réplica podía quedar atascado tras un fallo parcial, aplicarse dos veces a la vez, o reabrir un namespace borrado con datos replicados | aplicación de una en una; errores reunidos y 409 `control_partially_applied` sin avanzar la revisión; un namespace borrado no se reabre (410); conservación legal aplicada primero; borrado y purga entre dos envíos se reconcilian; un primario no purga hasta que la réplica aplicó el borrado (409 `replica_behind`), porque un namespace implícito borrado y purgado en un mismo envío quedaba en la réplica (lo encontró la suite completa bajo carga) | `the_replica_control_plane_never_wedges`, `a_recreated_namespace_is_replicated_before_it_is_confirmed` (con mutante) |
+| M3 | El ack `replicated` retenía el hueco de ingesta mientras esperaba y confundía un namespace recreado con el anterior | el hueco se suelta antes de esperar; el seguimiento es por `(namespace, store_id)` | `waiting_for_the_replica_does_not_starve_other_producers`, `a_recreated_namespace_is_replicated_before_it_is_confirmed` |
+| M4 | Sin la clave, alguien con acceso de escritura a los backups podía cambiar `BACKUP.json` o quitar el cifrado y la restauración lo aceptaba | `BACKUP.json.enc` autentica el manifiesto; un backup en claro en un servidor con clave exige `allow_plaintext`; el namespace del manifiesto debe coincidir con `from` | `an_encrypted_backup_cannot_be_changed_or_downgraded_without_the_key` |
+| L1 | La CLI descifraba en un directorio temporal predecible con permisos por defecto | directorio aleatorio 0700 y ficheros 0600 (Unix) | revisión de código |
+| L2 | El resumen mostraba el destino remoto y el `key_id` a administradores de un solo namespace | solo para `*` | revisión de la consola como administrador de un namespace (sin prueba automática) |
+| L3 | `ha rejoin` no dejaba registro del informe y no contaba namespaces nunca replicados | `REJOIN.json` junto a los datos apartados; sin cursor cuenta todo; los tokens gestionados se borran | prueba del primario matado (`kill`) |
+
+Actualización: `data_tokens_and_a_replica_of_the_previous_release_keep_working` arranca el servidor de
+0.3.0-alpha.2 (datos, fichero de tokens, réplica, backup), abre lo mismo con esta versión y vuelve a la anterior
+(`tests/upgrade/README.md`; job `upgrade` en CI).
+
+Consola: revisada de extremo a extremo como administrador global y como administrador de un namespace (lo que no le
+corresponde no aparece; las acciones destructivas piden confirmación; la restauración ofrece `allow_plaintext` solo
+con cifrado).
+
+Fuera de esta revisión: benchmarks (no hay hardware estable), una auditoría externa, y los riesgos residuales que
+siguen en §6.

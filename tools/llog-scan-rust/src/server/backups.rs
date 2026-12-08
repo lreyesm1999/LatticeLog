@@ -17,6 +17,8 @@ use std::{
 };
 
 pub const MANIFEST: &str = "BACKUP.json";
+/// `BACKUP.json` encrypted with the backup's key, written by encrypted backups: it authenticates the manifest.
+pub const AUTHENTICATED_MANIFEST: &str = "BACKUP.json.enc";
 
 pub fn namespace_dir(root: &Path, ns: &str) -> PathBuf {
     root.join(ns.replace('/', "~"))
@@ -68,6 +70,14 @@ pub fn list(root: &Path, ns: &str) -> std::io::Result<Vec<(String, PathBuf, Valu
 /// Backs up one namespace. Runs with the namespace's administrative lock held by the caller.
 pub fn create(server: &Server, ns: &str, keep: Option<usize>) -> ApiResult<Value> {
     let root = root(server)?;
+    // Under legal hold nothing of the namespace is deleted: backups are made, none is pruned (here or remotely).
+    let held = server
+        .control
+        .read()
+        .namespaces
+        .get(ns)
+        .is_some_and(|config| config.legal_hold);
+    let keep = keep.filter(|_| !held);
     let started = Instant::now();
     let namespace = server.open(ns, false)?;
     let target = namespace_dir(&root, ns);
@@ -154,7 +164,7 @@ pub fn create(server: &Server, ns: &str, keep: Option<usize>) -> ApiResult<Value
         None => None,
     };
     Ok(json!({
-        "remote": remote,
+        "remote": remote, "pruning_skipped": if held { json!("legal_hold") } else { Value::Null },
         "namespace": ns, "backup": name, "segments": snapshot.segments.len(), "records": copy.records,
         "bytes": copy.bytes, "reused_bytes": copy.reused_bytes, "written_bytes": copy.bytes - copy.reused_bytes,
         "verified": true, "issues": [], "removed": removed, "seconds": started.elapsed().as_secs_f64(),
@@ -182,6 +192,10 @@ pub fn verify(path: &Path, keys: Option<&crypt::Keyring>, work: &Path) -> std::i
     if let Some(files) = manifest["segments"].as_array() {
         for file in files {
             let name = file["file"].as_str().unwrap_or_default();
+            if !plain_name(name) {
+                issues.push(json!({"file": name, "message": "invalid file name in the manifest"}));
+                continue;
+            }
             let item = segments.join(name);
             match fs::metadata(&item) {
                 Ok(meta) if Some(meta.len()) != file["bytes"].as_u64() => {
@@ -239,6 +253,10 @@ fn verify_encrypted(
     let mut records = 0;
     for file in &files {
         let name = file["file"].as_str().unwrap_or_default();
+        if !plain_name(name) {
+            issues.push(json!({"file": name, "message": "invalid file name in the manifest"}));
+            continue;
+        }
         let item = segments.join(format!("{name}{}", crypt::SUFFIX));
         match fs::metadata(&item) {
             Ok(meta) if Some(meta.len()) != file["bytes"].as_u64() => {
@@ -284,7 +302,25 @@ fn verify_encrypted(
     if present != files.len() {
         issues.push(json!({"message": format!("{present} segment files, the manifest lists {}", files.len())}));
     }
+    let mut authenticated = false;
     if let Some(keys) = keys {
+        // The manifest itself: its encrypted copy must decrypt to exactly the plaintext one.
+        let mut copy = Vec::new();
+        match fs::File::open(path.join(AUTHENTICATED_MANIFEST)) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => issues.push(json!({
+                "file": MANIFEST,
+                "message": format!("{AUTHENTICATED_MANIFEST} is missing: the manifest cannot be authenticated"),
+            })),
+            Err(error) => return Err(error),
+            Ok(file) => match keys.decrypt(&mut std::io::BufReader::new(file), &mut copy) {
+                Err(error) => issues.push(json!({"file": AUTHENTICATED_MANIFEST, "message": error.to_string()})),
+                Ok(_) if copy != fs::read(path.join(MANIFEST))? => issues.push(json!({
+                    "file": MANIFEST,
+                    "message": "differs from its authenticated copy: the manifest was changed",
+                })),
+                Ok(_) => authenticated = true,
+            },
+        }
         for name in ["STORE.json", "INGEST-CHECKPOINT.json"] {
             let item = path.join(format!("{name}{}", crypt::SUFFIX));
             if item.exists()
@@ -304,7 +340,7 @@ fn verify_encrypted(
     }
     let mut result = json!({
         "ok": issues.is_empty(), "records": records, "issues": issues, "encrypted": true, "key_id": key_id,
-        "contents_checked": keys.is_some(),
+        "contents_checked": keys.is_some(), "manifest_authenticated": authenticated,
     });
     if keys.is_none() {
         result["note"] = json!(
@@ -320,7 +356,7 @@ fn copy_tree(from: &Path, to: &Path, keys: Option<&crypt::Keyring>) -> std::io::
     for entry in fs::read_dir(from)? {
         let entry = entry?;
         let name = entry.file_name();
-        if name == MANIFEST {
+        if name == MANIFEST || name == AUTHENTICATED_MANIFEST {
             continue;
         }
         if entry.file_type()?.is_dir() {
@@ -347,6 +383,15 @@ fn copy_tree(from: &Path, to: &Path, keys: Option<&crypt::Keyring>) -> std::io::
     store::sync_dir(to)
 }
 
+/// What a restore accepts besides a backup that verifies.
+#[derive(Clone, Copy, Default)]
+pub struct Expect<'a> {
+    /// The namespace the backup must have been taken of, when the caller knows it.
+    pub namespace: Option<&'a str>,
+    /// On a server with encryption keys, restore a backup that is not encrypted (its manifest is not authenticated).
+    pub allow_plaintext: bool,
+}
+
 /// Copies a verified backup into `target` (which must not exist) through a staging directory, so a crash never
 /// leaves a half-restored store under the final name. An encrypted backup needs the key that encrypted it.
 pub fn restore_into(
@@ -354,8 +399,30 @@ pub fn restore_into(
     target: &Path,
     keys: Option<&crypt::Keyring>,
     work: &Path,
+    expect: Expect,
 ) -> ApiResult<Value> {
     let check = verify(backup, keys, work).map_err(ApiError::storage)?;
+    if keys.is_some() && check["encrypted"] != true && !expect.allow_plaintext {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "plaintext_backup",
+            "this server encrypts its backups and this one is not encrypted, so its manifest cannot be authenticated; \
+             restore it with allow_plaintext=true (--allow-plaintext) if you know where it comes from",
+        ));
+    }
+    if let Some(expected) = expect.namespace
+        && let Ok(bytes) = fs::read(backup.join(MANIFEST))
+        && let Some(taken) = serde_json::from_slice::<Value>(&bytes)
+            .ok()
+            .and_then(|manifest| manifest["namespace"].as_str().map(str::to_owned))
+        && taken != expected
+    {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "backup_invalid",
+            format!("this backup was taken of namespace {taken}, not {expected}"),
+        ));
+    }
     if check["encrypted"] == true && check["contents_checked"] != true {
         return Err(ApiError::new(
             StatusCode::CONFLICT,
@@ -451,7 +518,17 @@ fn restore_test_from(
     let target = scratch.join("store");
     let started = Instant::now();
     let outcome = (|| {
-        restore_into(path, &target, server.keys.as_deref(), &server.work_dir())?;
+        // A drill never makes anything live: a backup that is not encrypted is still worth timing.
+        restore_into(
+            path,
+            &target,
+            server.keys.as_deref(),
+            &server.work_dir(),
+            Expect {
+                namespace: Some(ns),
+                allow_plaintext: true,
+            },
+        )?;
         let opened =
             store::Store::open(&target, server.storage_options).map_err(ApiError::storage)?;
         let snapshot = opened.catalog.read().expect("catalog lock").clone();
@@ -635,4 +712,9 @@ fn archive_encrypted(
     log.sync_all()?;
     store::sync_dir(dir)?;
     Ok(done)
+}
+
+/// A file name a manifest may name: one plain component (see [`super::remote::safe_path`]).
+fn plain_name(name: &str) -> bool {
+    !name.contains('/') && super::remote::safe_path(name)
 }

@@ -82,7 +82,12 @@ struct Record {
 pub struct Ha {
     path: Option<PathBuf>,
     state: Mutex<Record>,
+    /// One control-plane push is applied at a time.
+    applying: Mutex<()>,
 }
+
+/// The largest epoch a server accepts: far beyond any number of promotions, and still exact in JSON.
+pub const MAX_EPOCH: u64 = 1 << 53;
 
 fn startup_error(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message.to_owned())
@@ -94,6 +99,7 @@ impl Ha {
         Self {
             path: None,
             state: Mutex::new(Record::default()),
+            applying: Mutex::new(()),
         }
     }
 
@@ -143,6 +149,7 @@ impl Ha {
         let ha = Self {
             path: Some(path),
             state: Mutex::new(record.clone()),
+            applying: Mutex::new(()),
         };
         if record != before {
             ha.persist(&record)?;
@@ -263,13 +270,15 @@ fn epoch_header(headers: &HeaderMap) -> ApiResult<Option<u64>> {
                 .to_str()
                 .ok()
                 .and_then(|text| text.parse::<u64>().ok())
-                .ok_or_else(|| ApiError::invalid("LatticeLog-Epoch must be a number"))
+                .filter(|epoch| *epoch <= MAX_EPOCH)
+                .ok_or_else(|| ApiError::invalid("LatticeLog-Epoch must be a number up to 2^53"))
         })
         .transpose()
 }
 
-/// Decides whether this server takes an ingest request; returns the scope the token must have.
-pub fn ingest_scope(server: &Server, headers: &HeaderMap) -> ApiResult<u8> {
+/// Decides whether this server takes an ingest request; returns the scope the token must have and the epoch a
+/// primary wrote for. Nothing changes here: the caller authenticates the token, then calls [`Ha::accept_epoch`].
+pub fn ingest_scope(server: &Server, headers: &HeaderMap) -> ApiResult<(u8, Option<u64>)> {
     let offered = epoch_header(headers)?;
     match (server.ha.role(), offered) {
         (Role::Fenced, _) => Err(fenced(
@@ -278,12 +287,9 @@ pub fn ingest_scope(server: &Server, headers: &HeaderMap) -> ApiResult<u8> {
                 .unwrap_or_default(),
         )),
         (Role::Replica, None) => Err(not_primary()),
-        (Role::Replica | Role::Primary, Some(epoch)) => {
-            server.ha.accept_epoch(epoch)?;
-            Ok(REPLICATE)
-        }
-        // A standalone server keeps accepting replication from older primaries that send no epoch.
-        (Role::Standalone, _) | (Role::Primary, None) => Ok(INGEST),
+        (Role::Replica | Role::Primary, Some(epoch)) => Ok((REPLICATE, Some(epoch))),
+        // A standalone server keeps accepting replication from older primaries; it ignores their epoch.
+        (Role::Standalone, _) | (Role::Primary, None) => Ok((INGEST, None)),
     }
 }
 
@@ -359,6 +365,19 @@ pub async fn receive_control(
             "the control plane is accepted only from a replicate token of the tokens file for every namespace",
         ));
     }
+    if push.epoch > MAX_EPOCH {
+        return Err(ApiError::invalid("epoch above 2^53"));
+    }
+    if let Some(name) = push
+        .state
+        .namespaces
+        .keys()
+        .find(|name| !super::valid_namespace(name))
+    {
+        return Err(ApiError::invalid(format!(
+            "invalid namespace name in the control plane: {name:?}"
+        )));
+    }
     if server.ha.role() != Role::Replica {
         server.ha.accept_epoch(push.epoch)?;
     }
@@ -369,6 +388,7 @@ pub async fn receive_control(
 }
 
 fn apply(server: &Server, push: ControlPush) -> ApiResult<Value> {
+    let _one_at_a_time = server.ha.applying.lock().expect("control apply");
     server.ha.accept_epoch(push.epoch)?;
     let applied = server.ha.state.lock().expect("ha state").applied_revision;
     if push.epoch == server.ha.epoch() && push.revision <= applied {
@@ -376,28 +396,76 @@ fn apply(server: &Server, push: ControlPush) -> ApiResult<Value> {
     }
     let incoming = push.state;
     let mut actions = Vec::new();
-    // Namespace lifecycle first, with the same operations the primary ran.
+    let mut failed: Vec<String> = Vec::new();
+    // The primary already checked legal holds: take its values before acting on them.
+    server.control.update(|state| {
+        for (name, config) in state.namespaces.iter_mut() {
+            // A namespace the primary no longer has was purged there, which needs its hold lifted.
+            config.legal_hold = incoming
+                .namespaces
+                .get(name)
+                .is_some_and(|theirs| theirs.legal_hold);
+        }
+        Ok::<_, io::Error>(())
+    })?;
+    // Namespace lifecycle, with the same operations the primary ran. A step that fails here is retried with the
+    // next push; it never holds back the rest of the control plane (tokens, revocations, settings, jobs).
     let local = server.control.read().namespaces.clone();
     for (name, config) in &incoming.namespaces {
-        let here = local.get(name).map(|c| c.state);
+        let here = local.get(name);
         let deleted_there = matches!(
             config.state,
             NamespaceState::Deleted | NamespaceState::Deleting
         );
-        if deleted_there && here != Some(NamespaceState::Deleted) {
+        let step = if deleted_there && here.map(|c| c.state) != Some(NamespaceState::Deleted) {
             if server.store_path(name).join("STORE.json").is_file() {
-                admin::delete_local(server, name)?;
-                actions.push(json!({"namespace": name, "action": "deleted"}));
+                admin::delete_local(server, name).map(|_| "deleted")
+            } else {
+                Ok("")
             }
-        } else if !deleted_there && here == Some(NamespaceState::Deleted) {
-            admin::recover_local(server, name)?;
-            actions.push(json!({"namespace": name, "action": "recovered"}));
+        } else if !deleted_there && here.map(|c| c.state) == Some(NamespaceState::Deleted) {
+            if here.is_some_and(|c| c.trash.is_none()) || server.store_path(name).exists() {
+                // Nothing of it reached this server before the deletion, or it is back already.
+                Ok("")
+            } else {
+                admin::recover_local(server, name).map(|()| "recovered")
+            }
+        } else {
+            Ok("")
+        };
+        match step {
+            Ok("") => {}
+            Ok(action) => actions.push(json!({"namespace": name, "action": action})),
+            Err(error) => {
+                actions
+                    .push(json!({"namespace": name, "action": "failed", "error": error.message()}));
+                failed.push(name.clone());
+            }
         }
     }
     for (name, config) in &local {
-        if config.state == NamespaceState::Deleted && !incoming.namespaces.contains_key(name) {
-            admin::purge(server, name)?;
-            actions.push(json!({"namespace": name, "action": "purged"}));
+        if incoming.namespaces.contains_key(name) {
+            continue;
+        }
+        // Purged on the primary. When the deletion and the purge both happened between two pushes, this server
+        // never saw the namespace deleted: it deletes its copy first.
+        let removed = if config.state == NamespaceState::Deleted {
+            Ok(())
+        } else if server.store_path(name).join("STORE.json").is_file() {
+            admin::delete_local(server, name).map(|_| ())
+        } else {
+            continue;
+        };
+        {
+            match removed.and_then(|()| admin::purge(server, name)) {
+                Ok(_) => actions.push(json!({"namespace": name, "action": "purged"})),
+                Err(error) => {
+                    actions.push(
+                        json!({"namespace": name, "action": "failed", "error": error.message()}),
+                    );
+                    failed.push(name.clone());
+                }
+            }
         }
     }
     let now = now_nanos();
@@ -405,8 +473,22 @@ fn apply(server: &Server, push: ControlPush) -> ApiResult<Value> {
         let previous = std::mem::take(state);
         let mut next = incoming.clone();
         next.revision = previous.revision;
+        // A namespace whose lifecycle step failed keeps this server's state until the step succeeds.
+        for name in &failed {
+            match previous.namespaces.get(name) {
+                Some(mine) => {
+                    next.namespaces.insert(name.clone(), mine.clone());
+                }
+                None => {
+                    next.namespaces.remove(name);
+                }
+            }
+        }
         // Paths in the trash are this server's own.
         for (name, config) in next.namespaces.iter_mut() {
+            if failed.contains(name) {
+                continue;
+            }
             match previous.namespaces.get(name) {
                 Some(mine) if config.state == NamespaceState::Deleted => {
                     config.trash = mine.trash.clone();
@@ -443,6 +525,27 @@ fn apply(server: &Server, push: ControlPush) -> ApiResult<Value> {
         Ok::<_, io::Error>(())
     })?;
     server.auth.set_managed(&server.control.read().tokens);
+    if !failed.is_empty() {
+        // Not recorded as applied: the primary keeps pushing, and its console shows this error.
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "control_partially_applied",
+            format!(
+                "applied except the lifecycle of {}: {}",
+                failed.join(", "),
+                actions
+                    .iter()
+                    .filter(|a| a["action"] == "failed")
+                    .map(|a| format!(
+                        "{} ({})",
+                        a["namespace"].as_str().unwrap_or_default(),
+                        a["error"].as_str().unwrap_or_default()
+                    ))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            ),
+        ));
+    }
     server
         .ha
         .change(|record| record.applied_revision = push.revision)
@@ -524,8 +627,10 @@ pub async fn promote(
             if record.role != Role::Replica {
                 return None;
             }
+            // Checked before anything changes: a refused promotion leaves the record as it was.
+            let next = record.epoch.checked_add(1).filter(|e| *e <= MAX_EPOCH)?;
             record.role = Role::Primary;
-            record.epoch += 1;
+            record.epoch = next;
             record.applied_revision = 0;
             record.promoted_at = Some(now_nanos());
             Some(record.epoch)
@@ -535,7 +640,7 @@ pub async fn promote(
         return Err(ApiError::new(
             StatusCode::CONFLICT,
             "not_replica",
-            "only a replica can be promoted",
+            "only a replica can be promoted, and only while its epoch stays below 2^53",
         ));
     };
     server.audit.action(
@@ -559,6 +664,7 @@ pub async fn promote(
 /// server to `data/rejoined-<time>/`, reports how many records of each namespace never reached the replica, and makes
 /// the server a replica that starts empty.
 pub fn rejoin(data: &Path) -> io::Result<Value> {
+    let _stopped = super::lock_data(data)?;
     let path = data.join("ha.json");
     let mut record: Record = match fs::read(&path) {
         Ok(bytes) => serde_json::from_slice(&bytes).map_err(io::Error::other)?,
@@ -576,9 +682,10 @@ pub fn rejoin(data: &Path) -> io::Result<Value> {
         for entry in fs::read_dir(&stores)? {
             let entry = entry?;
             let dir = entry.path();
+            // None when the store cannot be read: what it holds is unknown, not zero.
             let last = super::store::ReadSnapshot::open(&dir, false)
-                .map(|read| read.snapshot.last)
-                .unwrap_or(0);
+                .ok()
+                .map(|read| read.snapshot.last);
             let mut replicated = None;
             for file in fs::read_dir(&dir)? {
                 let file = file?;
@@ -591,15 +698,29 @@ pub fn rejoin(data: &Path) -> io::Result<Value> {
                         .and_then(|text| text.parse::<u64>().ok());
                 }
             }
+            // No cursor: the replica never confirmed anything of this namespace.
+            let replicated = replicated.unwrap_or(0);
             namespaces.push(json!({
-                "store": entry.file_name().to_string_lossy(), "last_sequence": last,
+                "store": entry.file_name().to_string_lossy(),
+                "last_sequence": last.map(|last| last.to_string()), "readable": last.is_some(),
                 "replicated_through": replicated,
-                "not_replicated": replicated.map(|through| last.saturating_sub(through)),
+                "not_replicated": last.map(|last| last.saturating_sub(replicated)),
             }));
         }
+        // The report is kept next to the moved stores, so a crash before the end does not lose it.
         fs::create_dir_all(&aside)?;
+        fs::write(
+            aside.join("REJOIN.json"),
+            serde_json::to_vec_pretty(&json!({"namespaces": namespaces}))?,
+        )?;
         fs::rename(&stores, aside.join("ns"))?;
     }
+    // Managed tokens come back with the new primary's first push; until then none of the old ones work here.
+    let control = super::control::Control::open(data)?;
+    control.update(|state| {
+        state.tokens.clear();
+        Ok::<_, io::Error>(())
+    })?;
     fs::create_dir_all(&stores)?;
     let previous = record.role;
     record.format = FORMAT.into();
@@ -611,6 +732,7 @@ pub fn rejoin(data: &Path) -> io::Result<Value> {
     let ha = Ha {
         path: Some(path),
         state: Mutex::new(record.clone()),
+        applying: Mutex::new(()),
     };
     ha.persist(&record)?;
     Ok(json!({

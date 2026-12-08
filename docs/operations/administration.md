@@ -9,6 +9,8 @@ This guide covers namespaces, tokens, retention, backups and scheduled jobs. The
 | path | contents | written |
 |---|---|---|
 | `data/control.json` | namespaces, managed tokens (hashes only), settings, jobs | atomically on every change |
+| `data/server.lock` | held by the running server; a second server, `ha rejoin` or an offline `restore` on the same directory is refused | at start |
+| `data/ha.json` | role and epoch (`docs/operations/replication.md`) | at start, on promotion and fencing |
 | `data/ns/…` | stores | by ingestion |
 | `data/trash/…` | deleted namespaces until purged | by `delete` |
 | `data/ops/runs.jsonl` | job history, one CRC-checked line per run | by the operations engine |
@@ -50,7 +52,10 @@ latticelog-server admin namespaces recover shop/prod/orders    # within trash_da
   shared by all producers of the namespace (429 with `Retry-After`).
 - **Delete** moves the store to `data/trash` and is reversible until it is purged by hand or by a `purge_trash` job
   after `trash_days`. Purge is permanent.
-- **Legal hold** blocks retention, erasure and delete for that namespace.
+- **Legal hold** blocks retention, erasure and delete for that namespace. Backups are still made, and none is pruned by
+  `keep` (locally or remotely) while the hold is set: the result says `pruning_skipped: legal_hold`.
+- **Who may change limits**: an administrator of only some namespaces may tighten a quota or set a legal hold on them,
+  but only an administrator of every namespace (`*`) may raise or remove a quota or lift a hold (403 `forbidden`).
 
 ## Tokens
 
@@ -68,6 +73,7 @@ latticelog-server admin tokens revoke tok_…
 - Tokens from the `--tokens` file keep working, are listed read-only and are changed by editing the file (reloaded
   without a restart, as before).
 - `--producers` restricts which `producer` ids the token may ingest as.
+- Lifetimes (`--expires-in`, `--grace`) and every other duration are at most 100 years.
 
 ## Retention
 
@@ -125,6 +131,17 @@ latticelog-server serve --data /var/lib/latticelog --tokens tokens.json --backup
   anyone, including you.
 - `verify` without the key checks sizes and SHA-256 only (`contents_checked: false`); with it, every file is
   decrypted (any change fails authentication) and every segment is read back.
+- **The manifest is authenticated**: an encrypted backup also holds `BACKUP.json.enc`, the manifest encrypted with the
+  same key. `verify` with the key requires it to decrypt to exactly `BACKUP.json` (`manifest_authenticated: true`), so
+  someone who can write where backups are kept but has no key cannot remove, swap or replace files, or change counts,
+  without `verify` and `restore` refusing the backup. What it does not prevent: replacing a whole backup with an older,
+  genuine backup of the same namespace.
+- **Plaintext backups on a server with a key** (taken before encryption was turned on, or downgraded by someone who
+  removed the encryption) are restored only with `allow_plaintext=true` (`--allow-plaintext` in the CLI, a checkbox in
+  the console); otherwise 409 `plaintext_backup`. A restore also refuses a backup whose manifest names another
+  namespace than `from`.
+- Files decrypted by the CLI (`decrypt`, `verify-backup --key-file`) are created readable by their owner only (Unix),
+  in a new directory with an unpredictable name.
 - Offline: `verify-backup <dir> --key-file <file>`, `restore … --key-file <file>`, and
   `latticelog-server decrypt --key-file <file> <in.enc> <out>` for a single file (for example an archived segment, which
   `latticelog verify` or `latticelog read` can then open).
@@ -199,6 +216,9 @@ latticelog-server admin jobs runs --limit 20
 - Watch `latticelog_operations_runs_total{outcome="failed"}` and the `alerts` of `/v1/admin/overview`; there are no
   e-mail or webhook notifications yet.
 - `cancel` stops a run between namespaces; the namespace in progress finishes.
+- A job acts with the authority of the token that created it. If that is a managed token and it is revoked or expires,
+  the job's runs fail with `creator_revoked` until it is recreated; a rotation passes the job on to the new token.
+  Tokens of the tokens file are the operator's own and never stop a job.
 
 ## High availability
 

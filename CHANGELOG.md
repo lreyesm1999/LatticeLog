@@ -102,6 +102,29 @@ These ship in the open-source server, with no new dependency (ADR-0017, `docs/op
 - **Upgrading.** Existing pairs keep working as before: a replica started without `--replica` stays `standalone` and
   accepts an `ingest` token. It has no fencing until it is restarted with `--replica` and a `replicate` token.
 
+### Security review and upgrade test
+
+A review of everything above, with a test for each finding (`docs/enterprise/README.md` §7):
+
+- Only an authenticated primary with a `replicate` token for `*` can move a server's epoch; epochs stop at 2^53.
+- Malformed or huge durations are refused instead of crashing a request.
+- An administrator of only some namespaces can tighten quotas and set legal holds, but not raise, remove or lift
+  them. The remote target and key id are shown to `*` administrators only.
+- Jobs stop when their creator's token is revoked or expires (`creator_revoked`; rotation carries them over).
+- `keep` never prunes backups of a namespace under legal hold (`pruning_skipped`).
+- `data/server.lock`: one server, `ha rejoin` or offline restore per data directory at a time.
+- Remote manifests cannot write outside the restore directory, and objects larger than declared are refused.
+- The replica's control plane applies one push at a time, reports partial failures (`409
+  control_partially_applied`) and retries them, never reopens a deleted namespace, and reconciles a namespace deleted
+  and purged between pushes. A primary purges a namespace only after the replica applied its deletion (`409
+  replica_behind` until then). `ha rejoin` writes `REJOIN.json` and counts never-replicated namespaces in full.
+- `replicated` acks no longer hold the ingest slot while waiting, and track a recreated namespace separately.
+- Encrypted backups carry `BACKUP.json.enc`, an authenticated copy of the manifest. A plaintext backup on a server with
+  a key is restored only with `allow_plaintext` (`--allow-plaintext`, a checkbox in the console).
+- Files decrypted by the CLI are private to their owner.
+- New CI job `upgrade`: the 0.3.0-alpha.2 server writes data, tokens, a replica and a backup; this build opens them;
+  the old server opens what this build wrote.
+
 ### Console: Admin tab
 
 - Shown only to admin tokens: overview, namespaces, access (tokens and audit), storage, retention, backup and
