@@ -299,6 +299,29 @@ async function loadSources(refresh = false) {
   }
   state.namespaces = state.sources.filter(hasData).map((s) => s.name);
   buildTree();
+  if (state.fallback) fillFromCatalog(state.sources);
+}
+
+/** A server lists only names: each namespace's events, size and dates come from its catalog, a few at a time.
+ *  Until they arrive the explorer leaves those cells empty rather than showing 0. */
+async function fillFromCatalog(sources) {
+  const queue = [...sources];
+  const one = async () => {
+    for (let s = queue.shift(); s; s = queue.shift()) {
+      try {
+        const res = await api("/v1/catalog", { ns: s.name });
+        let records = 0; let size = 0; let min = Infinity; let max = -Infinity;
+        for (const g of res.segments || []) {
+          records += g.records || 0; size += g.bytes || 0;
+          if (g.min_time) min = Math.min(min, toMs(g.min_time));
+          if (g.max_time) max = Math.max(max, toMs(g.max_time));
+        }
+        Object.assign(s, { records, bytes: size, first_time: Number.isFinite(min) ? new Date(min).toISOString() : null, last_time: Number.isFinite(max) ? new Date(max).toISOString() : null });
+      } catch { /* no access or gone: keep the cells empty */ }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(4, queue.length) }, one));
+  if (state.sources === sources && state.view === "sources") renderExplorerParts();
 }
 
 async function connect() {
@@ -1330,7 +1353,7 @@ function sourceRow(s, i) {
     nameCell(appIcon(kindOf(s).icon, "k-" + (s.kind || "store")), s.name, sub || null, act, actText),
     h("td", { class: "loc", text: locationText(s) }),
     h("td", { class: "type", text: kindLabel(s) }),
-    h("td", { class: "num", text: hasData(s) ? num(s.records) : "–" }),
+    h("td", { class: "num", text: !hasData(s) ? "–" : s.records === undefined ? "" : num(s.records) }),
     h("td", { class: "num", text: s.bytes ? bytes(s.bytes) : "" }),
     h("td", { class: "last", title: t ? fmtFull(t) : null, text: t ? ago(t) : (hasData(s) ? "" : tx("no events yet")) }));
 }
@@ -1474,7 +1497,7 @@ function sourcePreview(box, s) {
       h("button", { type: "button", disabled: !can, onclick: () => openSource(s.name, "stats") }, tx("Overview"))),
     can ? h("div", { class: "pv-chart", id: "pv-chart", "data-src": s.name }, ...chart) : null,
     kv([
-      [tx("Events"), can ? num(s.records) : tx("none yet")],
+      [tx("Events"), !can ? tx("none yet") : s.records === undefined ? null : num(s.records)],
       [tx("Size"), s.bytes ? bytes(s.bytes) : null],
       [tx("From"), first ? fmtFull(first) : null],
       [tx("To"), last ? `${fmtFull(last)} (${ago(last)})` : null],
