@@ -212,9 +212,20 @@ fn http(
     }
     head += "\r\n";
     stream.write_all(head.as_bytes()).ok()?;
-    stream.write_all(body).ok()?;
+    // A server may answer and close before reading a body it refuses (403, 409). Some systems (macOS) then reset the
+    // connection: the write can fail and the read can end in an error after the answer has arrived. Keep what came.
+    let _ = stream.write_all(body);
     let mut reply = Vec::new();
-    stream.read_to_end(&mut reply).ok()?;
+    let mut buffer = [0; 8192];
+    loop {
+        match stream.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(read) => reply.extend_from_slice(&buffer[..read]),
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) if !reply.is_empty() => break,
+            Err(_) => return None,
+        }
+    }
     let reply = String::from_utf8_lossy(&reply).into_owned();
     let status = reply.split(' ').nth(1)?.parse().ok()?;
     let (_, text) = reply.split_once("\r\n\r\n")?;
