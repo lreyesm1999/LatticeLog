@@ -13,6 +13,7 @@ thread assigns sequences, resolves contexts and appends whole batches with one `
 latticelog = { git = "https://github.com/lreyesm1999/LatticeLog", tag = "v0.3.0-alpha.1" }  # tracing + log bridges (default)
 # latticelog = { git = "https://github.com/lreyesm1999/LatticeLog", tag = "v0.3.0-alpha.1", features = ["server"] }  # + shipping over HTTP
 # latticelog = { git = "https://github.com/lreyesm1999/LatticeLog", tag = "v0.3.0-alpha.1", features = ["tls"] }     # + HTTPS endpoints (rustls)
+# With `tls`, LATTICELOG_CA_FILE=<cert.pem> trusts that certificate instead of the bundled roots (a self-signed server).
 ```
 
 Not on crates.io yet (see `ROADMAP.md`): depend on a release tag, as above, or on `path = "sdks/rust"` inside this

@@ -520,10 +520,33 @@ fn backoff(ship: &ShipShared, attempt: u32, retry_after: Option<f64>) {
     }
 }
 
+/// The HTTP client. With the `tls` feature, `LATTICELOG_CA_FILE` names a PEM certificate to trust instead of the
+/// bundled roots (a server with a self-signed or private-CA certificate). Verification is never turned off: a file
+/// that is not a certificate leaves the bundled roots in place, so a private server stays refused.
+fn agent(timeout: Duration) -> ureq::Agent {
+    #[allow(unused_mut)]
+    let mut config = ureq::Agent::config_builder().http_status_as_error(false).timeout_global(Some(timeout));
+    #[cfg(feature = "tls")]
+    if let Some(path) = std::env::var_os("LATTICELOG_CA_FILE").filter(|v| !v.is_empty()) {
+        let cert = std::fs::read(&path).ok().and_then(|pem| ureq::tls::Certificate::from_pem(&pem).ok().map(|c| c.to_owned()));
+        match cert {
+            Some(cert) => {
+                config =
+                    config.tls_config(ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::new_with_certs(&[cert])).build());
+            }
+            None => eprintln!(
+                "latticelog: LATTICELOG_CA_FILE {} is not a PEM certificate; using the bundled roots",
+                std::path::Path::new(&path).display()
+            ),
+        }
+    }
+    config.build().into()
+}
+
 pub(crate) fn run(ship: Arc<ShipShared>, shared: Arc<Shared>) {
     let opts = ship.opts.clone();
     let url = format!("{}/v1/ingest", opts.endpoint.trim_end_matches('/'));
-    let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).timeout_global(Some(opts.timeout)).build().into();
+    let agent = agent(opts.timeout);
     let mut reader = Reader::new(&ship.dir, &ship.producer);
     let mut attempt = 0u32;
     let mut max_records = opts.batch_records;

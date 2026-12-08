@@ -85,7 +85,8 @@ console work (PRs #104–#106). The upgrade test is not in CI yet (it needs the 
   steps): today the console does the first step; the rest is the existing Administration pages.
 - **"Connect an app" section and connectivity checks** in the console (reachable / certificate / token / namespace /
   producer / first record / last activity): not built.
-- **SDK trust of a private certificate** verified only for Python; Rust, TypeScript and PHP to verify and document.
+- **SDK trust**: PHP with the curl extension (`curl.cainfo`) not verified; `deploy/sdk-trust-test.sh` runs locally
+  only (it needs the `llog-interop` image).
 - **Windows Service and launchd**; systemd `install` on a real systemd host in CI.
 - **`upgrade` command** (channels, signature check, backup before migration): not built; manual procedure documented.
 - **HA install UX** on top of the existing manual promotion: not started (no automatic failover will be added).

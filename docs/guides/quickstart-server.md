@@ -90,9 +90,16 @@ log = latticelog.Logger("./spool", endpoint="https://logs.internal:7400", token=
 log.info("order {id} paid", event="order.paid", id=42)
 ```
 
-The other SDKs ([Rust](../../sdks/rust), [TypeScript](../../sdks/typescript), [PHP](../../sdks/php)) ship to the same
-endpoint with the same token; see each SDK's README for its options. How each one trusts a private certificate has
-not been verified end to end against this setup yet; a certificate from a public authority (your own, or the
+The other SDKs ship to the same endpoint with the same token (see each SDK's README for its options) and trust the
+certificate through the environment, verified by `deploy/sdk-trust-test.sh` (each one is also refused without it):
+
+| SDK | trust the self-signed certificate with |
+|---|---|
+| [TypeScript](../../sdks/typescript) (Node) | `NODE_EXTRA_CA_CERTS=./latticelog-cert.pem` |
+| [Rust](../../sdks/rust) (feature `tls`) | `LATTICELOG_CA_FILE=./latticelog-cert.pem` (replaces the bundled roots) |
+| [PHP](../../sdks/php) | `SSL_CERT_FILE=./latticelog-cert.pem` (verified with PHP's stream transport; with the curl extension set `curl.cainfo` in php.ini, not verified) |
+
+A certificate from a public authority (your own, or the
 [reverse proxy](../../deploy/compose/compose.reverse-proxy.yaml) with Let's Encrypt) needs nothing on the clients.
 TLS verification is never turned off.
 

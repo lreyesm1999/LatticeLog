@@ -33,6 +33,10 @@
   with cosign; `latest` only moves on stable releases. Releases also attach `latticelog-server` for win-x64,
   linux-x64, linux-arm64 and macos-arm64, with a cosign-signed `SHA256SUMS` and provenance attestations. CI starts
   the server from an empty folder over TLS on Windows, macOS and Linux arm64 on every push.
+- SDKs and a private certificate: verified that TypeScript (`NODE_EXTRA_CA_CERTS`), PHP (`SSL_CERT_FILE`) and Python
+  (`SSL_CERT_FILE`) ship to the self-signed server and are refused without being told to trust it
+  (`deploy/sdk-trust-test.sh`). The Rust SDK gains `LATTICELOG_CA_FILE` (feature `tls`), which trusts that PEM
+  certificate instead of the bundled roots.
 - New dependencies: `rcgen` (feature `server-pilot`, with `ring`); on Windows `rsa` and `rand_core` (SChannel cannot load ECDSA PKCS#8 keys).
 
 ### Administration
