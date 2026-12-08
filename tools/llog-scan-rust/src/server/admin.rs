@@ -184,6 +184,9 @@ fn describe(server: &Server, name: &str, config: Option<&NamespaceConfig>) -> Va
         "environment": if segments.len() >= 2 { segments.last().copied() } else { None },
         "description": config.description, "labels": config.labels, "quota": config.quota,
         "retention": config.retention, "legal_hold": config.legal_hold,
+        "legal_hold_since": config.legal_hold_since.map(time_text),
+        "legal_hold_by": Some(&config.legal_hold_by).filter(|by| !by.is_empty()),
+        "legal_hold_reason": Some(&config.legal_hold_reason).filter(|reason| !reason.is_empty()),
         "created": (config.created != 0).then(|| time_text(config.created)),
         "deleted_at": config.deleted_at.map(time_text),
     });
@@ -326,6 +329,8 @@ pub struct NamespaceBody {
     #[serde(default)]
     clear_retention: bool,
     legal_hold: Option<bool>,
+    /// Why the hold is set (up to 500 characters); only with `legal_hold: true`.
+    legal_hold_reason: Option<String>,
 }
 
 fn check_quota(quota: &Quota) -> ApiResult<()> {
@@ -369,10 +374,14 @@ fn tighter(old: Option<f64>, new: Option<f64>) -> bool {
     }
 }
 
-/// Applies a namespace body. `global` is whether the caller administers every namespace: an administrator of only
-/// some namespaces may tighten a quota or set a legal hold, never loosen a quota or lift a hold, since both are
-/// limits placed over it.
-fn apply_body(config: &mut NamespaceConfig, body: NamespaceBody, global: bool) -> ApiResult<()> {
+/// Applies a namespace body for `actor`. An administrator of only some namespaces (not `global`) may tighten a quota or
+/// set a legal hold, never loosen a quota or lift a hold, since both are limits placed over it.
+fn apply_body(
+    config: &mut NamespaceConfig,
+    body: NamespaceBody,
+    global: bool,
+    actor: &str,
+) -> ApiResult<()> {
     if let Some(description) = body.description {
         if description.len() > 500 {
             return Err(ApiError::invalid(
@@ -415,6 +424,18 @@ fn apply_body(config: &mut NamespaceConfig, body: NamespaceBody, global: bool) -
         check_retention(&retention)?;
         config.retention = Some(retention);
     }
+    if let Some(reason) = &body.legal_hold_reason {
+        if body.legal_hold != Some(true) {
+            return Err(ApiError::invalid(
+                "legal_hold_reason goes with legal_hold: true",
+            ));
+        }
+        if reason.chars().count() > 500 {
+            return Err(ApiError::invalid(
+                "legal_hold_reason is limited to 500 characters",
+            ));
+        }
+    }
     if let Some(hold) = body.legal_hold {
         if !global && config.legal_hold && !hold {
             return Err(ApiError::new(
@@ -422,6 +443,18 @@ fn apply_body(config: &mut NamespaceConfig, body: NamespaceBody, global: bool) -
                 "forbidden",
                 "only an administrator of every namespace can lift a legal hold",
             ));
+        }
+        if hold && !config.legal_hold {
+            config.legal_hold_since = Some(now_nanos());
+            config.legal_hold_by = actor.to_owned();
+            config.legal_hold_reason = String::new();
+        } else if !hold {
+            config.legal_hold_since = None;
+            config.legal_hold_by = String::new();
+            config.legal_hold_reason = String::new();
+        }
+        if let Some(reason) = body.legal_hold_reason {
+            config.legal_hold_reason = reason;
         }
         config.legal_hold = hold;
     }
@@ -447,7 +480,7 @@ pub async fn create_namespace(
             // A namespace configured before it was created explicitly keeps that configuration.
             let mut config = state.namespaces.get(&ns).cloned().unwrap_or_default();
             config.created = now;
-            apply_body(&mut config, body, token.global())?;
+            apply_body(&mut config, body, token.global(), &token.id)?;
             state.namespaces.insert(ns.clone(), config);
             Ok(())
         })?;
@@ -482,11 +515,12 @@ pub async fn update_namespace(
         let summary = json!({
             "description": body.description.is_some(), "labels": body.labels.is_some(), "quota": body.quota,
             "retention": body.retention, "clear_retention": body.clear_retention, "legal_hold": body.legal_hold,
+            "legal_hold_reason": body.legal_hold_reason,
         });
         let global = token.global();
         server.control.update(|state| {
             let config = state.namespaces.entry(ns.clone()).or_default();
-            apply_body(config, body, global)
+            apply_body(config, body, global, &token.id)
         })?;
         server.audit.action(&token, "namespace.update", &ns, Some(&ns), summary);
         let config = server.control.read().namespaces.get(&ns).cloned();
@@ -869,18 +903,26 @@ pub async fn list_tokens(State(server): Shared, headers: HeaderMap) -> ApiResult
         .tokens
         .iter()
         .filter(|item| covers(&token, &item.namespaces))
-        .map(|item| token_view(item, now))
+        .map(|item| {
+            let mut view = token_view(item, now);
+            view["last_used"] = json!(server.auth.last_used(&item.id).map(time_text));
+            view
+        })
         .collect();
     if token.global() {
         for file in server.auth.file_tokens() {
             items.push(json!({
                 "id": file.id, "source": "file", "state": "active", "scopes": file.scope_names(),
                 "namespaces": file.namespaces, "producers": file.producers, "records_per_second": file.rate,
+                "last_used": server.auth.last_used(&file.id).map(time_text),
                 "note": "defined in the tokens file; change it there",
             }));
         }
     }
-    Ok(Json(json!({"tokens": items})))
+    // Use is tracked in memory, to the minute, since this process started.
+    Ok(Json(
+        json!({"tokens": items, "last_used_since": time_text(server.started)}),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -1208,28 +1250,134 @@ pub struct LimitQuery {
     job: Option<String>,
 }
 
+#[derive(Deserialize)]
+pub struct AuditQuery {
+    limit: Option<usize>,
+    /// `action` (administrative actions) or `request` (requests: reads, admin calls, failed authentications).
+    kind: Option<String>,
+    /// An action such as `token.create`, or a prefix ending with a dot such as `token.`.
+    action: Option<String>,
+    actor: Option<String>,
+    namespace: Option<String>,
+    since: Option<String>,
+    until: Option<String>,
+    /// Cursor: entries strictly older than this time (the previous page's `next_before`).
+    before: Option<String>,
+}
+
+fn audit_time(name: &str, text: Option<&str>) -> ApiResult<Option<i64>> {
+    text.filter(|text| !text.is_empty())
+        .map(|text| {
+            chrono::DateTime::parse_from_rfc3339(text)
+                .ok()
+                .and_then(|time| time.timestamp_nanos_opt())
+                .ok_or_else(|| ApiError::invalid(format!("{name} must be an RFC 3339 time")))
+        })
+        .transpose()
+}
+
+/// The `YYYYMMDD` of a time, as in the names of the audit files.
+fn audit_day(nanos: i64) -> String {
+    chrono::DateTime::from_timestamp_nanos(nanos)
+        .format("%Y%m%d")
+        .to_string()
+}
+
 pub async fn audit(
     State(server): Shared,
     headers: HeaderMap,
-    Query(q): Query<LimitQuery>,
+    Query(q): Query<AuditQuery>,
 ) -> ApiResult<Json<Value>> {
     let token = server.auth.require(&headers, ADMIN)?;
     let limit = q.limit.unwrap_or(200).clamp(1, 2000);
+    let since = audit_time("since", q.since.as_deref())?;
+    let until = audit_time("until", q.until.as_deref())?;
+    let before = audit_time("before", q.before.as_deref())?;
+    let kind = match q.kind.as_deref() {
+        None | Some("") => None,
+        Some(kind @ ("action" | "request")) => Some(kind == "action"),
+        Some(_) => return Err(ApiError::invalid("kind must be action or request")),
+    };
+    let filtered = kind.is_some()
+        || [&q.action, &q.actor, &q.namespace]
+            .iter()
+            .any(|v| v.is_some())
+        || since.is_some()
+        || until.is_some()
+        || before.is_some();
     blocking(move || {
         let global = token.global();
-        let entries = server
+        // An entry is written to the file named after the day of its own time, so other days need not be read.
+        let newest = match (until, before) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        let days = (since.map(audit_day), newest.map(audit_day));
+        let (entries, tampered) = server
             .audit
-            .recent(limit, |entry| {
-                // A restricted administrator sees administrative actions on its namespaces only.
-                global
-                    || entry["namespace"]
+            .recent(
+                limit,
+                (days.0.as_deref(), days.1.as_deref()),
+                !filtered,
+                |entry| {
+                    let namespace = entry["namespace"].as_str();
+                    // A restricted administrator sees administrative actions on its namespaces only.
+                    if !global && !namespace.is_some_and(|ns| token.allows_namespace(ns)) {
+                        return false;
+                    }
+                    if let Some(actions) = kind
+                        && entry.get("action").is_some() != actions
+                    {
+                        return false;
+                    }
+                    if let Some(wanted) = &q.action {
+                        let action = entry["action"].as_str().unwrap_or_default();
+                        let matches = if wanted.ends_with('.') {
+                            action.starts_with(wanted.as_str())
+                        } else {
+                            action == wanted
+                        };
+                        if !matches {
+                            return false;
+                        }
+                    }
+                    if q.actor
+                        .as_deref()
+                        .is_some_and(|actor| entry["actor"] != actor)
+                        || q.namespace
+                            .as_deref()
+                            .is_some_and(|ns| namespace != Some(ns))
+                    {
+                        return false;
+                    }
+                    if since.is_none() && until.is_none() && before.is_none() {
+                        return true;
+                    }
+                    let Some(at) = entry["time"]
                         .as_str()
-                        .is_some_and(|ns| token.allows_namespace(ns))
-            })
+                        .and_then(|text| chrono::DateTime::parse_from_rfc3339(text).ok())
+                        .and_then(|time| time.timestamp_nanos_opt())
+                    else {
+                        return false;
+                    };
+                    since.is_none_or(|since| at >= since)
+                        && until.is_none_or(|until| at <= until)
+                        && before.is_none_or(|before| at < before)
+                },
+            )
             .map_err(ApiError::storage)?;
-        Ok(Json(
-            json!({"entries": entries, "dropped": server.audit.dropped()}),
-        ))
+        let next_before = if entries.len() >= limit {
+            entries
+                .iter()
+                .rev()
+                .find_map(|entry| entry["time"].as_str().map(str::to_owned))
+        } else {
+            None
+        };
+        Ok(Json(json!({
+            "entries": entries, "dropped": server.audit.dropped(), "next_before": next_before,
+            "tampered": tampered,
+        })))
     })
     .await
 }
@@ -1248,7 +1396,10 @@ pub async fn overview(State(server): Shared, headers: HeaderMap) -> ApiResult<Js
         let state = server.control.read().clone();
         let mut alerts = Vec::new();
         let mut alert = |level: &str, kind: &str, message: String, target: Option<&str>| {
-            alerts.push(json!({"level": level, "kind": kind, "message": message, "target": target}));
+            alerts.push(json!({
+                "level": level, "kind": kind, "message": message, "target": target,
+                "id": format!("{kind}:{}", target.unwrap_or_default()), "section": super::insight::section(kind),
+            }));
         };
         let (mut bytes, mut records) = (0u64, 0u64);
         let mut by_state = BTreeMap::<String, u64>::new();
@@ -1324,16 +1475,36 @@ pub async fn overview(State(server): Shared, headers: HeaderMap) -> ApiResult<Js
             })
             .take(10)
             .collect();
+        server.insight.alerts_since(&token, &mut alerts, now);
+        let insight = &server.insight;
         Ok(Json(json!({
             "time": time_text(now),
-            "server": {"version": env!("CARGO_PKG_VERSION"), "status": if namespaces.iter().any(|ns| ns["usage"]["failed"] == true) { "degraded" } else { "ok" }},
-            "ingest": {"records_per_second": ops.ingest_rate()},
+            "server": {
+                "version": env!("CARGO_PKG_VERSION"),
+                "status": if namespaces.iter().any(|ns| ns["usage"]["failed"] == true) { "degraded" } else { "ok" },
+                "started": time_text(server.started), "uptime_seconds": (now - server.started).max(0) / 1_000_000_000,
+                "tls": server.tls, "insecure_http_allowed": server.insecure_http_allowed,
+                "scheduler": if server.control.persistent() { "running" } else { "off" },
+            },
+            "ingest": {
+                "records_per_second": ops.ingest_rate(),
+                // Server-wide counters: administrators of some namespaces only see their own namespaces' figures.
+                "accepted_records": token.global().then(|| insight.accepted.load(Ordering::Relaxed)),
+                "rejected": if token.global() { insight.rejected.json() } else { Value::Null },
+            },
             "namespaces": {"count": namespaces.len(), "by_state": by_state, "records": records, "bytes": bytes},
             "storage": {
                 "hot": {"bytes": bytes, "disk_free": free, "disk_total": total},
                 "backups": server.backup_dir.is_some(), "archive": server.archive_dir.is_some(),
                 // Where backups go is server configuration: namespace administrators only learn that there is a copy.
-                "remote": server.remote.as_ref().map(|target| if token.global() { target.describe() } else { json!({"configured": true}) }),
+                "remote": server.remote.as_ref().map(|target| if token.global() {
+                    let mut remote = target.describe();
+                    remote["last_upload"] = insight.last_upload();
+                    remote
+                } else {
+                    json!({"configured": true})
+                }),
+                "dirs": if token.global() { insight.dirs() } else { Value::Null },
                 "encryption": {
                     "backups_and_archives": server.keys.is_some(),
                     "key_id": server.keys.as_ref().filter(|_| token.global()).map(|keys| keys.active_id()),
@@ -1703,11 +1874,14 @@ pub async fn list_backups(
     let (_, ns) = admin_namespace(&server, &headers, q.ns.as_deref())?;
     blocking(move || {
         let root = backups::root(&server)?;
-        let remote: Option<Vec<String>> = match server.remote.as_deref() {
-            Some(target) => Some(
-                super::remote::list(target, &ns).map_err(super::remote::remote_error)?,
-            ),
-            None => None,
+        // An unreachable remote copy must not hide the local backups, the ones to restore from while it is down:
+        // they are listed with "remote": null (unknown) and the reason in "remote_error".
+        let (remote, remote_error): (Option<Vec<String>>, Option<String>) = match server.remote.as_deref() {
+            Some(target) => match super::remote::list(target, &ns) {
+                Ok(names) => (Some(names), None),
+                Err(error) => (None, Some(error.to_string())),
+            },
+            None => (None, None),
         };
         let describe = |name: &str, manifest: &Value, local: bool| {
             json!({
@@ -1736,7 +1910,11 @@ pub async fn list_backups(
         }
         items.sort_by(|a, b| b.0.cmp(&a.0));
         let items: Vec<Value> = items.into_iter().map(|(_, item)| item).collect();
-        Ok(Json(json!({"namespace": ns, "backups": items, "remote": server.remote.as_ref().map(|t| t.s3.target())})))
+        let mut body = json!({"namespace": ns, "backups": items, "remote": server.remote.as_ref().map(|t| t.s3.target())});
+        if let Some(error) = remote_error {
+            body["remote_error"] = json!(error);
+        }
+        Ok(Json(body))
     })
     .await
 }

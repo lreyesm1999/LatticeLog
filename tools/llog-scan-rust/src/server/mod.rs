@@ -16,6 +16,7 @@ mod formats;
 #[cfg(feature = "fuzzing")]
 pub mod fuzz;
 mod ha;
+mod insight;
 pub mod local;
 mod local_index;
 mod log;
@@ -182,6 +183,14 @@ struct Server {
     metrics_anonymous: bool,
     control: control::Control,
     operations: operations::Engine,
+    /// When this process started (nanoseconds since the epoch).
+    started: i64,
+    /// Started with `--certificate` (HTTPS).
+    tls: bool,
+    /// Started with `--allow-insecure-http`.
+    insecure_http_allowed: bool,
+    /// Counters, history and measurements for the console (`insight`).
+    insight: insight::Insight,
 }
 
 struct Namespace {
@@ -673,6 +682,7 @@ fn serve(
     };
     let scheduled = control.persistent();
     let operations = operations::Engine::new(scheduled.then_some(options.data.as_path()));
+    let https = tls.is_some();
     let state = Arc::new(Server {
         data: options.data,
         storage_options,
@@ -696,6 +706,10 @@ fn serve(
         metrics_anonymous: options.metrics_anonymous,
         control,
         operations,
+        started: now_nanos(),
+        tls: https,
+        insecure_http_allowed: options.allow_insecure_http,
+        insight: insight::Insight::default(),
     });
     if scheduled {
         operations::recover(&state)?;
@@ -714,6 +728,7 @@ fn serve(
             None
         };
         let scheduler = scheduled.then(|| tokio::spawn(operations::run(state.clone())));
+        let measurer = scheduled.then(|| tokio::spawn(insight::measure_dirs(state.clone())));
         let app = Router::new()
             .route("/v1/ingest", post(ingest))
             .route("/v1/search", get(search))
@@ -784,12 +799,12 @@ fn serve(
             .route("/v1/admin/runs", get(admin::runs))
             .route("/v1/admin/backups", get(admin::list_backups))
             .route("/v1/admin/backups/verify", post(admin::verify_backup))
+            .route("/v1/admin/metrics/history", get(insight::metrics_history))
+            .route("/v1/admin/schedule/preview", get(insight::schedule_preview))
+            .route("/v1/admin/remote/check", post(insight::remote_check))
             .route("/metrics", get(ops::metrics))
             .route("/ui", get(ops::html))
-            .route("/ui/app.js", get(ops::script))
-            .route("/ui/admin.js", get(ops::admin_script))
-            .route("/ui/i18n.js", get(ops::i18n_script))
-            .route("/ui/app.css", get(ops::stylesheet))
+            .route("/ui/{file}", get(ops::ui_file))
             .layer(DefaultBodyLimit::max(wire::MAX_REQUEST))
             .layer(axum::middleware::from_fn_with_state(
                 state.clone(),
@@ -805,8 +820,8 @@ fn serve(
         .with_graceful_shutdown(transport::shutdown(options.stdin_shutdown))
         .await?;
         drop(replicator);
-        if let Some(scheduler) = scheduler {
-            scheduler.abort();
+        for task in [scheduler, measurer].into_iter().flatten() {
+            task.abort();
         }
         for namespace in state.stores.read().expect("namespace registry").values() {
             namespace.writer.lock().expect("writer lock").finish()?;
@@ -830,8 +845,20 @@ fn valid_namespace(value: &str) -> bool {
 }
 
 async fn ingest(State(server): State<Arc<Server>>, request: Request) -> ApiResult<Json<Value>> {
+    let result = ingest_request(&server, request).await;
+    if let Err(error) = &result {
+        // Refusals are counted for the console: one atomic increment, on the error path only.
+        server
+            .insight
+            .rejected
+            .count(error.0, error.1["error"].as_str().unwrap_or_default());
+    }
+    result
+}
+
+async fn ingest_request(server: &Arc<Server>, request: Request) -> ApiResult<Json<Value>> {
     let headers = request.headers();
-    let (scope, epoch) = ha::ingest_scope(&server, headers)?;
+    let (scope, epoch) = ha::ingest_scope(server, headers)?;
     let token = server.auth.require(headers, scope)?;
     if let Some(epoch) = epoch {
         // Only a primary's replicate token for every namespace may move this server's epoch.
@@ -890,7 +917,7 @@ async fn ingest(State(server): State<Arc<Server>>, request: Request) -> ApiResul
     })?;
     let body = tokio::time::timeout(
         std::time::Duration::from_secs(15),
-        Bytes::from_request(request, &server),
+        Bytes::from_request(request, server.as_ref()),
     )
     .await
     .map_err(|_| {
@@ -927,7 +954,8 @@ async fn ingest(State(server): State<Arc<Server>>, request: Request) -> ApiResul
     }
     let observed = now_nanos();
     let ns_name = ns.clone();
-    let waiter = server.clone();
+    let waiter = server;
+    let server = server.clone();
     let (mut ack, confirmation, slot, namespace) = spawn_blocking(move || {
         let batch = Batch::read(&body).map_err(ApiError::invalid)?;
         server
@@ -960,6 +988,10 @@ async fn ingest(State(server): State<Arc<Server>>, request: Request) -> ApiResul
                     .retry_after(30),
                     AppendError::Gap(cursor) => ApiError::gap(cursor),
                 })?;
+        server.insight.accepted.fetch_add(
+            ack["stored"].as_u64().unwrap_or_default(),
+            Ordering::Relaxed,
+        );
         Ok((ack, confirmation, slot, namespace))
     })
     .await
@@ -994,7 +1026,7 @@ async fn ingest(State(server): State<Arc<Server>>, request: Request) -> ApiResul
             )
             .await
         {
-            return Err(replicated_failure(&waiter));
+            return Err(replicated_failure(waiter));
         }
         ack["ack"] = json!("ReplicatedConfirmed");
         ack["replicated_through"] = json!(target.to_string());

@@ -7,9 +7,15 @@ use std::{
     collections::HashMap,
     fs, io,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex, RwLock,
+        atomic::{AtomicI64, Ordering},
+    },
     time::{Duration, Instant, SystemTime},
 };
+
+/// `last_used` of a token is rewritten at most once a minute.
+const LAST_USED_STEP: i64 = 60_000_000_000;
 
 pub const INGEST: u8 = 1;
 pub const READ: u8 = 2;
@@ -112,6 +118,9 @@ pub struct Auth {
     loaded: Mutex<Loaded>,
     quotas: Mutex<HashMap<String, Bucket>>,
     secret: [u8; 32],
+    /// Token id → when it last authenticated (nanoseconds), in memory only. Read-mostly: a request takes the read lock
+    /// and compares one atomic; the write lock is only taken the first time a token is seen.
+    last_used: RwLock<HashMap<String, AtomicI64>>,
 }
 
 fn proof(secret: &[u8; 32], hash: &[u8]) -> Signature {
@@ -146,6 +155,7 @@ impl Auth {
             }),
             quotas: Mutex::default(),
             secret,
+            last_used: RwLock::default(),
         }
     }
 
@@ -162,6 +172,7 @@ impl Auth {
             }),
             quotas: Mutex::default(),
             secret,
+            last_used: RwLock::default(),
         })
     }
 
@@ -280,7 +291,36 @@ impl Auth {
                 matched = Some(token.clone());
             }
         }
+        drop(state);
+        if let Some(token) = &matched {
+            self.touch(&token.id, now);
+        }
         matched
+    }
+
+    /// Notes that `id` authenticated at `now`, at most once a minute per token.
+    fn touch(&self, id: &str, now: i64) {
+        if let Some(slot) = self.last_used.read().expect("token use").get(id) {
+            let last = slot.load(Ordering::Relaxed);
+            if now - last >= LAST_USED_STEP {
+                let _ = slot.compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed);
+            }
+            return;
+        }
+        self.last_used
+            .write()
+            .expect("token use")
+            .entry(id.to_owned())
+            .or_insert_with(|| AtomicI64::new(now));
+    }
+
+    /// When the token last authenticated in this process (to the minute), if it did.
+    pub fn last_used(&self, id: &str) -> Option<i64> {
+        self.last_used
+            .read()
+            .expect("token use")
+            .get(id)
+            .map(|slot| slot.load(Ordering::Relaxed))
     }
 
     pub fn require(&self, headers: &HeaderMap, scope: u8) -> ApiResult<Arc<Token>> {

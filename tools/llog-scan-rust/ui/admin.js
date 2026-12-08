@@ -1,40 +1,160 @@
-// LatticeLog console, administration (server only). Loaded after app.js and built on its helpers (h, statCard,
-// toast, num, bytes, state). Everything the server returns is data: it is shown with textContent, never as markup.
-// Destructive actions ask for the namespace name to be typed again; secrets are shown once and never stored.
+// LatticeLog console, administration core (server only). Loaded after app.js and built on its helpers (h, toast, num,
+// bytes, fmtFull, ago, state, $). The sections live in admin-system.js, admin-data.js, admin-protect.js and
+// admin-ops.js and register themselves with ADMIN.section(...).
+//
+// Rules every section follows:
+// - Everything the server returns is data: shown with textContent, never as markup. No inline styles in markup (the
+//   CSP forbids them); sizes that depend on data are set as properties (el.style.width).
+// - Nothing is invented: a value the server does not report is shown as unknown, with the reason.
+// - Destructive actions go through ui.confirm (impact first; the resource name typed for irreversible ones). The
+//   server checks the same confirmations.
+// - Secrets are shown once and never stored (no storage, no URL, no log).
+//
+// Component contract (used by the section modules):
+//   ui.page({ title, scope, intro, more, actions }, ...children)  page header; intro is ONE sentence, more = longer help folded
+//   ui.attention(items, { ok })                                    the page's status strip, first thing under the header:
+//       items [{ tone: bad|warn|info, title, text?, action?: { label, section, arg } | { label, run } }]; none -> "All in order"
+//   ui.tabs({ id, tabs: [{ key, label, count?, tone?, render: () => node|Promise<node> }] })  tabs, selection kept per page
+//   ui.menu(items, label?)  "⋯" menu for a row's secondary actions: [{ label, run, danger?, hint?, disabled?: reason }]
+//   ui.term(text, explanation)  a technical word with its explanation on hover and focus
+//   ui.fold(summary, ...children)  folded block (for what is fine, or rarely needed)
+//   ui.panel(title, { actions, note, id }, ...children)            a titled block of a page
+//   ui.stats(...ui.stat(label, value, { sub, tone, hint, onclick })) compact figures; tone ok|warn|bad|info|off
+//   ui.status(kind, text, { title })                               state chip with icon and word (not colour only)
+//   ui.table({ id, columns, rows, search, filters, pageSize, empty, onRow, rowLabel })
+//   ui.drawer(title, body, actions, { wide }) -> dialog            side panel; ui.dialog(...) centred
+//   ui.confirm({ title, resource, impact, typed, verb, danger, run })
+//   ui.empty({ kind, title, text, action })                        kind: none|filtered|forbidden|offline|unconfigured|unimplemented|error
+//   ui.notice(kind, title, text, ...extra)                          kind: info|warn|bad|ok
+//   ui.kv([[label, value, extra?], ...]); ui.meter(fraction, { tone, label }); ui.chart({ points, series, unit, height })
+//   ui.time(iso) relative time with the absolute time (and UTC) on hover; ui.duration(seconds); ui.copy(text)
+//   ui.field(label, control, { hint, error }); ui.input(attrs); ui.select(options, value, attrs); ui.segmented(options, value, onchange)
+//   ui.poll(fn, ms) refresh while the page is shown and visible; ui.track(label, promise) the operations tray
+//   adminApi(method, path, params, body) -> JSON, throws Error with .status and .code; act(label, fn) runs and refreshes
 "use strict";
 
-const ADMIN_SECTIONS = [
-  ["overview", tx("Infrastructure"), tx("Server health, ingestion, capacity and alerts")],
-  ["namespaces", tx("Namespaces"), tx("Create, configure, disable, delete and recover namespaces")],
-  ["access", tx("Access"), tx("Tokens, permissions, expiry, rotation and the audit log")],
-  ["retention", tx("Retention"), tx("Policies per namespace, the server default, previews and legal holds")],
-  ["backups", tx("Backup & recovery"), tx("Backups, verification and restores")],
-  ["operations", tx("Operations"), tx("Scheduled jobs, runs and failures")],
-  ["storage", tx("Storage"), tx("Where the data lives and how much")],
-  ["availability", tx("High availability"), tx("Replication and its limits")],
-  ["security", tx("Security"), tx("Encryption, credentials and server-wide settings")],
-];
+// h() skips null, undefined and false children; the sections rely on that when they replace a node's children
+// too, so these DOM methods do the same here instead of printing "null".
+{
+  const real = (nodes) => nodes.filter((n) => n !== null && n !== undefined && n !== false);
+  for (const name of ["replaceChildren", "append", "prepend"]) {
+    const native = Element.prototype[name];
+    Element.prototype[name] = function (...nodes) { return native.apply(this, real(nodes)); };
+  }
+}
+
+I18N.add({
+  "System": "Sistema",
+  "Data": "Gestión de datos",
+  "Protection": "Protección",
+  "Automation": "Automatización",
+  "Collapse the menu": "Contraer el menú",
+  "Expand the menu": "Expandir el menú",
+  "Updated {when}": "Actualizado {when}",
+  "Whole server": "Todo el servidor",
+  "Applies to every namespace of this server": "Se aplica a todos los namespaces de este servidor",
+  "Applies only to this namespace": "Se aplica solo a este namespace",
+  "Your namespaces": "Tus namespaces",
+  "Your token administers only some namespaces; you see and change only those": "Tu token administra solo algunos namespaces; solo ves y cambias esos",
+  "This node": "Este nodo",
+  "Applies to this server process only": "Se aplica solo a este proceso del servidor",
+  "Working…": "Trabajando…",
+  "What is this?": "¿Qué es esto?",
+  "All in order": "Todo en orden",
+  "{n} thing needs your attention": "{n} cosa necesita tu atención",
+  "{n} things need your attention": "{n} cosas necesitan tu atención",
+  "More actions": "Más acciones",
+  "to confirm": "para confirmar",
+  "Resource": "Recurso",
+  "What happens": "Qué ocurre",
+  "Search this table": "Buscar en esta tabla",
+  "All": "Todos",
+  "Columns": "Columnas",
+  "Show or hide columns": "Mostrar u ocultar columnas",
+  "{from}–{to} of {total}": "{from}–{to} de {total}",
+  "Previous page": "Página anterior",
+  "Next page": "Página siguiente",
+  "Rows per page": "Filas por página",
+  "Sort by {column}": "Ordenar por {column}",
+  "Nothing here yet": "Todavía no hay nada",
+  "No results for these filters": "Ningún resultado con estos filtros",
+  "Clear the search and filters": "Borra la búsqueda y los filtros",
+  "Not allowed": "Sin permiso",
+  "Your token cannot see this.": "Tu token no puede ver esto.",
+  "Server unreachable": "Servidor inaccesible",
+  "The console lost the connection. It retries on the next refresh.": "La consola perdió la conexión. Reintenta en la siguiente actualización.",
+  "Not configured": "No configurado",
+  "Not implemented": "No implementado",
+  "Something went wrong": "Algo salió mal",
+  "{n} s": "{n} s",
+  "{n} min": "{n} min",
+  "{n} h": "{n} h",
+  "{n} d": "{n} d",
+  "{h} h {m} min": "{h} h {m} min",
+  "{d} d {h} h": "{d} d {h} h",
+  "in {n} min": "en {n} min",
+  "in {n} h": "en {n} h",
+  "in {n} days": "en {n} días",
+  "in a moment": "en un momento",
+  "{time} (your time) · {utc} UTC": "{time} (tu hora) · {utc} UTC",
+  "Operations started from this page": "Operaciones iniciadas desde esta página",
+  "done": "hecho",
+  "Clear finished": "Quitar las terminadas",
+  "{n} running": "{n} en curso",
+  "Keyboard shortcuts": "Atajos de teclado",
+  "Go to a section: press g, then the letter shown next to it in the menu.": "Ir a una sección: pulsa g y luego la letra que aparece junto a ella en el menú.",
+  "Focus the table search": "Ir a la búsqueda de la tabla",
+  "Show this help": "Mostrar esta ayuda",
+  "Collapse or expand the menu": "Contraer o expandir el menú",
+  "Critical": "Crítico",
+  "Disconnected": "Desconectado",
+  "No information": "Sin información",
+  "Not available": "No disponible",
+  "Protected": "Protegido",
+  "Not protected": "No protegido",
+  "Not applicable": "No aplica",
+  "Already running": "Ya está en curso",
+});
+
+// ------------------------------------------------------------------ server access
 
 const adm = {
-  me: null,          // /v1/whoami
-  section: loadSession("ll-admin") || "overview",
+  me: null,             // /v1/whoami
+  section: "overview",
+  arg: "",              // the section's argument from the address (a namespace, a backup...)
   seq: 0,
+  updated: 0,
+  polls: [],
+  pending: new Map(),   // GET requests in flight, shared by identical calls
 };
 
+/** A call to the administrative API. Identical GETs in flight share one request. */
 async function adminApi(method, path, params = {}, body) {
   const url = new URL(path, location.origin);
   for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== null && v !== "") url.searchParams.set(k, v);
-  const init = { method, headers: { Authorization: "Bearer " + state.token } };
-  if (body !== undefined) { init.headers["Content-Type"] = "application/json"; init.body = JSON.stringify(body); }
-  const resp = await fetch(url, init);
-  const data = await resp.json().catch(() => ({}));
-  if (!resp.ok) {
-    const err = new Error(data.message || data.error || `HTTP ${resp.status}`);
-    err.status = resp.status;
-    err.code = data.error || "";
-    throw err;
-  }
-  return data;
+  const key = method === "GET" ? url.toString() : null;
+  if (key && adm.pending.has(key)) return adm.pending.get(key);
+  const run = (async () => {
+    const init = { method, headers: { Authorization: "Bearer " + state.token } };
+    if (body !== undefined) { init.headers["Content-Type"] = "application/json"; init.body = JSON.stringify(body); }
+    let resp;
+    try { resp = await fetch(url, init); } catch (cause) {
+      const err = new Error(tx("The console lost the connection. It retries on the next refresh."));
+      err.status = 0; err.code = "offline"; err.cause = cause;
+      throw err;
+    }
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      const err = new Error(data.message || data.error || `HTTP ${resp.status}`);
+      err.status = resp.status;
+      err.code = data.error || "";
+      err.data = data;
+      throw err;
+    }
+    return data;
+  })();
+  if (key) { adm.pending.set(key, run); run.finally(() => adm.pending.delete(key)).catch(() => {}); }
+  return run;
 }
 
 /** Shows the Admin tab when the token is an administrator of a server that has the administrative API. */
@@ -47,47 +167,14 @@ async function adminProbe() {
   } catch { /* a per-user service or an older server: no administration here */ }
   tab.hidden = !adm.me;
   if (!adm.me && state.view === "admin") switchView("sources");
+  // An address such as #admin/namespaces/acme~web opens that page (app.js shows the view after this).
+  if (adm.me && readAddress()) state.view = "admin";
 }
 
-const when = (iso) => (iso ? fmtFull(toMs(iso)) : "–");
-const badge = (text, cls = "") => h("span", { class: `badge ${cls}`, text });
-const STATE_CLASS = { active: "ok", disabled: "warn", deleting: "bad", deleted: "bad", revoked: "bad", expired: "warn", succeeded: "ok", failed: "bad", interrupted: "warn", cancelled: "warn", started: "live" };
-// States come from the server as fixed words; anything else is shown as it came.
-const STATE_LABEL = { active: tx("active"), disabled: tx("disabled"), deleting: tx("deleting"), deleted: tx("deleted"), revoked: tx("revoked"), expired: tx("expired"), succeeded: tx("succeeded"), failed: tx("failed"), interrupted: tx("interrupted"), cancelled: tx("cancelled"), started: tx("started") };
-const stateBadge = (s) => badge(STATE_LABEL[s || "active"] || s, STATE_CLASS[s || "active"] || "");
-
-function section(title, intro, ...body) {
-  return h("section", { class: "adm-section" },
-    h("div", { class: "adm-head" }, h("h2", { text: title }), intro ? h("p", { class: "muted small", text: intro }) : null),
-    ...body);
-}
-
-function table(headers, rows, empty) {
-  if (!rows.length) return h("div", { class: "card adm-empty muted", text: empty });
-  return h("div", { class: "table-wrap card" },
-    h("table", { class: "plain adm-table" },
-      h("thead", {}, h("tr", {}, ...headers.map((x) => h("th", { class: x.startsWith("#") ? "num" : "", text: x.replace(/^#/, "") })))),
-      h("tbody", {}, ...rows)));
-}
-
-function notAvailable(title, text) {
-  return h("div", { class: "card adm-na" }, badge(tx("not available"), "warn"), h("strong", { text: title }), h("p", { class: "muted small", text }));
-}
-
-function loading(main) {
-  main.replaceChildren(h("div", { class: "loading" }, h("span", { class: "spinner" }), tx("Loading…")));
-}
-
-function failed(main, err) {
-  main.replaceChildren(h("div", { class: "card adm-error", role: "alert" },
-    h("strong", { text: tx("Could not load this section") }), h("p", { class: "muted", text: err.message }),
-    h("button", { type: "button", onclick: () => renderAdmin() }, tx("Try again"))));
-}
-
-/** Runs an action, reports it, and redraws the section. */
+/** Runs an action, reports it, and redraws the section. Returns the result, or null when it failed. */
 async function act(label, fn) {
   try {
-    const out = await fn();
+    const out = await ui.track(label, fn());
     toast(label);
     await renderAdmin(true);
     return out;
@@ -97,474 +184,671 @@ async function act(label, fn) {
   }
 }
 
-// ------------------------------------------------------------------ dialogs
+// ------------------------------------------------------------------ formatting
 
-function dialog(title, body, actions) {
-  const d = h("dialog", { class: "card adm-dialog", "aria-label": title },
-    h("h2", { text: title }), body, h("div", { class: "row-end" }, ...actions));
+const NBSP = " ";
+const ui = {};
+
+ui.duration = (seconds) => {
+  if (seconds === null || seconds === undefined || !Number.isFinite(Number(seconds))) return "–";
+  const s = Math.max(0, Number(seconds));
+  if (s < 1) return `${Math.round(s * 1000)}${NBSP}ms`;
+  if (s < 60) return tx("{n} s", { n: s < 10 ? s.toFixed(1) : Math.round(s) });
+  if (s < 3600) return tx("{n} min", { n: Math.round(s / 60) });
+  if (s < 86400) { const hh = Math.floor(s / 3600); const mm = Math.round((s % 3600) / 60); return mm ? tx("{h} h {m} min", { h: hh, m: mm }) : tx("{n} h", { n: hh }); }
+  const d = Math.floor(s / 86400); const hh = Math.round((s % 86400) / 3600);
+  return hh ? tx("{d} d {h} h", { d, h: hh }) : tx("{n} d", { n: d });
+};
+
+function future(ms) {
+  const s = (ms - Date.now()) / 1000;
+  if (s < 45) return tx("in a moment");
+  if (s < 3600) return tx("in {n} min", { n: Math.round(s / 60) });
+  if (s < 86400) return tx("in {n} h", { n: Math.round(s / 3600) });
+  return tx("in {n} days", { n: Math.round(s / 86400) });
+}
+
+const utcText = (ms) => new Date(ms).toISOString().replace("T", " ").slice(0, 19);
+
+/** A time: relative when recent, the absolute local time and UTC on hover (and for screen readers). */
+ui.time = (iso, opts = {}) => {
+  if (!iso) return h("span", { class: "muted", text: opts.none ?? "–" });
+  const ms = typeof iso === "number" ? iso : toMs(iso);
+  if (!Number.isFinite(ms)) return h("span", { text: String(iso) });
+  const absolute = tx("{time} (your time) · {utc} UTC", { time: fmtFull(ms), utc: utcText(ms) });
+  const text = opts.absolute ? fmtFull(ms) : ms > Date.now() + 1000 ? future(ms) : ago(ms);
+  return h("time", { datetime: new Date(ms).toISOString(), title: absolute, "aria-label": absolute, text });
+};
+
+/** Health and protection states with one word each, the same everywhere. */
+const HEALTH = {
+  healthy: ["ok", tx("Healthy")], degraded: ["warn", tx("Degraded")], critical: ["bad", tx("Critical")],
+  disconnected: ["bad", tx("Disconnected")], unknown: ["unknown", tx("No information")], unconfigured: ["off", tx("Not configured")],
+  unavailable: ["off", tx("Not available")], unimplemented: ["off", tx("Not implemented")],
+  protected: ["ok", tx("Protected")], unprotected: ["warn", tx("Not protected")], na: ["na", tx("Not applicable")],
+};
+/** A health or protection state chip: ui.health("degraded"), ui.health("unconfigured", "custom words"). */
+ui.health = (kind, text, opts) => { const [tone, word] = HEALTH[kind] || HEALTH.unknown; return ui.status(tone, text || word, opts); };
+
+const when = (iso) => (iso ? fmtFull(toMs(iso)) : "–");
+const pct = (fraction) => `${Math.round(fraction * 100)}${NBSP}%`;
+
+// ------------------------------------------------------------------ icons (16 px strokes, decorative unless labelled)
+
+const ICONS = {
+  server: "M2.5 3.5h11v4h-11zM2.5 8.5h11v4h-11zM5 5.5h.01M5 10.5h.01",
+  bell: "M8 2.5a3.5 3.5 0 0 0-3.5 3.5v2.5L3 11h10l-1.5-2.5V6A3.5 3.5 0 0 0 8 2.5zM6.5 13a1.5 1.5 0 0 0 3 0",
+  activity: "M2 8h3l2-4.5 2 9 2-4.5h3",
+  nodes: "M4 4.5a1.5 1.5 0 1 0 0-.01M12 4.5a1.5 1.5 0 1 0 0-.01M8 12.5a1.5 1.5 0 1 0 0-.01M5.3 5.2l2 5.6M10.7 5.2l-2 5.6M5.5 4h5",
+  box: "M2.5 5 8 2.5 13.5 5v6L8 13.5 2.5 11zM2.5 5 8 7.5 13.5 5M8 7.5v6",
+  disk: "M2.5 4.5c0-1.1 2.5-2 5.5-2s5.5.9 5.5 2v7c0 1.1-2.5 2-5.5 2s-5.5-.9-5.5-2zM2.5 4.5c0 1.1 2.5 2 5.5 2s5.5-.9 5.5-2M2.5 8c0 1.1 2.5 2 5.5 2s5.5-.9 5.5-2",
+  clock: "M8 2.5a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11zM8 5v3.2l2 1.3",
+  shield: "M8 2 3 4v3.5c0 3 2.2 5.4 5 6.5 2.8-1.1 5-3.5 5-6.5V4zM6 8l1.5 1.5L10.5 6.5",
+  lock: "M4 7.5h8v6H4zM5.5 7.5V5.5a2.5 2.5 0 0 1 5 0v2",
+  key: "M10 2.5a3.5 3.5 0 1 1-2.9 5.4L2.5 12.5v1h2v-1.5H6V10.5h1.5l.6-.6",
+  gear: "M8 5.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5zM8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4",
+  ok: "M3.5 8.5l3 3 6-7",
+  warn: "M8 2.5 1.5 13.5h13zM8 6.5v3.2M8 11.6h.01",
+  bad: "M8 2.5a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11zM5.8 5.8l4.4 4.4M10.2 5.8l-4.4 4.4",
+  info: "M8 2.5a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11zM8 7.2v3.6M8 5.2h.01",
+  off: "M8 2.5a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11zM5 8h6",
+  unknown: "M6.3 6.2a1.8 1.8 0 1 1 2.4 1.7c-.5.2-.7.6-.7 1.1v.4M8 11.6h.01",
+  chevron: "M6 4l4 4-4 4",
+  menu: "M2.5 4.5h11M2.5 8h11M2.5 11.5h11",
+  plus: "M8 3.5v9M3.5 8h9",
+  refresh: "M13 8a5 5 0 1 1-1.5-3.6M13 2.5v3h-3",
+  copy: "M5.5 5.5h7v7h-7zM3.5 10.5v-7h7",
+  external: "M9.5 2.5h4v4M13.5 2.5 8 8M11.5 9.5v4h-9v-9h4",
+};
+
+/** An inline icon. Decorative (aria-hidden) unless a label is given. */
+function icon(name, label) {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", "0 0 16 16");
+  svg.setAttribute("class", "ic");
+  if (label) { svg.setAttribute("role", "img"); svg.setAttribute("aria-label", label); } else svg.setAttribute("aria-hidden", "true");
+  const path = document.createElementNS(ns, "path");
+  path.setAttribute("d", ICONS[name] || ICONS.unknown);
+  svg.append(path);
+  return svg;
+}
+ui.icon = icon;
+
+// ------------------------------------------------------------------ building blocks
+
+const STATUS_ICON = { ok: "ok", warn: "warn", bad: "bad", info: "info", live: "activity", off: "off", unknown: "unknown", na: "off" };
+
+/** A state chip: icon plus word, so it never relies on colour alone. */
+ui.status = (kind, text, opts = {}) => h("span", { class: `st st-${kind}`, title: opts.title || null }, icon(STATUS_ICON[kind] || "unknown"), h("span", { text }));
+
+ui.page = ({ title, scope, intro, more, actions = [], crumbs = [] }, ...children) => {
+  const sec = ADMIN.sections.get(adm.section);
+  const group = sec ? ADMIN.groups.find((g) => g.key === sec.group) : null;
+  const trail = [tx("Administration"), group?.label, ...(crumbs.length ? [h("a", { href: `#admin/${adm.section}`, text: sec?.label })] : []), ...crumbs].filter(Boolean);
+  const updated = h("span", { class: "adm-updated muted", id: "adm-updated" });
+  const head = h("header", { class: "adm-page-head" },
+    h("nav", { class: "adm-crumbs", "aria-label": tx("Administration sections") },
+      ...trail.flatMap((c, i) => [i ? h("span", { class: "sep", "aria-hidden": "true", text: "/" }) : null, typeof c === "string" ? h("span", { text: c }) : c])),
+    h("div", { class: "adm-title-row" },
+      h("h1", { text: title }),
+      scope ? scopeChip(scope) : null,
+      h("span", { class: "spacer" }),
+      updated,
+      h("button", { type: "button", class: "ghost icon-btn", title: tx("Refresh"), "aria-label": tx("Refresh"), onclick: () => renderAdmin(true) }, icon("refresh")),
+      ...actions),
+    intro || more ? h("div", { class: "adm-intro-row" },
+      intro ? h("p", { class: "adm-intro", text: intro }) : null,
+      more ? h("details", { class: "adm-more" }, h("summary", { text: tx("What is this?") }),
+        ...(Array.isArray(more) ? more : [more]).map((m) => (m instanceof Node ? m : h("p", { text: m })))) : null) : null);
+  return h("div", { class: "adm-page" }, head, ...children);
+};
+
+/** The page's status strip: what needs the reader now and the one action that fixes each thing; one quiet line when nothing does. */
+ui.attention = (items = [], opts = {}) => {
+  const list = items.filter(Boolean).sort((a, b) => ({ bad: 0, warn: 1, info: 2 }[a.tone] ?? 3) - ({ bad: 0, warn: 1, info: 2 }[b.tone] ?? 3));
+  if (!list.length) {
+    return h("div", { class: "adm-attn ok", role: "status" }, icon("ok"), h("strong", { text: tx("All in order") }), opts.ok ? h("span", { class: "muted", text: opts.ok }) : null);
+  }
+  const worst = list[0].tone === "bad" ? "bad" : list[0].tone === "warn" ? "warn" : "info";
+  return h("section", { class: `adm-attn ${worst}`, "aria-label": txn("{n} thing needs your attention", "{n} things need your attention", list.length, { n: num(list.length) }) },
+    h("div", { class: "adm-attn-head" }, icon(worst === "info" ? "info" : worst),
+      h("strong", { text: txn("{n} thing needs your attention", "{n} things need your attention", list.length, { n: num(list.length) }) })),
+    h("ul", {}, ...list.map((it) => {
+      const a = it.action;
+      const btn = !a ? null : h("button", { type: "button", class: "small", text: a.label, onclick: a.section ? () => go(a.section, a.arg || "") : a.run });
+      return h("li", { class: `t-${it.tone || "info"}` }, icon(it.tone === "bad" ? "bad" : it.tone === "warn" ? "warn" : "info"),
+        h("div", { class: "what" }, h("span", { class: "ttl", text: it.title }), it.text ? h("span", { class: "muted small", text: it.text }) : null),
+        btn);
+    })));
+};
+
+/** Tabs that split a long page; the chosen tab is kept while the console stays on that page (refreshes included). */
+const TAB_CHOICE = new Map();
+ui.tabs = ({ id, tabs }) => {
+  const list = tabs.filter(Boolean);
+  let current = list.find((t) => t.key === TAB_CHOICE.get(id)) ? TAB_CHOICE.get(id) : list[0]?.key;
+  const panel = h("div", { class: "adm-tabpanel", role: "tabpanel", id: `tp-${id}`, tabindex: "0" });
+  const buttons = list.map((t) => h("button", { type: "button", role: "tab", id: `tb-${id}-${t.key}`, "aria-controls": `tp-${id}`,
+    onclick: () => select(t.key), onkeydown: (ev) => {
+      const i = list.indexOf(t);
+      const next = ev.key === "ArrowRight" ? list[(i + 1) % list.length] : ev.key === "ArrowLeft" ? list[(i - 1 + list.length) % list.length] : null;
+      if (next) { ev.preventDefault(); select(next.key); bar.querySelector(`#tb-${CSS.escape(id)}-${CSS.escape(next.key)}`)?.focus(); }
+    } }, t.label, t.count ? h("span", { class: `cnt ${t.tone || ""}`, text: String(t.count) }) : null));
+  const bar = h("div", { class: "adm-tabs", role: "tablist" }, ...buttons);
+  const select = async (key) => {
+    current = key; TAB_CHOICE.set(id, key);
+    buttons.forEach((b, i) => { const on = list[i].key === key; b.setAttribute("aria-selected", String(on)); b.tabIndex = on ? 0 : -1; });
+    panel.setAttribute("aria-labelledby", `tb-${id}-${key}`);
+    const t = list.find((x) => x.key === key);
+    panel.replaceChildren(h("div", { class: "adm-loading", role: "status" }, h("span", { class: "spinner" }), tx("Loading…")));
+    try {
+      const node = await t.render();
+      if (current === key) panel.replaceChildren(...(Array.isArray(node) ? node : [node]));
+    } catch (err) {
+      if (current === key) panel.replaceChildren(ui.empty({ kind: err.status === 403 ? "forbidden" : "error", text: err.message }));
+    }
+  };
+  if (current) select(current);
+  return h("div", { class: "adm-tabset" }, bar, panel);
+};
+
+/** A row's secondary actions behind one "⋯" button; a disabled item says why. */
+ui.menu = (items, label) => {
+  const list = items.filter(Boolean);
+  if (!list.length) return null;
+  const wrap = h("span", { class: "adm-menu" });
+  const pop = h("div", { class: "adm-menu-pop", role: "menu", hidden: true });
+  const btn = h("button", { type: "button", class: "ghost icon-btn small", "aria-haspopup": "menu", "aria-expanded": "false", "aria-label": label || tx("More actions"), title: label || tx("More actions"), text: "⋯" });
+  const close = () => { pop.hidden = true; btn.setAttribute("aria-expanded", "false"); document.removeEventListener("click", outside, true); };
+  const outside = (ev) => { if (!wrap.contains(ev.target)) close(); };
+  const entries = list.map((it) => h("button", { type: "button", role: "menuitem", class: it.danger ? "danger-text" : "",
+    "aria-disabled": it.disabled ? "true" : null, title: it.disabled || it.hint || null,
+    onclick: (ev) => { ev.stopPropagation(); if (it.disabled) { toast(it.disabled); return; } close(); it.run(); } }, it.label));
+  pop.append(...entries);
+  btn.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    if (!pop.hidden) { close(); return; }
+    pop.hidden = false; btn.setAttribute("aria-expanded", "true");
+    // fixed to the viewport so a scrolling table does not clip it; it closes when the page scrolls
+    const r = btn.getBoundingClientRect();
+    const below = window.innerHeight - r.bottom > pop.offsetHeight + 8;
+    pop.style.top = `${below ? r.bottom + 4 : Math.max(8, r.top - pop.offsetHeight - 4)}px`;
+    pop.style.left = `${Math.max(8, r.right - pop.offsetWidth)}px`;
+    entries[0]?.focus({ preventScroll: true });
+    document.addEventListener("click", outside, true);
+    window.addEventListener("scroll", close, { once: true, capture: true });
+  });
+  pop.addEventListener("keydown", (ev) => {
+    const i = entries.indexOf(document.activeElement);
+    if (ev.key === "Escape") { ev.preventDefault(); close(); btn.focus(); }
+    else if (ev.key === "ArrowDown") { ev.preventDefault(); entries[(i + 1) % entries.length].focus(); }
+    else if (ev.key === "ArrowUp") { ev.preventDefault(); entries[(i - 1 + entries.length) % entries.length].focus(); }
+  });
+  wrap.append(btn, pop);
+  return wrap;
+};
+
+/** A technical word with its plain explanation, readable with the mouse and with the keyboard. */
+ui.term = (text, explanation) => h("span", { class: "adm-term", tabindex: "0", "data-tip": explanation, "aria-label": `${text}: ${explanation}` }, text);
+
+/** A folded block: what is fine, or what is rarely needed. */
+ui.fold = (summary, ...children) => h("details", { class: "adm-fold" }, h("summary", {}, summary), h("div", { class: "adm-fold-body" }, ...children));
+
+/** What a page's settings apply to: the whole server, this node, one namespace, or the caller's namespaces. */
+function scopeChip(scope) {
+  const kinds = {
+    server: [tx("Whole server"), tx("Applies to every namespace of this server")],
+    node: [tx("This node"), tx("Applies to this server process only")],
+    mine: [tx("Your namespaces"), tx("Your token administers only some namespaces; you see and change only those")],
+  };
+  if (typeof scope === "object" && scope.ns) return h("span", { class: "scope scope-ns", title: tx("Applies only to this namespace") }, h("span", { class: "muted", text: tx("Namespace") }), h("code", { text: scope.ns }));
+  const [label, hint] = kinds[scope] || [String(scope), ""];
+  return h("span", { class: `scope scope-${scope}`, title: hint }, label);
+}
+ui.scope = scopeChip;
+
+ui.panel = (title, opts = {}, ...children) => h("section", { class: "adm-panel", id: opts.id || null, "aria-label": title || null },
+  title || opts.actions ? h("div", { class: "adm-panel-head" }, title ? h("h2", { text: title }) : null, opts.note ? h("span", { class: "muted small", text: opts.note }) : null, h("span", { class: "spacer" }), ...(opts.actions || [])) : null,
+  ...children);
+
+ui.stats = (...items) => h("div", { class: "adm-stats" }, ...items.filter(Boolean));
+
+ui.stat = (label, value, opts = {}) => {
+  const tag = opts.onclick ? "button" : "div";
+  return h(tag, { class: `adm-stat ${opts.tone ? "tone-" + opts.tone : ""}`, type: opts.onclick ? "button" : null, onclick: opts.onclick || null, title: opts.hint || null },
+    h("span", { class: "label", text: label }),
+    h("span", { class: "value" }, value instanceof Node ? value : String(value ?? "–")),
+    opts.sub ? h("span", { class: "sub" }, opts.sub instanceof Node ? opts.sub : String(opts.sub)) : null);
+};
+
+ui.kv = (rows) => h("dl", { class: "adm-kv" }, ...rows.filter((r) => r && r[1] !== undefined && r[1] !== null && r[1] !== "")
+  .flatMap(([k, v, extra]) => [h("dt", { text: k }), h("dd", {}, v instanceof Node ? v : h("span", { text: String(v) }), extra || null)]));
+
+ui.notice = (kind, title, text, ...extra) => h("div", { class: `adm-notice n-${kind}`, role: kind === "bad" ? "alert" : null },
+  icon(kind === "ok" ? "ok" : kind === "bad" ? "bad" : kind === "warn" ? "warn" : "info"),
+  h("div", {}, title ? h("strong", { text: title }) : null, text ? h("p", { text }) : null, ...extra));
+
+ui.meter = (fraction, opts = {}) => {
+  const f = Math.max(0, Math.min(1, Number(fraction) || 0));
+  const fill = h("span", { class: `fill ${opts.tone || (f >= 1 ? "bad" : f >= 0.8 ? "warn" : "")}` });
+  fill.style.width = `${(f * 100).toFixed(1)}%`;
+  return h("span", { class: "adm-meter", role: "meter", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(Math.round(f * 100)), "aria-label": opts.label || pct(f) },
+    h("span", { class: "track" }, fill), opts.text === false ? null : h("span", { class: "n", text: opts.text || pct(f) }));
+};
+
+ui.empty = ({ kind = "none", title, text, action } = {}) => {
+  const defaults = {
+    none: [tx("Nothing here yet"), "", "info"],
+    filtered: [tx("No results for these filters"), tx("Clear the search and filters"), "info"],
+    forbidden: [tx("Not allowed"), tx("Your token cannot see this."), "lock"],
+    offline: [tx("Server unreachable"), tx("The console lost the connection. It retries on the next refresh."), "bad"],
+    unconfigured: [tx("Not configured"), "", "off"],
+    unimplemented: [tx("Not implemented"), "", "off"],
+    error: [tx("Something went wrong"), "", "bad"],
+  };
+  const [t, x, ic] = defaults[kind] || defaults.none;
+  return h("div", { class: `adm-empty e-${kind}`, role: kind === "error" || kind === "offline" ? "alert" : null },
+    icon(ic), h("strong", { text: title || t }), (text ?? x) ? h("p", { text: text ?? x }) : null, action || null);
+};
+
+ui.copy = (text, label) => h("button", { type: "button", class: "ghost small copy-btn", title: tx("Copy"), "aria-label": label || tx("Copy"), onclick: async (ev) => {
+  ev.stopPropagation();
+  try { await navigator.clipboard.writeText(text); toast(tx("Copied")); } catch { toast(tx("Copy is not available here")); }
+} }, icon("copy"));
+
+let fieldSeq = 0;
+ui.field = (label, control, opts = {}) => {
+  const id = control.id || `f${++fieldSeq}`;
+  control.id = id;
+  const hint = opts.hint ? h("span", { class: "hint", id: `${id}-hint`, text: opts.hint }) : null;
+  const error = h("span", { class: "field-error", id: `${id}-err`, role: "alert", text: opts.error || "" });
+  control.setAttribute("aria-describedby", [hint ? `${id}-hint` : "", `${id}-err`].filter(Boolean).join(" "));
+  const wrap = h("div", { class: "adm-field" }, h("label", { for: id, text: label }), control, hint, error);
+  wrap.setError = (text) => { error.textContent = text || ""; control.setAttribute("aria-invalid", text ? "true" : "false"); };
+  return wrap;
+};
+ui.input = (attrs = {}) => h("input", { autocomplete: "off", spellcheck: "false", ...attrs });
+ui.select = (options, value, attrs = {}) => {
+  const s = h("select", attrs, ...options.map(([v, label]) => h("option", { value: v, text: label })));
+  if (value !== undefined && value !== null) s.value = value;
+  return s;
+};
+ui.check = (label, checked, attrs = {}) => {
+  const c = h("input", { type: "checkbox", ...attrs }); c.checked = !!checked;
+  const wrap = h("label", { class: "adm-check" }, c, h("span", { text: label }));
+  wrap.input = c;
+  return wrap;
+};
+/** Buttons that pick one option (a radio group for assistive technology). */
+ui.segmented = (options, value, onchange, label) => {
+  const group = h("div", { class: "adm-seg", role: "radiogroup", "aria-label": label || null });
+  const draw = () => group.replaceChildren(...options.map(([v, text]) => h("button", { type: "button", role: "radio", "aria-checked": String(v === group.value), class: v === group.value ? "on" : "",
+    onclick: () => { group.value = v; draw(); onchange?.(v); } }, text)));
+  group.value = value;
+  draw();
+  return group;
+};
+
+// ------------------------------------------------------------------ tables
+
+function loadTablePrefs(id) { try { return JSON.parse(localStorage.getItem(`ll-adm-table:${id}`) || "{}"); } catch { return {}; } }
+function saveTablePrefs(id, prefs) { try { localStorage.setItem(`ll-adm-table:${id}`, JSON.stringify(prefs)); } catch { /* not remembered */ } }
+
+/**
+ * A resource table: search, filters, sort, pages and column choice, remembered per table id.
+ * columns: [{ key, label, num, sort (value fn or false), render (row → node|text), optional (can be hidden), hidden (by default) }]
+ * filters: [{ key, label, options: [[value, label]], test: (row, value) → bool }]
+ */
+ui.table = ({ id, columns, rows, search, filters = [], pageSize = 25, empty, onRow, rowLabel, caption, toolbar = [] }) => {
+  const prefs = { sort: null, dir: 1, hidden: columns.filter((c) => c.hidden).map((c) => c.key), size: pageSize, ...(id ? loadTablePrefs(id) : {}) };
+  const st = { q: "", page: 0, filter: Object.fromEntries(filters.map((f) => [f.key, ""])) };
+  const wrap = h("div", { class: "adm-table" });
+  const body = h("div", {});
+  const searchBox = search ? ui.input({ type: "search", class: "adm-search", placeholder: tx("Search"), "aria-label": tx("Search this table"), "data-table-search": "" }) : null;
+  searchBox?.addEventListener("input", () => { st.q = searchBox.value.trim().toLowerCase(); st.page = 0; draw(); });
+  const filterEls = filters.map((f) => {
+    const s = ui.select([["", `${f.label}: ${tx("All")}`], ...f.options], "", { "aria-label": f.label });
+    s.addEventListener("change", () => { st.filter[f.key] = s.value; st.page = 0; draw(); });
+    return s;
+  });
+  const optional = columns.filter((c) => c.optional);
+  const colBtn = optional.length ? h("details", { class: "adm-cols" }, h("summary", { title: tx("Show or hide columns"), text: tx("Columns") }),
+    h("div", { class: "menu" }, ...optional.map((c) => { const ck = ui.check(c.label, !prefs.hidden.includes(c.key)); ck.input.addEventListener("change", () => {
+      prefs.hidden = ck.input.checked ? prefs.hidden.filter((k) => k !== c.key) : [...prefs.hidden, c.key]; if (id) saveTablePrefs(id, prefs); draw(); }); return ck; }))) : null;
+  const bar = searchBox || filterEls.length || colBtn || toolbar.length ? h("div", { class: "adm-table-bar" }, searchBox, ...filterEls, h("span", { class: "spacer" }), ...toolbar, colBtn) : null;
+  wrap.append(...[bar, body].filter(Boolean));
+
+  const visible = () => columns.filter((c) => !prefs.hidden.includes(c.key));
+  const sortValue = (c, r) => (typeof c.sort === "function" ? c.sort(r) : r[c.key]);
+  function draw() {
+    let list = rows.filter((r) => (!st.q || (search ? search(r) : "").toLowerCase().includes(st.q)) && filters.every((f) => !st.filter[f.key] || f.test(r, st.filter[f.key])));
+    const sc = columns.find((c) => c.key === prefs.sort && c.sort !== false);
+    if (sc) list = [...list].sort((a, b) => { const x = sortValue(sc, a); const y = sortValue(sc, b); return (x === y ? 0 : x === undefined || x === null ? 1 : y === undefined || y === null ? -1 : x < y ? -1 : 1) * prefs.dir; });
+    if (!rows.length) { body.replaceChildren(ui.empty(empty || {})); return; }
+    if (!list.length) { body.replaceChildren(ui.empty({ kind: "filtered", action: h("button", { type: "button", class: "ghost", onclick: () => { st.q = ""; if (searchBox) searchBox.value = ""; for (const [i, f] of filters.entries()) { st.filter[f.key] = ""; filterEls[i].value = ""; } draw(); } }, tx("Clear filters")) })); return; }
+    const size = Number(prefs.size) || pageSize;
+    const pages = Math.max(1, Math.ceil(list.length / size));
+    st.page = Math.min(st.page, pages - 1);
+    const slice = list.slice(st.page * size, st.page * size + size);
+    const cols = visible();
+    const head = h("tr", {}, ...cols.map((c) => {
+      const sorted = prefs.sort === c.key;
+      const th = h("th", { class: c.num ? "num" : "", scope: "col", "aria-sort": sorted ? (prefs.dir > 0 ? "ascending" : "descending") : null });
+      if (c.sort === false || !c.label) th.textContent = c.label || "";
+      else th.append(h("button", { type: "button", class: "th-sort", title: tx("Sort by {column}", { column: c.label }), onclick: () => {
+        prefs.dir = prefs.sort === c.key ? -prefs.dir : 1; prefs.sort = c.key; if (id) saveTablePrefs(id, prefs); draw(); } }, c.label, sorted ? h("span", { class: "arrow", "aria-hidden": "true", text: prefs.dir > 0 ? "▲" : "▼" }) : null));
+      return th;
+    }));
+    const trs = slice.map((r) => {
+      const tr = h("tr", onRow ? { class: "click", tabindex: "0", "aria-label": rowLabel ? rowLabel(r) : null, onclick: (ev) => { if (!ev.target.closest("button, a, input, select, summary")) onRow(r); },
+        onkeydown: (ev) => { if (ev.key === "Enter" && ev.target === tr) onRow(r); } } : {},
+      ...cols.map((c) => { const v = c.render ? c.render(r) : r[c.key]; return h("td", { class: c.num ? "num" : c.cls || "" }, v instanceof Node || Array.isArray(v) ? v : v === null || v === undefined ? "" : String(v)); }));
+      return tr;
+    });
+    const table = h("table", { class: "adm-grid-table" }, caption ? h("caption", { class: "sr-only", text: caption }) : null, h("thead", {}, head), h("tbody", {}, ...trs));
+    const sizeSel = ui.select([[10, "10"], [25, "25"], [50, "50"], [100, "100"]], String(size), { "aria-label": tx("Rows per page") });
+    sizeSel.addEventListener("change", () => { prefs.size = Number(sizeSel.value); st.page = 0; if (id) saveTablePrefs(id, prefs); draw(); });
+    const pager = list.length > 10 ? h("div", { class: "adm-pager" },
+      h("span", { class: "muted", text: tx("{from}–{to} of {total}", { from: num(st.page * size + 1), to: num(st.page * size + slice.length), total: num(list.length) }) }),
+      h("span", { class: "spacer" }), sizeSel,
+      h("button", { type: "button", class: "ghost icon-btn", disabled: st.page === 0, "aria-label": tx("Previous page"), onclick: () => { st.page--; draw(); } }, "‹"),
+      h("button", { type: "button", class: "ghost icon-btn", disabled: st.page >= pages - 1, "aria-label": tx("Next page"), onclick: () => { st.page++; draw(); } }, "›")) : null;
+    body.replaceChildren(h("div", { class: "adm-scroll" }, table), pager || "");
+  }
+  draw();
+  return wrap;
+};
+
+// ------------------------------------------------------------------ dialogs, side panels and confirmations
+
+function openDialog(cls, title, body, actions = []) {
+  const titleId = `dlg${++fieldSeq}`;
+  const closeBtn = h("button", { type: "button", class: "ghost icon-btn dlg-x", "aria-label": tx("Close") }, "×");
+  const d = h("dialog", { class: cls, "aria-labelledby": titleId },
+    h("div", { class: "dlg-head" }, h("h2", { id: titleId, text: title }), closeBtn),
+    h("div", { class: "dlg-body" }, body),
+    actions.length ? h("div", { class: "dlg-actions" }, ...actions.filter(Boolean)) : null);
+  closeBtn.addEventListener("click", () => d.close());
   d.addEventListener("close", () => d.remove());
+  d.addEventListener("click", (ev) => { if (ev.target === d) d.close(); }); // the backdrop
   document.body.append(d);
   d.showModal();
   return d;
 }
+ui.dialog = (title, body, actions) => openDialog("adm-dialog", title, body, actions);
+ui.drawer = (title, body, actions, opts = {}) => openDialog(`adm-drawer${opts.wide ? " wide" : ""}`, title, body, actions);
 
-/** Asks for the namespace (or other) name to be typed before a destructive action. */
-function confirmTyped(title, text, expected, verb, run) {
-  const input = h("input", { "aria-label": tx("Type {expected} to confirm", { expected }), placeholder: expected, autocomplete: "off", spellcheck: "false" });
-  const go = h("button", { type: "button", class: "danger", disabled: true }, verb);
-  input.addEventListener("input", () => { go.disabled = input.value !== expected; });
-  const d = dialog(title, h("div", { class: "adm-form" }, h("p", { text }), h("label", { class: "field" }, h("span", {}, tx("Type "), h("code", { text: expected }), tx(" to confirm")), input)),
-    [h("button", { type: "button", class: "ghost", onclick: () => d.close() }, tx("Cancel")), go]);
-  go.addEventListener("click", async () => { d.close(); await run(); });
-  input.focus();
+/** Runs `run` once even if the button is pressed twice; the button shows that it is working. */
+function once(button, run) {
+  let busy = false;
+  return async () => {
+    if (busy) { toast(tx("Already running")); return; }
+    busy = true; button.disabled = true; const label = button.textContent; button.textContent = tx("Working…");
+    try { await run(); } finally { busy = false; button.disabled = false; button.textContent = label; }
+  };
+}
+ui.once = once;
+
+/**
+ * A confirmation that says what will happen before it happens.
+ * impact: lines describing the consequence; typed: a word (the resource name) to type for irreversible actions.
+ */
+ui.confirm = ({ title, resource, impact = [], typed, verb, danger = true, run }) => {
+  const go = h("button", { type: "button", class: danger ? "danger" : "primary", disabled: !!typed }, verb);
+  const cancel = h("button", { type: "button", class: "ghost" }, tx("Cancel"));
+  const typedInput = typed ? ui.input({ placeholder: typed, "aria-label": tx("Type {expected} to confirm", { expected: typed }) }) : null;
+  typedInput?.addEventListener("input", () => { go.disabled = typedInput.value !== typed; });
+  const body = h("div", { class: "adm-confirm" },
+    resource ? h("div", { class: "res" }, h("span", { class: "muted", text: tx("Resource") }), h("code", { text: resource })) : null,
+    impact.length ? h("div", {}, h("span", { class: "muted small", text: tx("What happens") }), h("ul", { class: "impact" }, ...impact.filter(Boolean).map((l) => h("li", { text: l })))) : null,
+    typedInput ? ui.field("", typedInput, {}) : null);
+  if (typedInput) body.lastChild.querySelector("label").replaceChildren(tx("Type"), " ", h("code", { text: typed }), " ", tx("to confirm"));
+  const d = ui.dialog(title, body, [cancel, go]);
+  cancel.addEventListener("click", () => d.close());
+  go.addEventListener("click", once(go, async () => { await run(); d.close(); }));
+  (typedInput || cancel).focus();
+  return d;
+};
+
+/** A new secret, shown once: copy it now; it is never shown again. */
+ui.secret = (title, secret, summary = []) => {
+  const box = h("code", { class: "adm-secret", text: secret });
+  const d = ui.dialog(title, h("div", { class: "adm-form" }, box, ...summary), [
+    h("button", { type: "button", onclick: async () => { try { await navigator.clipboard.writeText(secret); toast(tx("Copied")); } catch { toast(tx("Copy is not available here")); } } }, icon("copy"), " ", tx("Copy")),
+    h("button", { type: "button", class: "primary", onclick: () => d.close() }, tx("Close"))]);
+  // The secret leaves the page with the dialog.
+  d.addEventListener("close", () => { box.textContent = ""; });
+  return d;
+};
+
+// ------------------------------------------------------------------ charts
+
+/**
+ * A time chart drawn as SVG lines: points [{t, ...}], series [{key, label, tone}]. No invented values: gaps stay gaps.
+ */
+ui.chart = ({ points, series, height = 120, unit = "", format = (v) => num(Math.round(v)), label }) => {
+  const ns = "http://www.w3.org/2000/svg";
+  const w = 600; const pad = 4;
+  const ts = points.map((p) => toMs(p.t));
+  const t0 = Math.min(...ts); const t1 = Math.max(...ts);
+  const values = series.flatMap((s) => points.map((p) => p[s.key]).filter((v) => Number.isFinite(v)));
+  const max = Math.max(1e-9, ...values);
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", `0 0 ${w} ${height}`);
+  svg.setAttribute("preserveAspectRatio", "none");
+  svg.setAttribute("class", "adm-chart-svg");
+  svg.setAttribute("role", "img");
+  const last = series.map((s) => { const p = [...points].reverse().find((q) => Number.isFinite(q[s.key])); return p ? `${s.label}: ${format(p[s.key])}${unit}` : ""; }).filter(Boolean).join(", ");
+  svg.setAttribute("aria-label", `${label || ""} ${last}`.trim());
+  for (const frac of [0.5, 1]) {
+    const y = height - pad - frac * (height - 2 * pad);
+    const g = document.createElementNS(ns, "line");
+    for (const [k, v] of Object.entries({ x1: 0, x2: w, y1: y, y2: y, class: "grid" })) g.setAttribute(k, v);
+    svg.append(g);
+  }
+  for (const s of series) {
+    let d = ""; let pen = false;
+    for (const p of points) {
+      const v = p[s.key];
+      if (!Number.isFinite(v)) { pen = false; continue; }
+      const x = t1 === t0 ? w : ((toMs(p.t) - t0) / (t1 - t0)) * w;
+      const y = height - pad - (v / max) * (height - 2 * pad);
+      d += `${pen ? "L" : "M"}${x.toFixed(1)} ${y.toFixed(1)}`; pen = true;
+    }
+    const path = document.createElementNS(ns, "path");
+    path.setAttribute("d", d || "M0 0");
+    path.setAttribute("class", `line tone-${s.tone || "accent"}`);
+    svg.append(path);
+  }
+  return h("figure", { class: "adm-chart" },
+    h("div", { class: "adm-chart-legend" }, ...series.map((s) => { const p = [...points].reverse().find((q) => Number.isFinite(q[s.key]));
+      return h("span", { class: `lg tone-${s.tone || "accent"}` }, h("span", { class: "sw", "aria-hidden": "true" }), s.label, h("b", { text: p ? `${format(p[s.key])}${unit}` : "–" })); }),
+    h("span", { class: "spacer" }), h("span", { class: "muted small", text: `max ${format(max)}${unit}` })),
+    svg,
+    h("div", { class: "adm-chart-axis muted small" }, ui.time(points[0]?.t, { absolute: true }), h("span", { class: "spacer" }), ui.time(points[points.length - 1]?.t, { absolute: true })));
+};
+
+// ------------------------------------------------------------------ refresh and the operations tray
+
+/** Calls fn every ms while this page is shown and the browser tab is visible. */
+ui.poll = (fn, ms) => {
+  const seq = adm.seq;
+  const handle = { timer: 0 };
+  const tick = async () => {
+    if (seq !== adm.seq) return;
+    if (!document.hidden) { try { await fn(); } catch { /* the next tick retries */ } }
+    if (seq === adm.seq) handle.timer = setTimeout(tick, ms);
+  };
+  handle.timer = setTimeout(tick, ms);
+  adm.polls.push(handle);
+  return handle;
+};
+
+const tray = { items: [], el: null };
+
+/** Follows an operation started here; it stays visible while you move between sections. */
+ui.track = (label, promise) => {
+  const item = { label, state: "running", start: Date.now(), end: 0, error: "" };
+  tray.items.unshift(item);
+  tray.items = tray.items.slice(0, 20);
+  drawTray();
+  Promise.resolve(promise).then(() => { item.state = "done"; }, (err) => { item.state = "failed"; item.error = err?.message || ""; })
+    .finally(() => { item.end = Date.now(); drawTray(); });
+  return promise;
+};
+
+function drawTray() {
+  if (!tray.el) {
+    tray.el = h("aside", { class: "adm-tray", "aria-label": tx("Operations started from this page"), "aria-live": "polite" });
+    document.body.append(tray.el);
+  }
+  const running = tray.items.filter((i) => i.state === "running").length;
+  tray.el.hidden = !tray.items.length || state.view !== "admin";
+  const open = tray.el.querySelector("details")?.open ?? running > 0;
+  tray.el.replaceChildren(h("details", { open },
+    h("summary", {}, icon(running ? "activity" : "ok"), running ? tx("{n} running", { n: running }) : tx("Operations")),
+    h("ul", {}, ...tray.items.map((i) => h("li", { class: `ti-${i.state}` },
+      ui.status(i.state === "running" ? "live" : i.state === "done" ? "ok" : "bad", i.state === "running" ? tx("running") : i.state === "done" ? tx("done") : tx("failed")),
+      h("span", { class: "lbl", text: i.label }),
+      h("span", { class: "muted small", text: ui.duration(((i.end || Date.now()) - i.start) / 1000) }),
+      i.error ? h("span", { class: "err small", text: i.error }) : null))),
+    h("div", { class: "row-end" }, h("button", { type: "button", class: "ghost small", onclick: () => { tray.items = tray.items.filter((i) => i.state === "running"); drawTray(); } }, tx("Clear finished")))));
 }
 
-function confirmPlain(title, text, verb, run) {
-  const go = h("button", { type: "button", class: "danger" }, verb);
-  const d = dialog(title, h("p", { text }), [h("button", { type: "button", class: "ghost", onclick: () => d.close() }, tx("Cancel")), go]);
-  go.addEventListener("click", async () => { d.close(); await run(); });
-  go.focus();
+// ------------------------------------------------------------------ sections, navigation and the address
+
+const ADMIN = {
+  groups: [
+    { key: "system", label: tx("System") },
+    { key: "data", label: tx("Data") },
+    { key: "protection", label: tx("Protection") },
+    { key: "automation", label: tx("Automation") },
+  ],
+  sections: new Map(),
+  /** Registers a section: { key, group, label, icon, hotkey, render(arg) → node, badge() → number|null }. */
+  section(def) { this.sections.set(def.key, def); },
+};
+
+function readAddress() {
+  const m = /^#admin(?:\/([a-z-]+))?(?:\/(.+))?$/.exec(location.hash);
+  if (!m) return false;
+  adm.section = m[1] && ADMIN.sections.has(m[1]) ? m[1] : adm.section;
+  adm.arg = m[2] ? decodeURIComponent(m[2]) : "";
+  return true;
 }
 
-/** A new secret, shown once. */
-function showSecret(result) {
-  const box = h("code", { class: "adm-secret", text: result.token });
-  const d = dialog(tx("Copy the new token now"), h("div", { class: "adm-form" },
-    h("p", { text: tx("This is the only time the token is shown. LatticeLog keeps only its SHA-256.") }), box,
-    h("p", { class: "muted small", text: `${result.id} · ${result.scopes.join(", ")} · ${result.namespaces.join(", ")}${result.expires ? tx(" · expires {when}", { when: when(result.expires) }) : ""}` })),
-  [h("button", { type: "button", onclick: () => navigator.clipboard?.writeText(result.token).then(() => toast(tx("Token copied"))) }, tx("Copy")),
-    h("button", { type: "button", class: "primary", onclick: () => d.close() }, tx("Done"))]);
+/** Opens a section (and an optional argument such as a namespace); the address can be bookmarked and shared. */
+function go(section, arg = "") {
+  const hash = `#admin/${section}${arg ? "/" + encodeURIComponent(arg) : ""}`;
+  if (location.hash !== hash) history.pushState(null, "", hash);
+  adm.section = section; adm.arg = arg;
+  saveSession("ll-admin", section);
+  if (state.view !== "admin") switchView("admin"); else renderAdmin();
 }
+ui.go = go;
+ui.link = (section, arg, text) => h("a", { href: `#admin/${section}${arg ? "/" + encodeURIComponent(arg) : ""}`, text });
 
-function field(label, input, hint) {
-  return h("label", { class: "field" }, h("span", { text: label }), input, hint ? h("span", { class: "muted small", text: hint }) : null);
-}
+window.addEventListener("popstate", () => { if (readAddress() && adm.me) { if (state.view !== "admin") switchView("admin"); else renderAdmin(); } });
 
-function form(title, fields, submit, onsubmit) {
-  const el = h("form", { class: "card adm-form", "aria-label": title }, h("h3", { text: title }), ...fields,
-    h("div", { class: "row-end" }, h("button", { type: "submit", class: "primary" }, submit)));
-  el.addEventListener("submit", async (e) => { e.preventDefault(); await onsubmit(); });
-  return el;
-}
-
-const input = (attrs = {}) => h("input", { autocomplete: "off", spellcheck: "false", ...attrs });
-const numberOrNull = (el) => (el.value.trim() === "" ? null : Number(el.value));
-
-// ------------------------------------------------------------------ the view
+function collapsed() { try { return localStorage.getItem("ll-adm-nav") === "collapsed"; } catch { return false; } }
 
 function renderAdminShell() {
-  const nav = h("nav", { class: "adm-nav card", "aria-label": tx("Administration sections") },
-    ...ADMIN_SECTIONS.map(([key, label, hint]) => h("button", {
-      type: "button", class: adm.section === key ? "active" : "", "aria-current": adm.section === key ? "page" : null, title: hint,
-      onclick: () => { adm.section = key; saveSession("ll-admin", key); renderAdmin(); },
-    }, label)));
+  const nav = h("nav", { class: "adm-nav", id: "adm-nav", "aria-label": tx("Administration sections") });
   const main = h("div", { class: "adm-main", id: "adm-main", tabindex: "-1" });
-  $("view-admin").replaceChildren(h("div", { class: "adm" }, nav, main));
+  const root = h("div", { class: `adm${collapsed() ? " nav-collapsed" : ""}`, id: "adm-root" }, nav, main);
+  $("view-admin").replaceChildren(root);
+  drawNav();
   return main;
+}
+
+function drawNav() {
+  const nav = $("adm-nav");
+  if (!nav) return;
+  const isCollapsed = $("adm-root").classList.contains("nav-collapsed");
+  const toggle = h("button", { type: "button", class: "ghost icon-btn adm-nav-toggle", "aria-label": isCollapsed ? tx("Expand the menu") : tx("Collapse the menu"), title: isCollapsed ? tx("Expand the menu") : tx("Collapse the menu"),
+    "aria-expanded": String(!isCollapsed), onclick: toggleNav }, icon("menu"));
+  nav.replaceChildren(toggle, ...ADMIN.groups.map((g) => {
+    const items = [...ADMIN.sections.values()].filter((s) => s.group === g.key && (!s.visible || s.visible()));
+    if (!items.length) return null;
+    return h("div", { class: "adm-nav-group", role: "group", "aria-label": g.label },
+      h("span", { class: "adm-nav-label", text: g.label }),
+      ...items.map((s) => {
+        const count = s.badge ? s.badge() : null;
+        return h("a", { href: `#admin/${s.key}`, class: adm.section === s.key ? "active" : "", "aria-current": adm.section === s.key ? "page" : null, title: s.label,
+          onclick: (ev) => { ev.preventDefault(); go(s.key); } },
+        icon(s.icon), h("span", { class: "lbl", text: s.label }),
+        count ? h("span", { class: `cnt ${count.tone || ""}`, text: String(count.n), title: count.title || null }) : null,
+        s.hotkey ? h("kbd", { class: "hk", "aria-hidden": "true", text: s.hotkey }) : null);
+      }));
+  }));
+}
+
+function toggleNav() {
+  const root = $("adm-root");
+  root.classList.toggle("nav-collapsed");
+  try { localStorage.setItem("ll-adm-nav", root.classList.contains("nav-collapsed") ? "collapsed" : "open"); } catch { /* not remembered */ }
+  drawNav();
 }
 
 async function renderAdmin(quiet = false) {
   if (!adm.me) return;
+  if (!ADMIN.sections.has(adm.section)) adm.section = "overview";
+  for (const p of adm.polls) clearTimeout(p.timer);
+  adm.polls = [];
   const main = quiet && $("adm-main") ? $("adm-main") : renderAdminShell();
+  if (quiet) drawNav();
   const seq = ++adm.seq;
-  if (!quiet) loading(main);
+  if (!quiet) main.replaceChildren(h("div", { class: "adm-loading", role: "status" }, h("span", { class: "spinner" }), tx("Loading…")));
+  drawTray();
   try {
-    const content = await ADMIN_RENDER[adm.section]();
+    const content = await ADMIN.sections.get(adm.section).render(adm.arg);
     if (seq !== adm.seq) return;
+    const scrollTop = main.scrollTop;
     main.replaceChildren(content);
+    if (quiet) main.scrollTop = scrollTop;
+    adm.updated = Date.now();
+    const u = $("adm-updated");
+    if (u) u.replaceChildren(tx("Updated {when}", { when: "" }), ui.time(adm.updated, { absolute: true }));
+    document.title = `${ADMIN.sections.get(adm.section).label} · LatticeLog`;
   } catch (err) {
-    if (seq === adm.seq) failed(main, err);
+    if (seq !== adm.seq) return;
+    const kind = err.status === 0 ? "offline" : err.status === 403 ? "forbidden" : "error";
+    main.replaceChildren(h("div", { class: "adm-page" }, ui.empty({ kind, title: kind === "error" ? tx("Could not load this section") : undefined, text: err.message,
+      action: h("button", { type: "button", onclick: () => renderAdmin() }, tx("Try again")) })));
   }
 }
 
-// ------------------------------------------------------------------ infrastructure overview
+// Keyboard: g then a section letter; / focuses the table search; [ collapses the menu; ? shows the help.
+let chord = 0;
+document.addEventListener("keydown", (ev) => {
+  if (state.view !== "admin" || !adm.me || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+  if (ev.target.closest?.("input, textarea, select, [contenteditable], dialog")) return;
+  if (chord && Date.now() - chord < 1500) {
+    chord = 0;
+    const s = [...ADMIN.sections.values()].find((x) => x.hotkey === ev.key.toLowerCase());
+    if (s) { ev.preventDefault(); go(s.key); }
+    return;
+  }
+  if (ev.key === "g") { chord = Date.now(); return; }
+  if (ev.key === "/") { const box = document.querySelector("#adm-main [data-table-search]"); if (box) { ev.preventDefault(); box.focus(); } }
+  if (ev.key === "[") { ev.preventDefault(); toggleNav(); }
+  if (ev.key === "?") {
+    ev.preventDefault();
+    ui.dialog(tx("Keyboard shortcuts"), h("div", { class: "adm-form" },
+      h("p", { text: tx("Go to a section: press g, then the letter shown next to it in the menu.") }),
+      ui.kv([["/", tx("Focus the table search")], ["[", tx("Collapse or expand the menu")], ["?", tx("Show this help")]])), []);
+  }
+});
 
-async function renderOverview() {
-  const o = await adminApi("GET", "/v1/admin/overview");
-  const hot = o.storage.hot;
-  const used = hot.disk_total ? 1 - hot.disk_free / hot.disk_total : null;
-  const critical = o.alerts.filter((a) => a.level === "critical").length;
-  const cards = h("div", { class: "cards" },
-    statCard(tx("Server"), o.server.status === "ok" ? tx("Healthy") : tx("Degraded"), tx("version {version}", { version: o.server.version }), o.server.status === "ok" ? "" : "error"),
-    statCard(tx("Ingestion"), o.ingest.records_per_second === null ? "–" : `${num(Math.round(o.ingest.records_per_second))}/s`, tx("records per second, last minute")),
-    statCard(tx("Records"), num(o.namespaces.records), txn("{n} namespace", "{n} namespaces", o.namespaces.count, { n: num(o.namespaces.count) })),
-    statCard(tx("Hot storage"), bytes(o.namespaces.bytes), tx("segments on the local disk")),
-    statCard(tx("Disk free"), hot.disk_free === null ? "–" : bytes(hot.disk_free), used === null ? "" : tx("{pct} % of the data disk used", { pct: Math.round(used * 100) }), used !== null && used > 0.9 ? "warn" : ""),
-    statCard(tx("Alerts"), num(o.alerts.length), critical ? tx("{n} critical", { n: critical }) : tx("none critical"), critical ? "error" : o.alerts.length ? "warn" : ""));
-  const alerts = table([tx("Level"), tx("Alert"), tx("Target")], o.alerts.map((a) => h("tr", {},
-    h("td", {}, badge(a.level, a.level === "critical" ? "bad" : a.level === "warning" ? "warn" : "")),
-    h("td", { text: a.message }), h("td", { class: "mono", text: a.target || "" }))), tx("No alerts."));
-  const runs = runsTable(o.operations.recent, tx("No job has run yet."));
-  const replication = Object.entries(o.replication || {});
-  return section(tx("Infrastructure"), tx("The state of this server, measured now."), cards,
-    h("h3", { class: "adm-sub", text: tx("Alerts") }), alerts,
-    h("h3", { class: "adm-sub", text: tx("Latest jobs") }), runs,
-    h("p", { class: "muted small" }, tx("Jobs since start: {ok} succeeded, {failed} failed, {interrupted} interrupted by a restart.", { ok: num(o.operations.succeeded), failed: num(o.operations.failed), interrupted: num(o.operations.interrupted) }) + " ",
-      replication.length ? tx("Replicating {n} namespace(s).", { n: replication.length }) : tx("No replica configured.")));
-}
-
-// ------------------------------------------------------------------ namespaces
-
-function quotaBar(ns) {
-  const used = ns.usage?.quota_used;
-  if (used === null || used === undefined) return h("span", { class: "muted", text: ns.quota?.max_mb ? "" : tx("no quota") });
-  const pct = Math.min(100, Math.round(used * 100));
-  return h("span", { class: "adm-quota", title: tx("{pct} % of {mb} MB", { pct, mb: ns.quota.max_mb }) },
-    h("span", { class: "track" }, h("span", { class: `fill ${pct >= 100 ? "bad" : pct >= 80 ? "warn" : ""}`, style: null })), `${pct} %`);
-}
-
-function policyText(p) {
-  if (!p) return "";
-  return [p.max_age ? tx("older than {age}", { age: p.max_age }) : "", p.max_mb ? tx("over {mb} MB", { mb: num(p.max_mb) }) : "", p.archive ? tx("archived first") : ""].filter(Boolean).join(" · ");
-}
-
-async function renderNamespaces() {
-  const { namespaces } = await adminApi("GET", "/v1/admin/namespaces");
-  const rows = namespaces.map((ns) => {
-    const row = h("tr", { class: "click", tabindex: "0", onclick: () => namespaceDialog(ns), onkeydown: (e) => { if (e.key === "Enter") namespaceDialog(ns); } },
-      h("td", { class: "mono", text: ns.name }),
-      h("td", {}, stateBadge(ns.state), ns.legal_hold ? badge(tx("legal hold"), "warn") : null),
-      h("td", { class: "num", text: ns.usage ? num(ns.usage.records) : "" }),
-      h("td", { class: "num", text: ns.usage ? bytes(ns.usage.bytes) : "" }),
-      h("td", {}, quotaBar(ns)),
-      h("td", { text: (ns.services || []).slice(0, 3).join(", ") + ((ns.services || []).length > 3 ? ` +${ns.services.length - 3}` : "") }),
-      h("td", { class: "small", text: ns.usage?.last_time ? when(ns.usage.last_time) : "" }));
-    return row;
+// The sections register after this file; open the section in the address once they have.
+document.addEventListener("DOMContentLoaded", () => {
+  const fromAddress = readAddress();
+  if (!fromAddress) { const saved = loadSession("ll-admin"); if (saved) adm.section = saved; }
+  // app.js may have connected before this file loaded.
+  if (state.token && !$("app").hidden) adminProbe().then(() => {
+    if (!adm.me) return;
+    if (fromAddress && state.view !== "admin") switchView("admin");
+    else if (state.view === "admin") { syncTabs(); renderAdmin(); }
   });
-  // Draw the quota fills after creation (no inline style attributes are needed for the CSP; width is set as a property).
-  for (const [i, ns] of namespaces.entries()) {
-    const fill = rows[i].querySelector(".adm-quota .fill");
-    if (fill) fill.style.width = `${Math.min(100, Math.round((ns.usage?.quota_used || 0) * 100))}%`;
-  }
-  const name = input({ placeholder: tx("company/project/environment"), "aria-label": tx("Namespace name"), required: true });
-  const desc = input({ placeholder: tx("optional") });
-  const create = form(tx("Create a namespace"), [
-    field(tx("Name"), name, tx("1 to 3 segments of lowercase letters, digits, dots, dashes or underscores: company/project/environment")),
-    field(tx("Description"), desc)], tx("Create"), () => act(tx("Namespace created"), () => adminApi("POST", "/v1/admin/namespaces", {}, { name: name.value.trim(), description: desc.value })));
-  return section(tx("Namespaces"), tx("Each namespace is a separate store. Click one to configure it."),
-    table([tx("Namespace"), tx("State"), "#" + tx("Records"), "#" + tx("Size"), tx("Quota"), tx("Services"), tx("Last record")], rows, tx("No namespaces yet. Producers create one on their first batch, or create one here.")),
-    create);
-}
-
-function namespaceDialog(ns) {
-  const desc = input({ value: ns.description || "" });
-  const maxMb = input({ type: "number", min: "1", value: ns.quota?.max_mb ?? "" });
-  const rate = input({ type: "number", min: "1", step: "any", value: ns.quota?.records_per_second ?? "" });
-  const age = input({ placeholder: tx("e.g. 30d"), value: ns.retention?.max_age || "" });
-  const keepMb = input({ type: "number", min: "1", value: ns.retention?.max_mb ?? "" });
-  const archive = h("input", { type: "checkbox" }); archive.checked = !!ns.retention?.archive;
-  const hold = h("input", { type: "checkbox" }); hold.checked = !!ns.legal_hold;
-  const save = async () => {
-    const body = { description: desc.value, quota: { max_mb: numberOrNull(maxMb), records_per_second: numberOrNull(rate) }, legal_hold: hold.checked };
-    if (age.value.trim() || keepMb.value.trim()) body.retention = { max_age: age.value.trim() || null, max_mb: numberOrNull(keepMb), archive: archive.checked };
-    else body.clear_retention = true;
-    for (const k of Object.keys(body.quota)) if (body.quota[k] === null) delete body.quota[k];
-    if (body.retention) for (const k of ["max_age", "max_mb"]) if (body.retention[k] === null) delete body.retention[k];
-    d.close();
-    await act(tx("Namespace saved"), () => adminApi("PATCH", "/v1/admin/namespace", { ns: ns.name }, body));
-  };
-  const actions = [];
-  if (ns.state === "active") actions.push(h("button", { type: "button", onclick: () => { d.close(); confirmPlain(tx("Disable namespace"), tx("{ns} will refuse new records. Reading keeps working.", { ns: ns.name }), tx("Disable"), () => act(tx("Namespace disabled"), () => adminApi("POST", "/v1/admin/namespace/disable", { ns: ns.name }))); } }, tx("Disable")));
-  if (ns.state === "disabled") actions.push(h("button", { type: "button", onclick: () => { d.close(); act(tx("Namespace enabled"), () => adminApi("POST", "/v1/admin/namespace/enable", { ns: ns.name })); } }, tx("Enable")));
-  if (ns.state === "active" || ns.state === "disabled") actions.push(h("button", { type: "button", class: "danger", disabled: ns.legal_hold, title: ns.legal_hold ? tx("Lift the legal hold first") : null, onclick: () => { d.close(); confirmTyped(tx("Delete namespace"), tx("{ns} moves to the trash and stops accepting records. It can be recovered until the trash is purged. Backups and archives keep their copies; a replica moves its copy to its own trash.", { ns: ns.name }), ns.name, tx("Delete"), () => act(tx("Namespace moved to the trash"), () => adminApi("POST", "/v1/admin/namespace/delete", { ns: ns.name, confirm: ns.name }))); } }, tx("Delete…")));
-  if (ns.state === "deleted") {
-    actions.push(h("button", { type: "button", onclick: () => { d.close(); act(tx("Namespace recovered"), () => adminApi("POST", "/v1/admin/namespace/recover", { ns: ns.name })); } }, tx("Recover")));
-    actions.push(h("button", { type: "button", class: "danger", onclick: () => { d.close(); confirmTyped(tx("Purge namespace"), tx("Every record of {ns} in the trash is removed for good. This cannot be undone.", { ns: ns.name }), ns.name, tx("Purge"), () => act(tx("Namespace purged"), () => adminApi("POST", "/v1/admin/namespace/purge", { ns: ns.name, confirm: ns.name }))); } }, tx("Purge…")));
-  }
-  const u = ns.usage || {};
-  const facts = h("dl", { class: "kv" }, ...[
-    [tx("state"), STATE_LABEL[ns.state] || ns.state], [tx("records"), u.records !== undefined ? num(u.records) : ""], [tx("size"), u.bytes !== undefined ? bytes(u.bytes) : ""],
-    [tx("segments"), u.segments !== undefined ? tx("{n} ({sealed} sealed)", { n: u.segments, sealed: u.sealed_segments }) : ""], [tx("producers"), u.producers ?? ""],
-    [tx("services"), (ns.services || []).join(", ")], [tx("first record"), when(u.first_time)], [tx("last record"), when(u.last_time)],
-    [tx("created"), ns.created ? when(ns.created) : tx("on first batch")], [tx("deleted"), ns.deleted_at ? when(ns.deleted_at) : ""],
-  ].filter(([, v]) => v !== "" && v !== "–").flatMap(([k, v]) => [h("dt", { text: k }), h("dd", {}, h("span", { text: String(v) }))]));
-  const editable = ns.state !== "deleted";
-  const d = dialog(ns.name, h("div", { class: "adm-form adm-wide" }, facts,
-    editable ? h("div", { class: "adm-grid" },
-      field(tx("Description"), desc), field(tx("Storage quota (MB)"), maxMb, tx("ingestion is refused above it")), field(tx("Rate quota (records/s)"), rate, tx("for all producers together")),
-      field(tx("Delete records older than"), age, tx("sealed segments only; e.g. 7d, 30d, 52w")), field(tx("Keep at most (MB)"), keepMb),
-      h("label", { class: "check" }, archive, " " + tx("Archive before deleting")), h("label", { class: "check" }, hold, " " + tx("Legal hold: never delete or erase"))) : null),
-  [...actions, h("span", { class: "spacer" }), h("button", { type: "button", class: "ghost", onclick: () => d.close() }, tx("Close")),
-    editable ? h("button", { type: "button", class: "primary", onclick: save }, tx("Save")) : null].filter(Boolean));
-}
-
-// ------------------------------------------------------------------ access
-
-async function renderAccess() {
-  const [{ tokens }, audit, { namespaces }] = await Promise.all([
-    adminApi("GET", "/v1/admin/tokens"), adminApi("GET", "/v1/admin/audit", { limit: 100 }), adminApi("GET", "/v1/admin/namespaces")]);
-  const rows = tokens.map((t) => h("tr", {},
-    h("td", { class: "mono", text: t.id }), h("td", {}, stateBadge(t.state), t.source === "file" ? badge(tx("tokens file")) : null),
-    h("td", { text: t.scopes.join(", ") }), h("td", { class: "mono small", text: t.namespaces.join(", ") }),
-    h("td", { class: "small", text: t.expires ? when(t.expires) : tx("never") }), h("td", { class: "small", text: t.description || (t.source === "file" ? tx("Defined in the tokens file; change it there.") : t.note || "") }),
-    h("td", { class: "row-end" }, t.source === "managed" && t.state === "active" ? [
-      h("button", { type: "button", class: "small", onclick: () => confirmPlain(tx("Rotate token"), tx("A new secret replaces {id}; the old one stops working now.", { id: t.id }), tx("Rotate"), async () => { const r = await act(tx("Token rotated"), () => adminApi("POST", `/v1/admin/tokens/${encodeURIComponent(t.id)}/rotate`, {}, {})); if (r) showSecret(r); }) }, tx("Rotate")),
-      h("button", { type: "button", class: "small danger", onclick: () => confirmPlain(tx("Revoke token"), tx("{id} stops working at once. This cannot be undone.", { id: t.id }), tx("Revoke"), () => act(tx("Token revoked"), () => adminApi("POST", `/v1/admin/tokens/${encodeURIComponent(t.id)}/revoke`)))}, tx("Revoke"))] : null)));
-  const scopes = ["read", "ingest", "admin"].map((s) => { const c = h("input", { type: "checkbox", value: s }); c.checked = s === "ingest"; return [s, c]; });
-  const nsInput = input({ placeholder: "acme/web/prod", list: "adm-ns-list" });
-  const list = h("datalist", { id: "adm-ns-list" }, ...namespaces.map((n) => h("option", { value: n.name })));
-  const producers = input({ placeholder: tx("* (any)") });
-  const expires = input({ placeholder: tx("e.g. 90d (never when empty)") });
-  const descr = input({ placeholder: tx("what uses it") });
-  const create = form(tx("Issue a token"), [
-    h("fieldset", { class: "adm-scopes" }, h("legend", { text: tx("Scopes") }), ...scopes.map(([s, c]) => h("label", { class: "check" }, c, ` ${s}`))),
-    field(tx("Namespaces (comma separated)"), nsInput, tx("a token never reaches further than yours")), list,
-    field(tx("Producers (comma separated)"), producers), field(tx("Expires in"), expires), field(tx("Description"), descr)],
-  tx("Issue token"), async () => {
-    const body = {
-      scopes: scopes.filter(([, c]) => c.checked).map(([s]) => s),
-      namespaces: nsInput.value.split(",").map((s) => s.trim()).filter(Boolean),
-      description: descr.value || undefined,
-    };
-    if (producers.value.trim()) body.producers = producers.value.split(",").map((s) => s.trim()).filter(Boolean);
-    if (expires.value.trim()) body.expires_in = expires.value.trim();
-    const r = await act(tx("Token issued"), () => adminApi("POST", "/v1/admin/tokens", {}, body));
-    if (r) showSecret(r);
-  });
-  const auditRows = audit.entries.map((e) => h("tr", {},
-    h("td", { class: "small", text: e.tampered ? "" : when(e.time) }),
-    h("td", { class: "mono small", text: e.tampered ? tx("checksum mismatch") : e.actor || "" }),
-    h("td", {}, e.tampered ? badge(tx("tampered"), "bad") : badge(e.action || `${e.method} ${e.status}`, e.status >= 400 ? "warn" : "")),
-    h("td", { class: "mono small", text: e.target || e.path || "" }), h("td", { class: "mono small", text: e.namespace || e.remote || "" })));
-  return section(tx("Access"), tx("Managed tokens are stored as SHA-256 hashes; the secret is shown only when it is issued or rotated."),
-    table([tx("Token"), tx("State"), tx("Scopes"), tx("Namespaces"), tx("Expires"), tx("Purpose"), ""], rows, tx("No tokens.")), create,
-    h("h3", { class: "adm-sub", text: tx("Audit log") }),
-    table([tx("Time"), tx("Actor"), tx("Action"), tx("Target"), tx("Namespace / client")], auditRows, tx("No audit entries yet.")),
-    audit.dropped ? h("p", { class: "error-text", text: tx("{n} audit events were dropped.", { n: audit.dropped }) }) : null);
-}
-
-// ------------------------------------------------------------------ retention
-
-async function renderRetention() {
-  const [{ namespaces }, settings] = await Promise.all([adminApi("GET", "/v1/admin/namespaces"), adminApi("GET", "/v1/admin/settings")]);
-  const rows = namespaces.filter((n) => n.state !== "deleted").map((ns) => h("tr", {},
-    h("td", { class: "mono", text: ns.name }),
-    h("td", { text: ns.legal_hold ? tx("suspended (legal hold)") : policyText(ns.retention) || (settings.default_retention ? tx("server default: {policy}", { policy: policyText(settings.default_retention) }) : tx("keep everything")) }),
-    h("td", { class: "num", text: ns.usage ? bytes(ns.usage.bytes) : "" }),
-    h("td", { class: "row-end" }, h("button", { type: "button", class: "small", disabled: ns.legal_hold, onclick: () => previewRetention(ns.name) }, tx("Preview")))));
-  const age = input({ placeholder: tx("e.g. 30d"), value: settings.default_retention?.max_age || "" });
-  const mb = input({ type: "number", min: "1", value: settings.default_retention?.max_mb ?? "" });
-  const defaults = form(tx("Server default policy"), [field(tx("Delete records older than"), age), field(tx("Keep at most (MB per namespace)"), mb),
-    h("p", { class: "muted small", text: tx("Applies to namespaces without their own policy, when a retention job runs. Set a namespace's own policy from Namespaces.") })],
-  tx("Save default"), () => {
-    const next = { ...settings, default_retention: age.value.trim() || mb.value.trim() ? { max_age: age.value.trim() || undefined, max_mb: numberOrNull(mb) ?? undefined, archive: false } : null };
-    return act(tx("Default policy saved"), () => adminApi("PUT", "/v1/admin/settings", {}, next));
-  });
-  return section(tx("Retention"), tx("Retention removes whole sealed segments whose newest record is older than the limit, or the oldest segments over a size. The segment being written is never removed, and nothing under legal hold is."),
-    table([tx("Namespace"), tx("Policy"), "#" + tx("Size"), ""], rows, tx("No namespaces.")),
-    adm.me.global ? defaults : null,
-    h("div", { class: "notice info" }, tx("Policies by severity, service or attribute are not available: they need segments split by those values first, so that no record that must be kept shares a segment with records to delete. Run retention on a schedule from Operations (job kind "), h("code", { text: "retention" }), ")."));
-}
-
-async function previewRetention(ns) {
-  try {
-    const r = await adminApi("POST", "/v1/admin/retention", { ns, dry_run: "true" });
-    const rows = r.deleted.map((s) => h("tr", {}, h("td", { class: "mono", text: s.segment_id }), h("td", { text: s.reason }), h("td", { class: "num", text: num(s.records) }), h("td", { class: "num", text: bytes(s.bytes) }), h("td", { class: "small", text: when(s.max_time) })));
-    const apply = h("button", { type: "button", class: "danger", disabled: !r.segments }, tx("Apply now…"));
-    const d = dialog(tx("Retention preview · {ns}", { ns }), h("div", { class: "adm-form adm-wide" },
-      h("p", { text: r.segments ? tx("{records} records in {segments} segment(s), {size}, would be removed.", { records: num(r.records), segments: r.segments, size: bytes(r.bytes) }) : tx("Nothing would be removed now.") }),
-      r.segments ? table([tx("Segment"), tx("Reason"), "#" + tx("Records"), "#" + tx("Size"), tx("Newest record")], rows, "") : null),
-    [h("button", { type: "button", class: "ghost", onclick: () => d.close() }, tx("Close")), apply]);
-    apply.addEventListener("click", () => { d.close(); confirmTyped(tx("Apply retention"), tx("{records} records of {ns} are deleted (archived first when the policy says so).", { records: num(r.records), ns }), ns, tx("Delete records"), () => act(tx("Retention applied"), () => adminApi("POST", "/v1/admin/retention", { ns }))); });
-  } catch (err) { toast(tx("Preview failed: {error}", { error: err.message })); }
-}
-
-// ------------------------------------------------------------------ backups
-
-async function renderBackups() {
-  if (!adm.me.features.backups) {
-    return section(tx("Backup & recovery"), "", notAvailable(tx("No backup directory"), tx("Start the server with --backup-dir (or LATTICELOG_BACKUP_DIR) to take backups. Restoring by hand is described in the runbook.")));
-  }
-  const { namespaces } = await adminApi("GET", "/v1/admin/namespaces");
-  const live = namespaces.filter((n) => n.state !== "deleted");
-  const pick = h("select", { "aria-label": tx("Namespace") }, ...live.map((n) => h("option", { value: n.name, text: n.name })));
-  if (adm.backupNs && live.some((n) => n.name === adm.backupNs)) pick.value = adm.backupNs;
-  const holder = h("div", {});
-  const remoteNote = h("p", { class: "muted small" });
-  const load = async () => {
-    adm.backupNs = pick.value;
-    if (!pick.value) { holder.replaceChildren(h("div", { class: "card adm-empty muted", text: tx("No namespaces.") })); return; }
-    holder.replaceChildren(h("div", { class: "loading" }, h("span", { class: "spinner" }), tx("Loading…")));
-    const ns = pick.value;
-    const { backups, remote } = await adminApi("GET", "/v1/admin/backups", { ns });
-    const verify = async (b, source) => {
-      try {
-        const r = await adminApi("POST", "/v1/admin/backups/verify", source === "remote" ? { ns, backup: b.backup, source, deep: true } : { ns, backup: b.backup });
-        toast(!r.ok ? tx("Verification failed: {n} issue(s): {issues}", { n: r.issues.length, issues: r.issues.map((i) => i.message).join("; ") })
-          : source === "remote" ? tx("Remote copy verified: {n} files, every SHA-256 matches", { n: r.files })
-          : r.encrypted && !r.contents_checked ? tx("Hashes match; the key for this backup is not loaded, so its contents were not checked") : tx("Verified: {n} records", { n: num(r.records) }));
-      } catch (err) { toast(err.message); }
-    };
-    const copies = (b) => h("td", { class: "small" }, b.local ? badge(tx("local"), "ok") : null, b.remote ? badge(tx("remote"), "ok") : remote && b.local ? badge(tx("not uploaded"), "warn") : null);
-    remoteNote.textContent = remote ? tx("Remote copy: {target}. Each backup is uploaded after it is verified; a failed upload is retried by the next backup.", { target: remote }) : tx("No remote copy (start the server with --remote-backup to copy backups to S3-compatible storage).");
-    holder.replaceChildren(table([tx("Backup"), tx("Created"), tx("Copies"), tx("Encrypted"), "#" + tx("Records"), "#" + tx("Size"), "#" + tx("Reused"), ""], backups.map((b) => h("tr", {},
-      h("td", { class: "mono small", text: b.backup }), h("td", { class: "small", text: when(b.created) }), copies(b),
-      h("td", { class: "small" }, b.key_id ? h("span", { class: "mono", title: tx("Key ID"), text: b.key_id }) : badge(tx("no"), "warn")),
-      h("td", { class: "num", text: b.records === null || b.records === undefined ? "" : num(b.records) }), h("td", { class: "num", text: bytes(b.bytes) }),
-      h("td", { class: "num", text: b.reused_bytes ? bytes(b.reused_bytes) : "" }),
-      h("td", { class: "row-end" },
-        b.local ? h("button", { type: "button", class: "small", onclick: () => verify(b, "local") }, tx("Verify")) : null,
-        b.remote ? h("button", { type: "button", class: "small", title: tx("Downloads every file of the remote copy and checks its SHA-256"), onclick: () => verify(b, "remote") }, tx("Verify remote")) : null,
-        h("button", { type: "button", class: "small", onclick: () => restoreDialog(ns, b.backup, b.local, b.remote) }, tx("Restore…"))))), tx("No backups of this namespace yet.")));
-  };
-  pick.addEventListener("change", () => load().catch((err) => toast(err.message)));
-  const toolbar = h("div", { class: "toolbar" }, pick,
-    h("button", { type: "button", class: "primary", onclick: () => act(tx("Backup taken"), () => adminApi("POST", "/v1/admin/backup", { ns: pick.value })) }, tx("Back up now")),
-    h("span", { class: "muted small", text: tx("Schedule backups, checks and restore drills from Operations.") }));
-  queueMicrotask(() => load().catch((err) => toast(err.message)));
-  return section(tx("Backup & recovery"), tx("Backups copy every segment and verify it by reading it back; segments already in the previous backup are shared, not copied again. Each backup is complete on its own."),
-    toolbar, holder, remoteNote,
-    h("p", { class: "muted small", text: tx("RPO without a replica is the time since the last backup (plus what producers still hold in their queues). The restore drill job measures the restore time of the newest backup.") }));
-}
-
-function restoreDialog(from, backup, local = true, remote = false) {
-  const target = input({ value: `${from}-restored`, "aria-label": tx("Restore as namespace") });
-  const source = h("select", { "aria-label": tx("Restore from") },
-    local ? h("option", { value: "local", text: tx("Local copy") }) : null,
-    remote ? h("option", { value: "remote", text: tx("Remote copy (downloaded, every SHA-256 checked)") }) : null);
-  const go = h("button", { type: "button", class: "primary" }, tx("Restore"));
-  // On a server that encrypts its backups, a backup that is not encrypted cannot have its manifest authenticated.
-  const plain = adm.me.features.encrypted_backups ? h("input", { type: "checkbox", "aria-label": tx("Accept a backup that is not encrypted") }) : null;
-  const d = dialog(tx("Restore a backup"), h("div", { class: "adm-form" },
-    h("p", { text: tx("Backup {backup} of {from} is verified, then copied in as a new namespace. An existing namespace is never overwritten: delete it first to restore under its own name.", { backup, from }) }),
-    field(tx("Restore as"), target), field(tx("Restore from"), source),
-    plain ? field(tx("Accept a backup that is not encrypted (its manifest cannot be authenticated)"), plain) : null), [h("button", { type: "button", class: "ghost", onclick: () => d.close() }, tx("Cancel")), go]);
-  go.addEventListener("click", () => {
-    const ns = target.value.trim();
-    const query = source.value === "remote" ? { ns, from, backup, confirm: ns, source: "remote" } : { ns, from, backup, confirm: ns };
-    if (plain && plain.checked) query.allow_plaintext = "true";
-    d.close();
-    confirmTyped(tx("Restore"), tx("{ns} is created from the backup.", { ns }), ns, tx("Restore"), () => act(tx("Backup restored"), () => adminApi("POST", "/v1/admin/namespace/restore", query)));
-  });
-}
-
-// ------------------------------------------------------------------ operations
-
-function runsTable(runs, empty) {
-  return table([tx("Time"), tx("Job"), tx("Kind"), tx("Outcome"), "#" + tx("Seconds"), tx("Detail")], runs.map((r) => h("tr", {},
-    h("td", { class: "small", text: when(r.time) }), h("td", { class: "mono small", text: r.job }), h("td", { text: r.kind }),
-    h("td", {}, stateBadge(r.state)), h("td", { class: "num", text: r.seconds === undefined ? "" : r.seconds.toFixed(2) }),
-    h("td", { class: "small", text: r.error?.message || r.message || (r.retry_at ? tx("retry at {when}", { when: when(r.retry_at) }) : "") }))), empty);
-}
-
-const JOB_KINDS = [["retention", tx("Apply retention policies")], ["backup", tx("Back up")], ["verify", tx("Verify stored data")], ["verify_backups", tx("Verify backups")], ["restore_test", tx("Restore drill")], ["compact", tx("Compact segments")], ["purge_trash", tx("Purge expired trash")]];
-
-async function renderOperations() {
-  const [{ jobs }, { runs }, { namespaces }] = await Promise.all([adminApi("GET", "/v1/admin/jobs"), adminApi("GET", "/v1/admin/runs", { limit: 50 }), adminApi("GET", "/v1/admin/namespaces")]);
-  const schedule = (j) => j.schedule.cron ? `cron ${j.schedule.cron} (UTC)` : j.schedule.every ? tx("every {interval}", { interval: j.schedule.every }) : tx("manual");
-  const rows = jobs.map((j) => h("tr", {},
-    h("td", { class: "mono small", text: j.id }), h("td", { text: j.kind }), h("td", { class: "mono small", text: j.namespace }),
-    h("td", { class: "small", text: schedule(j) }), h("td", { class: "small", text: j.enabled ? when(j.status.next_due) : tx("disabled") }),
-    h("td", {}, j.running ? badge(tx("running"), "live") : j.status.last_outcome ? stateBadge(j.status.last_outcome) : badge(tx("never run")), j.status.attempts ? badge(tx("retry {n}/{max}", { n: j.status.attempts, max: j.max_retries }), "warn") : null),
-    h("td", { class: "row-end" },
-      j.running ? h("button", { type: "button", class: "small", onclick: () => act(tx("Cancellation requested"), () => adminApi("POST", `/v1/admin/jobs/${j.id}/cancel`)) }, tx("Cancel"))
-        : h("button", { type: "button", class: "small", disabled: !j.enabled, onclick: () => act(tx("Job queued"), () => adminApi("POST", `/v1/admin/jobs/${j.id}/run`)) }, tx("Run now")),
-      h("button", { type: "button", class: "small", onclick: () => act(j.enabled ? tx("Job disabled") : tx("Job enabled"), () => adminApi("PATCH", `/v1/admin/jobs/${j.id}`, {}, { enabled: !j.enabled })) }, j.enabled ? tx("Disable") : tx("Enable")),
-      h("button", { type: "button", class: "small danger", disabled: j.running, onclick: () => confirmPlain(tx("Delete job"), tx("{id} ({kind}) is removed. Its history stays.", { id: j.id, kind: j.kind }), tx("Delete"), () => act(tx("Job deleted"), () => adminApi("DELETE", `/v1/admin/jobs/${j.id}`))) }, tx("Delete")))));
-  const kind = h("select", { "aria-label": tx("Kind") }, ...JOB_KINDS.map(([k, l]) => h("option", { value: k, text: l })));
-  const nsSel = h("select", { "aria-label": tx("Namespace") }, h("option", { value: "*", text: tx("Every namespace I administer") }), ...namespaces.filter((n) => n.state !== "deleted").map((n) => h("option", { value: n.name, text: n.name })));
-  const mode = h("select", { "aria-label": tx("Schedule") }, h("option", { value: "every", text: tx("Every") }), h("option", { value: "cron", text: "Cron (UTC)" }), h("option", { value: "manual", text: tx("Manual only") }));
-  const when_ = input({ value: "1d", "aria-label": tx("Interval or cron expression") });
-  mode.addEventListener("change", () => { when_.disabled = mode.value === "manual"; when_.value = mode.value === "cron" ? "30 2 * * *" : mode.value === "every" ? "1d" : ""; });
-  const keep = input({ type: "number", min: "1", placeholder: tx("backups to keep") });
-  const remoteOn = adm.me.features.remote_backups;
-  const drill = h("select", { "aria-label": tx("Restore drill source"), disabled: !remoteOn }, h("option", { value: "local", text: tx("Local copy") }), h("option", { value: "remote", text: tx("Remote copy") }));
-  const depth = h("select", { "aria-label": tx("Remote verification"), disabled: !remoteOn }, h("option", { value: "sizes", text: tx("Every object exists with its size") }), h("option", { value: "deep", text: tx("Download and check every SHA-256") }));
-  const create = form(tx("Schedule a job"), [h("div", { class: "adm-grid" }, field(tx("Kind"), kind), field(tx("Namespace"), nsSel), field(tx("Schedule"), mode), field(tx("Interval or cron"), when_, tx("1d, 6h, 15m · or five cron fields")), field(tx("Keep (backups)"), keep, tx("local and remote")),
-    field(tx("Restore drill from"), drill, remoteOn ? "" : tx("no remote copy configured")), field(tx("Remote backup check"), depth, remoteOn ? tx("verify-backups jobs") : tx("no remote copy configured")))],
-    tx("Create job"), () => {
-      const body = { kind: kind.value, namespace: kind.value === "purge_trash" ? "*" : nsSel.value };
-      if (mode.value !== "manual") body[mode.value] = when_.value.trim();
-      if (kind.value === "backup" && keep.value) body.options = { keep: Number(keep.value) };
-      if (kind.value === "restore_test" && drill.value === "remote") body.options = { source: "remote" };
-      if (kind.value === "verify_backups" && depth.value === "deep") body.options = { deep: true };
-      return act(tx("Job created"), () => adminApi("POST", "/v1/admin/jobs", {}, body));
-    });
-  return section(tx("Operations"), tx("Jobs run one at a time by default, outside the ingestion path. A run interrupted by a restart is recorded and retried; failures retry with backoff (30 s, 1 min, 2 min…) and then raise an alert."),
-    table([tx("Job"), tx("Kind"), tx("Namespace"), tx("Schedule"), tx("Next run"), tx("Last outcome"), ""], rows, tx("No jobs. Create one below.")), create,
-    h("h3", { class: "adm-sub", text: tx("Recent runs") }), runsTable(runs.filter((r) => r.state !== "started"), tx("No runs yet.")));
-}
-
-// ------------------------------------------------------------------ storage, availability, security
-
-async function renderStorage() {
-  const [{ namespaces }, o] = await Promise.all([adminApi("GET", "/v1/admin/namespaces"), adminApi("GET", "/v1/admin/overview")]);
-  const live = namespaces.filter((n) => n.usage).sort((a, b) => b.usage.bytes - a.usage.bytes);
-  const max = Math.max(1, ...live.map((n) => n.usage.bytes));
-  const bars = h("div", { class: "card bars" }, ...live.map((n) => {
-    const fill = h("span", { class: "fill" });
-    fill.style.width = `${Math.max(1, Math.round((n.usage.bytes / max) * 100))}%`;
-    return h("div", { class: "row", tabindex: "0", title: n.name }, h("span", { class: "key", text: n.name }), h("span", { class: "track" }, fill),
-      h("span", { class: "n", text: bytes(n.usage.bytes) }), h("span", { class: "pct", text: tx("{n} seg", { n: n.usage.segments }) }));
-  }));
-  const remote = o.storage.remote;
-  return section(tx("Storage"), tx("Only the hot tier is queried: segments on this server's disk. Backups and retention archives can also be copied to S3-compatible storage."),
-    h("div", { class: "cards" },
-      statCard(tx("Hot (local disk)"), bytes(o.namespaces.bytes), o.storage.hot.disk_free === null ? "" : tx("{size} free", { size: bytes(o.storage.hot.disk_free) })),
-      statCard(tx("Archive directory"), adm.me.features.archive ? tx("Configured") : tx("Off"), tx("retention copies segments here first"), adm.me.features.archive ? "" : "warn"),
-      statCard(tx("Backups"), adm.me.features.backups ? tx("Configured") : tx("Off"), tx("see Backup & recovery"), adm.me.features.backups ? "" : "warn"),
-      statCard(tx("Remote copies (S3)"), remote ? tx("Configured") : tx("Off"), remote ? (remote.location || tx("set by the server administrator")) : tx("start the server with --remote-backup"), remote ? "" : "warn")),
-    live.length ? bars : h("div", { class: "card adm-empty muted", text: tx("No data stored yet.") }),
-    notAvailable(tx("Warm and cold tiers (S3-compatible object storage)"), tx("Not implemented. Archived segments are kept in the archive directory (and copied to the remote target when one is configured) and can be read with the command-line tools, but the server does not query them. The design is in docs/enterprise.")));
-}
-
-async function renderAvailability() {
-  if (!adm.me.global) {
-    return section(tx("High availability"), "", h("p", { class: "muted", text: tx("Replication status is shown to administrators of every namespace.") }));
-  }
-  const ha = await adminApi("GET", "/v1/admin/ha");
-  const rows = Object.entries(ha.replication || {}).map(([ns, r]) => h("tr", {},
-    h("td", { class: "mono", text: ns }), h("td", {}, stateBadge(r.state === "Running" ? "active" : "failed")),
-    h("td", { class: "num", text: r.replicated_through }), h("td", { class: "num", text: num(r.lag_records) }), h("td", { class: "small", text: r.last_error || "" })));
-  const roleText = { standalone: tx("Standalone"), primary: tx("Primary"), replica: tx("Replica"), fenced: tx("Fenced") }[ha.role] || ha.role;
-  const roleHint = {
-    standalone: tx("no replica configured (start with --replicate-to, and the replica with --replica)"),
-    primary: ha.control ? (ha.control.state === "Running" ? tx("control plane sent (revision {revision})", { revision: ha.control.revision }) : tx("control plane not sent: {error}", { error: ha.control.last_error || tx("pending") })) : tx("no replica configured"),
-    replica: tx("follows epoch {epoch}; control plane revision {revision} applied", { epoch: ha.epoch, revision: ha.applied_revision }),
-    fenced: tx("replaced by the primary of epoch {epoch}; refuses ingestion. Run latticelog-server ha rejoin with the server stopped.", { epoch: ha.fenced_by_epoch }),
-  }[ha.role] || "";
-  const cards = h("div", { class: "cards" },
-    statCard(tx("Role"), roleText, roleHint, ha.role === "fenced" ? "warn" : ""),
-    statCard(tx("Epoch"), String(ha.epoch), ha.promoted_at ? tx("promoted {when}", { when: when(ha.promoted_at) }) : tx("raised by each promotion")),
-    statCard(tx("Replicated acknowledgement"), ha.role === "primary" && rows.length ? tx("Available") : tx("Off"), tx("LatticeLog-Ack: replicated waits up to {seconds} s for the replica", { seconds: ha.replicated_ack_timeout_seconds })));
-  const promote = ha.role === "replica" ? h("div", { class: "card" },
-    h("p", { text: tx("Promote this replica when the primary is lost. From then on it accepts producers, and the old primary is refused as soon as it reaches this server; it has to rejoin as a replica.") }),
-    h("button", { type: "button", class: "danger", onclick: () => confirmTyped(tx("Promote to primary"), tx("This server becomes the primary with the next epoch. Point the producers here afterwards."), "promote", tx("Promote"), () => act(tx("Promoted"), () => adminApi("POST", "/v1/admin/ha/promote", { confirm: "promote" }))) }, tx("Promote to primary…"))) : null;
-  return section(tx("High availability"), tx("One primary replicates every namespace and its configuration to one replica. Promotion is manual; epochs keep an old primary from writing once a replica has been promoted."),
-    cards, promote,
-    ha.role === "primary" || rows.length ? table([tx("Namespace"), tx("State"), "#" + tx("Replicated through"), "#" + tx("Lag (records)"), tx("Last error")], rows, tx("Nothing replicated yet.")) : null,
-    notAvailable(tx("Automatic failover and quorum writes"), tx("Not implemented: promotion is a manual decision, and there is one replica. An old primary that cannot reach the promoted server keeps acknowledging writes sent with the default acknowledgement until it does; writes sent with LatticeLog-Ack: replicated are never confirmed by it. See docs/operations/replication.md.")));
-}
-
-async function renderSecurity() {
-  const [settings, { tokens }, o] = await Promise.all([adminApi("GET", "/v1/admin/settings"), adminApi("GET", "/v1/admin/tokens"), adminApi("GET", "/v1/admin/overview")]);
-  const enc = o.storage.encryption || {};
-  const active = tokens.filter((t) => t.state === "active");
-  const explicit = h("input", { type: "checkbox" }); explicit.checked = settings.require_explicit_namespaces;
-  const trash = input({ type: "number", min: "0", max: "3650", value: settings.trash_days });
-  const minFree = input({ type: "number", min: "1", value: settings.min_free_mb ?? "" });
-  const jobs = input({ type: "number", min: "1", max: "8", value: settings.max_concurrent_jobs });
-  const form_ = adm.me.global ? form(tx("Server settings"), [
-    h("label", { class: "check" }, explicit, " " + tx("Only accept records for namespaces created here")),
-    h("div", { class: "adm-grid" }, field(tx("Days a deleted namespace stays recoverable"), trash), field(tx("Alert below this free disk (MB)"), minFree), field(tx("Jobs at the same time"), jobs))],
-  tx("Save settings"), () => act(tx("Settings saved"), () => adminApi("PUT", "/v1/admin/settings", {}, { ...settings, require_explicit_namespaces: explicit.checked, trash_days: Number(trash.value), min_free_mb: numberOrNull(minFree), max_concurrent_jobs: Number(jobs.value) }))) : null;
-  return section(tx("Security"), "",
-    h("div", { class: "cards" },
-      statCard(tx("Active tokens"), num(active.length), tx("{n} with admin", { n: active.filter((t) => t.scopes.includes("admin")).length })),
-      statCard(tx("Expiring tokens"), num(active.filter((t) => t.expires).length), tx("have an expiry date")),
-      statCard(tx("Your token"), adm.me.id, `${adm.me.scopes.join(", ")} · ${adm.me.global ? tx("every namespace") : adm.me.namespaces.join(", ")}`),
-      statCard(tx("Backup and archive encryption"), enc.backups_and_archives ? tx("On") : tx("Off"),
-        enc.backups_and_archives ? `XChaCha20-Poly1305${enc.key_id ? tx(" · key {id}", { id: enc.key_id }) : ""}${enc.keys > 1 ? tx(" · {n} older key(s) for reading", { n: enc.keys - 1 }) : ""}` : tx("start the server with --encryption-key-file"),
-        enc.backups_and_archives ? "" : "warn")),
-    notAvailable(tx("Encryption of live data"), tx("Not implemented. Segments and indexes in the data directory are stored unencrypted: protect it with disk encryption and file permissions. Backups and retention archives are encrypted when the server has a key file. The design for live data is in ADR-0015.")),
-    form_);
-}
-
-const ADMIN_RENDER = {
-  overview: renderOverview, namespaces: renderNamespaces, access: renderAccess, retention: renderRetention,
-  backups: renderBackups, operations: renderOperations, storage: renderStorage, availability: renderAvailability, security: renderSecurity,
-};
-if (!ADMIN_RENDER[adm.section]) adm.section = "overview";
-
-// app.js may have connected before this file loaded.
-if (state.token && !$("app").hidden) adminProbe().then(() => { if (state.view === "admin" && adm.me) { syncTabs(); renderAdmin(); } });
+});

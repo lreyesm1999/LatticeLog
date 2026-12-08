@@ -125,22 +125,33 @@ impl Audit {
         }));
     }
 
-    /// The newest `limit` entries that pass `keep`, newest first. Entries whose checksum does not match are reported
-    /// as tampered instead of being shown as genuine.
+    /// The newest `limit` entries that pass `keep`, newest first, read from the daily files between `days` (inclusive
+    /// `YYYYMMDD` bounds, oldest then newest; files outside are not read). Entries whose checksum does not match are
+    /// returned as `{"tampered": true}` when `tampered` is set (they have no time or actor to filter on), otherwise
+    /// only counted. Returns the entries and how many tampered lines were met.
     pub fn recent(
         &self,
         limit: usize,
+        days: (Option<&str>, Option<&str>),
+        tampered: bool,
         keep: impl Fn(&Value) -> bool,
-    ) -> std::io::Result<Vec<Value>> {
+    ) -> std::io::Result<(Vec<Value>, u64)> {
         let Some(root) = &self.root else {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), 0));
         };
         let mut files: Vec<_> = fs::read_dir(root)?
             .filter_map(|entry| entry.ok().map(|entry| entry.path()))
             .filter(|path| path.extension().is_some_and(|ext| ext == "jsonl"))
+            .filter(|path| {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                let day = name.trim_start_matches("audit-").trim_end_matches(".jsonl");
+                days.0.is_none_or(|oldest| day >= oldest)
+                    && days.1.is_none_or(|newest| day <= newest)
+            })
             .collect();
         files.sort();
         let mut out = Vec::new();
+        let mut damaged = 0;
         for file in files.iter().rev() {
             let text = fs::read_to_string(file)?;
             for line in text.lines().rev() {
@@ -154,15 +165,21 @@ impl Audit {
                 } else {
                     json!({"tampered": true, "file": file.file_name().map(|n| n.to_string_lossy().into_owned())})
                 };
-                if event.get("tampered").is_some() || keep(&event) {
+                let keep = if event.get("tampered").is_some() {
+                    damaged += 1;
+                    tampered
+                } else {
+                    keep(&event)
+                };
+                if keep {
                     out.push(event);
                     if out.len() >= limit {
-                        return Ok(out);
+                        return Ok((out, damaged));
                     }
                 }
             }
         }
-        Ok(out)
+        Ok((out, damaged))
     }
 
     fn push(&self, event: Value) {
@@ -199,6 +216,12 @@ pub async fn middleware(
     let uri = request.uri().clone();
     let method = request.method().clone();
     let mut response = if let Some(retry) = address.and_then(|ip| server.brake.retry_after(ip)) {
+        if uri.path() == "/v1/ingest" {
+            server
+                .insight
+                .rejected
+                .count(StatusCode::TOO_MANY_REQUESTS, "auth_rate_limited");
+        }
         ApiError::new(
             StatusCode::TOO_MANY_REQUESTS,
             "auth_rate_limited",
@@ -254,27 +277,67 @@ fn asset(content_type: &'static str, body: &'static str) -> Response {
 
 /// The web console, shared with the native per-user service.
 pub(crate) const CONSOLE_HTML: &str = include_str!("../../ui/index.html");
-pub(crate) const CONSOLE_SCRIPT: &str = include_str!("../../ui/app.js");
-pub(crate) const CONSOLE_ADMIN: &str = include_str!("../../ui/admin.js");
 /// English and Spanish text of the console, loaded before the other scripts.
 pub(crate) const CONSOLE_I18N: &str = include_str!("../../ui/i18n.js");
-pub(crate) const CONSOLE_STYLES: &str = include_str!("../../ui/app.css");
+
+const JS: &str = "text/javascript; charset=utf-8";
+const CSS: &str = "text/css; charset=utf-8";
+
+/// Every file of the console under `/ui/`: name, content type and body. The administration modules load only on a
+/// server; the per-user service serves them too, and they stay idle there (no administrative API).
+pub(crate) const CONSOLE_FILES: &[(&str, &str, &str)] = &[
+    ("index.html", "text/html; charset=utf-8", CONSOLE_HTML),
+    ("i18n.js", JS, CONSOLE_I18N),
+    ("app.js", JS, include_str!("../../ui/app.js")),
+    ("admin.js", JS, include_str!("../../ui/admin.js")),
+    (
+        "admin-system.js",
+        JS,
+        include_str!("../../ui/admin-system.js"),
+    ),
+    ("admin-data.js", JS, include_str!("../../ui/admin-data.js")),
+    (
+        "admin-protect.js",
+        JS,
+        include_str!("../../ui/admin-protect.js"),
+    ),
+    ("admin-ops.js", JS, include_str!("../../ui/admin-ops.js")),
+    ("app.css", CSS, include_str!("../../ui/app.css")),
+    ("admin.css", CSS, include_str!("../../ui/admin.css")),
+];
+
+/// A console file by name.
+pub(crate) fn console_file(name: &str) -> Option<(&'static str, &'static str)> {
+    CONSOLE_FILES
+        .iter()
+        .find(|(file, ..)| *file == name)
+        .map(|(_, kind, body)| (*kind, *body))
+}
 pub(crate) const CONSOLE_POLICY: &str = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'";
 
 pub async fn html() -> Response {
-    asset("text/html; charset=utf-8", CONSOLE_HTML)
+    console("index.html")
 }
-pub async fn script() -> Response {
-    asset("text/javascript; charset=utf-8", CONSOLE_SCRIPT)
+
+pub async fn ui_file(axum::extract::Path(name): axum::extract::Path<String>) -> Response {
+    console(&name)
 }
-pub async fn admin_script() -> Response {
-    asset("text/javascript; charset=utf-8", CONSOLE_ADMIN)
-}
-pub async fn i18n_script() -> Response {
-    asset("text/javascript; charset=utf-8", CONSOLE_I18N)
-}
-pub async fn stylesheet() -> Response {
-    asset("text/css; charset=utf-8", CONSOLE_STYLES)
+
+/// A console file. A debug build started with `LATTICELOG_CONSOLE_DIR` reads it from that directory instead, so the
+/// console can be changed without rebuilding; release builds always serve the copy compiled in.
+fn console(name: &str) -> Response {
+    let Some((kind, body)) = console_file(name) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    #[cfg(debug_assertions)]
+    if let Some(dir) = std::env::var_os("LATTICELOG_CONSOLE_DIR")
+        && let Ok(text) = std::fs::read_to_string(std::path::Path::new(&dir).join(name))
+    {
+        let mut response = asset(kind, "");
+        *response.body_mut() = axum::body::Body::from(text);
+        return response;
+    }
+    asset(kind, body)
 }
 
 pub async fn metrics(State(server): State<Arc<Server>>, headers: HeaderMap) -> ApiResult<Response> {
@@ -423,7 +486,16 @@ pub async fn compact(
     let token = server.auth.require(&headers, ADMIN)?;
     let ns = token.namespace(args.ns.as_deref())?.to_owned();
     spawn_blocking(move || {
-        super::operations::compact(&server, &ns, args.policy.as_deref(), args.target_mb).map(Json)
+        let value =
+            super::operations::compact(&server, &ns, args.policy.as_deref(), args.target_mb)?;
+        server.audit.action(
+            &token,
+            "namespace.compact",
+            &ns,
+            Some(&ns),
+            json!({"policy": args.policy, "target_mb": args.target_mb}),
+        );
+        Ok(Json(value))
     })
     .await
     .map_err(ApiError::storage)?
@@ -477,6 +549,11 @@ pub async fn erase(
                 rewrite(&namespace, vec![segment], Some(&predicate), Compression::default(), "erase_refused")?;
                 rewritten += 1;
             }
+        }
+        if !dry_run {
+            // the filter is recorded: it says what was erased, and erasing is irreversible
+            server.audit.action(&token, "namespace.erase", &ns, Some(&ns),
+                json!({"filter": args.filter, "records": matched, "segments_rewritten": rewritten}));
         }
         Ok(Json(json!({
             "namespace": ns, "dry_run": dry_run, "filter": args.filter, "records": matched,
@@ -546,8 +623,9 @@ pub async fn verify(
 
 #[cfg(test)]
 mod console_text {
-    //! Every text of the console has its Spanish translation in `ui/i18n.js`, and the catalog holds nothing else.
-    use super::{CONSOLE_ADMIN, CONSOLE_HTML, CONSOLE_I18N, CONSOLE_SCRIPT};
+    //! Every text of the console has its Spanish translation (in `ui/i18n.js` or in a module's `I18N.add({...})`),
+    //! and the catalogs hold nothing else.
+    use super::{CONSOLE_FILES, CONSOLE_HTML};
     use std::collections::BTreeSet;
 
     /// Shown the same in every language: names, commands and examples.
@@ -650,39 +728,51 @@ mod console_text {
     #[test]
     fn every_console_text_has_its_spanish_translation() {
         let mut used = BTreeSet::new();
-        for source in [CONSOLE_SCRIPT, CONSOLE_ADMIN, CONSOLE_I18N] {
+        let scripts: Vec<&str> = CONSOLE_FILES
+            .iter()
+            .filter(|(name, ..)| name.ends_with(".js"))
+            .map(|(.., body)| *body)
+            .collect();
+        for source in &scripts {
             calls(source, &mut used);
         }
         markup(CONSOLE_HTML, &mut used);
         for same in SAME_IN_EVERY_LANGUAGE {
             used.remove(*same);
         }
-        let start = CONSOLE_I18N.find("const ES = {").expect("Spanish catalog");
-        let end = start
-            + CONSOLE_I18N[start..]
-                .find("\n  };")
-                .expect("end of the catalog");
         let mut catalog = BTreeSet::new();
-        for line in CONSOLE_I18N[start..end]
-            .lines()
-            .map(str::trim_start)
-            .filter(|l| l.starts_with('"'))
-        {
-            let at = CONSOLE_I18N.len() - CONSOLE_I18N[start..].len()
-                + CONSOLE_I18N[start..].find(line).unwrap();
-            let (key, after) = literal(CONSOLE_I18N, at).expect("catalog key");
-            let value_at = skip_space(CONSOLE_I18N, after + 1);
-            let (value, _) = literal(CONSOLE_I18N, value_at).expect("catalog value");
-            assert_eq!(
-                placeholders(&key),
-                placeholders(&value),
-                "the same {{values}} in {key:?} and {value:?}"
-            );
-            assert!(!value.trim().is_empty(), "{key:?} has an empty translation");
-            assert!(
-                catalog.insert(key.clone()),
-                "{key:?} is in the catalog twice"
-            );
+        for source in &scripts {
+            for marker in ["const ES = {", "I18N.add({"] {
+                for (block, _) in source.match_indices(marker) {
+                    // The entries are the lines right after the marker that start with a string.
+                    let mut at = block + source[block..].find('\n').expect("catalog line") + 1;
+                    loop {
+                        let line_end = source[at..].find('\n').map_or(source.len(), |n| at + n);
+                        let line = source[at..line_end].trim_start();
+                        if line.is_empty() || line.starts_with("//") {
+                            at = line_end + 1;
+                            continue;
+                        }
+                        let indent = source[at..line_end].len() - line.len();
+                        let Some((key, after)) = literal(source, at + indent) else {
+                            break;
+                        };
+                        let value_at = skip_space(source, after + 1);
+                        let (value, _) = literal(source, value_at).expect("catalog value");
+                        assert_eq!(
+                            placeholders(&key),
+                            placeholders(&value),
+                            "the same {{values}} in {key:?} and {value:?}"
+                        );
+                        assert!(!value.trim().is_empty(), "{key:?} has an empty translation");
+                        assert!(
+                            catalog.insert(key.clone()),
+                            "{key:?} is in the catalogs twice"
+                        );
+                        at = line_end + 1;
+                    }
+                }
+            }
         }
         let missing: Vec<_> = used.difference(&catalog).collect();
         let unused: Vec<_> = catalog.difference(&used).collect();

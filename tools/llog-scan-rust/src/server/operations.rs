@@ -164,6 +164,27 @@ pub fn next_due(schedule: &control::Schedule, now: i64) -> Result<Option<i64>, S
     }
 }
 
+/// The next `count` times a schedule is due after `from`, each computed from the previous one with [`next_due`], as
+/// the scheduler does after a run. Fewer when a cron expression stops matching within its search window.
+pub fn upcoming(schedule: &control::Schedule, from: i64, count: usize) -> Result<Vec<i64>, String> {
+    // Nothing is reserved from `count`: the callers bound it (the preview endpoint allows 1 to 20), and the vector
+    // grows as it fills, so no caller can make it allocate up front.
+    let mut out = Vec::new();
+    let mut at = from;
+    while out.len() < count {
+        match next_due(schedule, at) {
+            Ok(Some(next)) => {
+                out.push(next);
+                at = next;
+            }
+            Ok(None) => return Err("give cron or every".into()),
+            Err(error) if out.is_empty() => return Err(error),
+            Err(_) => break,
+        }
+    }
+    Ok(out)
+}
+
 pub struct Engine {
     running: Mutex<HashMap<String, Arc<AtomicBool>>>,
     runs: Option<PathBuf>,
@@ -309,13 +330,16 @@ pub fn recover(server: &Server) -> std::io::Result<()> {
 /// The scheduler loop: samples counters, refreshes namespace sizes and starts due jobs.
 pub async fn run(server: Arc<Server>) {
     let mut last_sizes = Instant::now() - Duration::from_secs(60);
+    // Whether each open namespace has failed, as last seen: a writer busy with a batch keeps its previous state.
+    let mut failed: HashMap<String, bool> = HashMap::new();
     loop {
         let refresh_sizes = last_sizes.elapsed() >= Duration::from_secs(5);
         if refresh_sizes {
             last_sizes = Instant::now();
         }
         let state = server.clone();
-        let _ = spawn_blocking(move || {
+        let mut seen = std::mem::take(&mut failed);
+        failed = spawn_blocking(move || {
             let stores: Vec<_> = state
                 .stores
                 .read()
@@ -324,19 +348,36 @@ pub async fn run(server: Arc<Server>) {
                 .cloned()
                 .collect();
             let mut total = 0u64;
+            let mut hot_bytes = 0u64;
+            let mut current = HashMap::with_capacity(stores.len());
             for ns in &stores {
+                let mut is_failed = seen.remove(&ns.name).unwrap_or(false);
                 if let Ok(writer) = ns.writer.try_lock() {
                     total += writer.status()["records_stored"]
                         .as_u64()
                         .unwrap_or_default();
+                    is_failed = writer.failed();
                 }
                 if refresh_sizes {
                     ns.refresh_size();
                 }
+                hot_bytes += ns.size.load(Ordering::Relaxed);
+                current.insert(ns.name.clone(), is_failed);
             }
             state.operations.sample(total);
+            state.insight.observe(super::insight::Sample {
+                at: Instant::now(),
+                wall: now_nanos(),
+                accepted: state.insight.accepted.load(Ordering::Relaxed),
+                rejected: state.insight.rejected.total(),
+                hot_bytes,
+                disk_free: fs2::available_space(&state.data).ok(),
+                failed_namespaces: current.values().filter(|failed| **failed).count() as u64,
+            });
+            current
         })
-        .await;
+        .await
+        .unwrap_or_default();
         start_due(&server);
         tokio::select! {
             () = server.operations.wake.notified() => {}
@@ -871,5 +912,52 @@ mod tests {
             .is_err()
         );
         assert_eq!(next_due(&control::Schedule::default(), 0), Ok(None));
+    }
+
+    #[test]
+    fn previews_follow_the_scheduler() {
+        let cron = control::Schedule {
+            every: None,
+            cron: Some("30 2 * * *".into()),
+        };
+        let from = at("2026-12-08T03:00:00Z");
+        let next = upcoming(&cron, from, 3).unwrap();
+        assert_eq!(
+            next,
+            vec![
+                at("2026-12-09T02:30:00Z"),
+                at("2026-12-10T02:30:00Z"),
+                at("2026-12-11T02:30:00Z")
+            ]
+        );
+        assert_eq!(next[0], next_due(&cron, from).unwrap().unwrap());
+        let every = control::Schedule {
+            every: Some("6h".into()),
+            cron: None,
+        };
+        assert_eq!(
+            upcoming(&every, from, 2).unwrap(),
+            vec![at("2026-12-08T09:00:00Z"), at("2026-12-08T15:00:00Z")]
+        );
+        assert!(
+            upcoming(
+                &control::Schedule {
+                    every: Some("30s".into()),
+                    cron: None
+                },
+                from,
+                1
+            )
+            .is_err()
+        );
+        assert!(upcoming(&control::Schedule::default(), from, 1).is_err());
+        // February 29th: the first runs are found, then the five-year window ends without an error.
+        let leap = control::Schedule {
+            every: None,
+            cron: Some("0 0 29 2 *".into()),
+        };
+        let runs = upcoming(&leap, from, 5).unwrap();
+        assert_eq!(runs[0], at("2028-02-29T00:00:00Z"));
+        assert!(!runs.is_empty() && runs.len() <= 5);
     }
 }

@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>LatticeLog</title>
 <link rel="stylesheet" href="/ui/app.css">
+<link rel="stylesheet" href="/ui/admin.css">
 </head>
 <body>
 <header class="topbar">
@@ -211,6 +212,7 @@
 
   <section id="view-catalog" hidden>
     <div class="cards" id="catalog-cards"></div>
+    <div id="catalog-state" class="card" hidden></div>
     <div class="table-wrap card">
       <table id="segments" class="plain">
         <thead><tr><th>Segment</th><th>State</th><th class="num">Events</th><th>From</th><th>To</th><th class="num">Size</th></tr></thead>
@@ -271,5 +273,9 @@
 <script src="/ui/i18n.js"></script>
 <script src="/ui/app.js"></script>
 <script src="/ui/admin.js"></script>
+<script src="/ui/admin-system.js"></script>
+<script src="/ui/admin-data.js"></script>
+<script src="/ui/admin-protect.js"></script>
+<script src="/ui/admin-ops.js"></script>
 </body>
 </html>

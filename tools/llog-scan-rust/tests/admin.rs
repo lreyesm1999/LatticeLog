@@ -1282,6 +1282,29 @@ fn backups_are_copied_to_s3_restored_from_it_and_repaired() {
     let first = run["result"]["namespaces"][0].clone();
     let b1 = first["backup"].as_str().unwrap().to_owned();
     assert_eq!(first["remote"]["uploaded"], json!([b1]), "{run}");
+    // The console sees the last upload and can check the target, without credentials anywhere.
+    let last =
+        server.ok("GET", "/v1/admin/overview", None)["storage"]["remote"]["last_upload"].clone();
+    assert_eq!(last["ok"], true, "{last}");
+    assert_eq!(last["backup"], b1.as_str());
+    assert!(
+        last["error"].is_null() && last["time"].is_string(),
+        "{last}"
+    );
+    let checked = server.ok("POST", "/v1/admin/remote/check", None);
+    assert_eq!(checked["ok"], true, "{checked}");
+    assert_eq!(checked["target"], target.as_str());
+    assert!(
+        checked["location"].is_string()
+            && checked["checked_at"].is_string()
+            && checked["error"].is_null()
+    );
+    assert!(!checked.to_string().contains(&lab.secret_key));
+    let (status, refused) = server.call("POST", "/v1/admin/remote/check", TEAM, None);
+    assert_eq!(
+        (status, refused["error"].as_str()),
+        (403, Some("global_admin_required"))
+    );
     assert!(first["remote"]["uploaded_bytes"].as_u64().unwrap() > 0);
     let run = server.run_job(&job);
     let second = run["result"]["namespaces"][0].clone();
@@ -1513,6 +1536,26 @@ fn backups_are_copied_to_s3_restored_from_it_and_repaired() {
         !text.contains(wrong) && !text.contains(&lab.secret_key),
         "{text}"
     );
+    let last =
+        server.ok("GET", "/v1/admin/overview", None)["storage"]["remote"]["last_upload"].clone();
+    assert_eq!(last["ok"], false, "{last}");
+    assert_eq!(last["backup"], b4.as_str());
+    assert!(
+        last["error"].as_str().is_some_and(|e| !e.is_empty()),
+        "{last}"
+    );
+    let checked = server.ok("POST", "/v1/admin/remote/check", None);
+    assert_eq!(checked["ok"], false, "{checked}");
+    assert!(
+        checked["error"].as_str().is_some_and(|e| !e.is_empty()),
+        "{checked}"
+    );
+    for text in [last.to_string(), checked.to_string()] {
+        assert!(
+            !text.contains(wrong) && !text.contains(&lab.secret_key),
+            "{text}"
+        );
+    }
     server.stop();
     // Past the grace period (1 s here; S3 times have a resolution of one second), so the sweep can act.
     thread::sleep(Duration::from_millis(2500));
@@ -2656,4 +2699,498 @@ fn an_encrypted_backup_cannot_be_changed_or_downgraded_without_the_key() {
         None,
     );
     assert_ne!(status, 200, "{refused}");
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// What the console reads about the server itself.
+
+fn alert<'a>(overview: &'a Value, kind: &str) -> Option<&'a Value> {
+    overview["alerts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|alert| alert["kind"] == kind)
+}
+
+#[test]
+fn the_overview_counts_ingest_and_dates_its_alerts() {
+    let dir = Dir::new("insight");
+    let server = Server::start(&dir.0);
+    let ns = "acme/web/prod";
+    let overview = server.ok("GET", "/v1/admin/overview", None);
+    let process = &overview["server"];
+    assert!(process["started"].is_string(), "{overview}");
+    assert!(process["uptime_seconds"].is_u64());
+    assert_eq!(process["tls"], false);
+    assert_eq!(process["insecure_http_allowed"], false);
+    assert_eq!(process["scheduler"], "running");
+    assert_eq!(overview["ingest"]["accepted_records"], 0);
+
+    // Stored records are counted once; a resent batch is a duplicate.
+    assert_eq!(server.ingest(ROOT, ns, 1, 1, 50).0, 200);
+    assert_eq!(server.ingest(ROOT, ns, 1, 1, 50).0, 200);
+    // One refusal of each kind.
+    assert_eq!(server.ingest(TEAM, "other/app/prod", 2, 1, 5).0, 403);
+    assert_eq!(server.ingest("not-a-token", ns, 2, 1, 5).0, 401);
+    let (status, _) = server.raw("POST", "/v1/ingest", ROOT, "application/json", b"{}");
+    assert_eq!(status, 415);
+    server.ok(
+        "PATCH",
+        &format!("/v1/admin/namespace?ns={ns}"),
+        Some(json!({"quota": {"records_per_second": 1}})),
+    );
+    assert_eq!(server.ingest(ROOT, ns, 3, 1, 50).0, 200, "the burst passes");
+    assert_eq!(server.ingest(ROOT, ns, 3, 51, 50).0, 429);
+    server.ok(
+        "POST",
+        &format!("/v1/admin/namespace/disable?ns={ns}"),
+        None,
+    );
+    assert_eq!(server.ingest(ROOT, ns, 4, 1, 5).0, 403);
+    server.ok("POST", &format!("/v1/admin/namespace/enable?ns={ns}"), None);
+
+    let overview = server.ok("GET", "/v1/admin/overview", None);
+    assert_eq!(overview["ingest"]["accepted_records"], 100, "{overview}");
+    let rejected = &overview["ingest"]["rejected"];
+    for (reason, count) in [
+        ("forbidden", 1),
+        ("unauthorized", 1),
+        ("invalid", 1),
+        ("rate_limited", 1),
+        ("namespace_disabled", 1),
+        ("quota_exceeded", 0),
+        ("unavailable", 0),
+    ] {
+        assert_eq!(rejected[reason], count, "{reason}: {rejected}");
+    }
+    // Server-wide figures are for administrators of every namespace.
+    let (_, restricted) = server.call("GET", "/v1/admin/overview", TEAM, None);
+    assert!(
+        restricted["ingest"]["accepted_records"].is_null(),
+        "{restricted}"
+    );
+    assert!(restricted["ingest"]["rejected"].is_null());
+    assert!(restricted["storage"]["dirs"].is_null());
+
+    // Directory sizes come from a background walk made at start and every 5 minutes.
+    eventually("the first directory measurement", || {
+        server.ok("GET", "/v1/admin/overview", None)["storage"]["dirs"]["measured_at"].is_string()
+    });
+    let dirs = server.ok("GET", "/v1/admin/overview", None)["storage"]["dirs"].clone();
+    for name in ["backups", "archive", "trash"] {
+        assert!(
+            dirs[name]["bytes"].is_u64() && dirs[name]["files"].is_u64(),
+            "{name}: {dirs}"
+        );
+    }
+
+    // The history samples every 10 s: the refusals and stored records above land in its points.
+    let (status, refused) = server.call("GET", "/v1/admin/metrics/history?range=5m", TEAM, None);
+    assert_eq!(
+        (status, refused["error"].as_str()),
+        (403, Some("global_admin_required"))
+    );
+    assert_eq!(
+        server
+            .call("GET", "/v1/admin/metrics/history?range=2h", ROOT, None)
+            .0,
+        400
+    );
+    let started = Instant::now();
+    let history = loop {
+        let history = server.ok("GET", "/v1/admin/metrics/history?range=5m", None);
+        let points = history["points"].as_array().unwrap();
+        let sum = |key: &str| points.iter().map(|p| p[key].as_u64().unwrap()).sum::<u64>();
+        if sum("accepted") == 100 && sum("rejected") == 5 {
+            break history;
+        }
+        assert!(started.elapsed() < Duration::from_secs(40), "{history}");
+        thread::sleep(Duration::from_millis(500));
+    };
+    assert_eq!(history["step_seconds"], 10);
+    assert!(history["collecting_since"].is_string());
+    let point = &history["points"][0];
+    for key in [
+        "t",
+        "records_per_second",
+        "hot_bytes",
+        "disk_free",
+        "failed_namespaces",
+    ] {
+        assert!(!point[key].is_null(), "{key}: {point}");
+    }
+    let week = server.ok("GET", "/v1/admin/metrics/history?range=7d", None);
+    assert_eq!(week["step_seconds"], 300);
+
+    // A legal hold: who, when and why, and an alert dated from when it was first seen.
+    let path = format!("/v1/admin/namespace?ns={ns}");
+    let (status, _) = server.call(
+        "PATCH",
+        &path,
+        ROOT,
+        Some(json!({"legal_hold_reason": "x"})),
+    );
+    assert_eq!(status, 400, "a reason without the hold");
+    let (status, _) = server.call(
+        "PATCH",
+        &path,
+        ROOT,
+        Some(json!({"legal_hold": true, "legal_hold_reason": "é".repeat(501)})),
+    );
+    assert_eq!(status, 400, "a reason over 500 characters");
+    let held = server.ok(
+        "PATCH",
+        &path,
+        Some(json!({"legal_hold": true, "legal_hold_reason": "case 42"})),
+    );
+    assert_eq!(held["legal_hold_by"], "root", "{held}");
+    assert_eq!(held["legal_hold_reason"], "case 42");
+    let since = held["legal_hold_since"].as_str().unwrap().to_owned();
+    // Set again by another administrator: still the first one's hold, with its new reason.
+    let again = server
+        .call(
+            "PATCH",
+            &path,
+            TEAM,
+            Some(json!({"legal_hold": true, "legal_hold_reason": "case 43"})),
+        )
+        .1;
+    assert_eq!(
+        (
+            again["legal_hold_by"].as_str(),
+            again["legal_hold_since"].as_str()
+        ),
+        (Some("root"), Some(since.as_str()))
+    );
+    let control = fs::read_to_string(dir.0.join("data/control.json")).unwrap();
+    assert!(
+        control.contains("\"legal_hold_reason\": \"case 43\""),
+        "{control}"
+    );
+    let overview = server.ok("GET", "/v1/admin/overview", None);
+    let first = alert(&overview, "legal_hold").unwrap().clone();
+    assert_eq!(first["id"], format!("legal_hold:{ns}"));
+    assert_eq!(first["section"], "retention");
+    thread::sleep(Duration::from_millis(20));
+    let overview = server.ok("GET", "/v1/admin/overview", None);
+    assert_eq!(
+        alert(&overview, "legal_hold").unwrap()["since"],
+        first["since"]
+    );
+    let (_, restricted) = server.call("GET", "/v1/admin/overview", TEAM, None);
+    assert_eq!(
+        alert(&restricted, "legal_hold").unwrap()["since"],
+        first["since"]
+    );
+    for alert in overview["alerts"].as_array().unwrap() {
+        assert!(
+            alert["id"].is_string() && alert["since"].is_string() && alert["section"].is_string(),
+            "{alert}"
+        );
+    }
+    let lifted = server.ok("PATCH", &path, Some(json!({"legal_hold": false})));
+    for field in ["legal_hold_since", "legal_hold_by", "legal_hold_reason"] {
+        assert!(lifted[field].is_null(), "{field}: {lifted}");
+    }
+    let control = fs::read_to_string(dir.0.join("data/control.json")).unwrap();
+    assert!(
+        !control.contains("legal_hold_"),
+        "nothing is left once lifted: {control}"
+    );
+    assert!(alert(&server.ok("GET", "/v1/admin/overview", None), "legal_hold").is_none());
+    server.ok("PATCH", &path, Some(json!({"legal_hold": true})));
+    let overview = server.ok("GET", "/v1/admin/overview", None);
+    let renewed = alert(&overview, "legal_hold").unwrap();
+    assert!(
+        renewed["since"].as_str().unwrap() > first["since"].as_str().unwrap(),
+        "{renewed} {first}"
+    );
+    server.ok("PATCH", &path, Some(json!({"legal_hold": false})));
+    eventually("the reason in the audit log", || {
+        server.ok("GET", "/v1/admin/audit?action=namespace.update", None)["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["detail"]["legal_hold_reason"] == "case 42")
+    });
+}
+
+#[test]
+fn tokens_show_their_last_use_and_schedules_their_next_runs() {
+    let dir = Dir::new("lastuse");
+    let server = Server::start(&dir.0);
+    let created = server.ok(
+        "POST",
+        "/v1/admin/tokens",
+        Some(json!({"scopes": ["read"], "namespaces": ["acme/web/prod"]})),
+    );
+    let (id, secret) = (
+        created["id"].as_str().unwrap().to_owned(),
+        created["token"].as_str().unwrap().to_owned(),
+    );
+    let used = |id: &str| -> Value {
+        let list = server.ok("GET", "/v1/admin/tokens", None);
+        assert!(list["last_used_since"].is_string(), "{list}");
+        list["tokens"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|token| token["id"] == id)
+            .unwrap_or_else(|| panic!("{id} in {list}"))["last_used"]
+            .clone()
+    };
+    assert!(used(&id).is_null(), "never used yet");
+    assert!(used("root").is_string(), "the tokens file's tokens too");
+    assert!(used("team").is_null());
+    assert_eq!(server.call("GET", "/v1/whoami", &secret, None).0, 200);
+    assert!(used(&id).is_string());
+
+    // Schedule previews use the scheduler's own parsing and next-run code.
+    let preview = server.ok(
+        "GET",
+        "/v1/admin/schedule/preview?cron=30%20%202%20*%20*%20*&from=2026-12-08T03:00:00Z&count=3",
+        None,
+    );
+    assert_eq!(preview["valid"], true);
+    assert_eq!(preview["timezone"], "UTC");
+    assert_eq!(preview["normalized"], "30 2 * * *");
+    assert_eq!(
+        preview["next"],
+        json!([
+            "2026-12-09T02:30:00.000000000Z",
+            "2026-12-10T02:30:00.000000000Z",
+            "2026-12-11T02:30:00.000000000Z"
+        ])
+    );
+    let (status, every) = server.call(
+        "GET",
+        "/v1/admin/schedule/preview?every=6h&from=2026-12-08T03:00:00Z",
+        TEAM,
+        None,
+    );
+    assert_eq!(status, 200, "any administrator: {every}");
+    assert_eq!(every["next"].as_array().unwrap().len(), 5);
+    assert_eq!(every["next"][0], "2026-12-08T09:00:00.000000000Z");
+    for (query, code) in [
+        ("cron=61%20*%20*%20*%20*", "invalid_schedule"),
+        ("every=30s", "invalid_schedule"),
+        ("every=1h&cron=*%20*%20*%20*%20*", "invalid_schedule"),
+        ("", "invalid_schedule"),
+        ("every=1h&count=21", "invalid_request"),
+        ("every=1h&from=yesterday", "invalid_request"),
+    ] {
+        let (status, refused) = server.call(
+            "GET",
+            &format!("/v1/admin/schedule/preview?{query}"),
+            ROOT,
+            None,
+        );
+        assert_eq!(
+            (status, refused["error"].as_str()),
+            (400, Some(code)),
+            "{query}: {refused}"
+        );
+    }
+
+    // No remote target here.
+    let (status, refused) = server.call("POST", "/v1/admin/remote/check", ROOT, None);
+    assert_eq!(
+        (status, refused["error"].as_str()),
+        (409, Some("remote_not_configured"))
+    );
+    let (status, refused) = server.call("POST", "/v1/admin/remote/check", TEAM, None);
+    assert_eq!(
+        (status, refused["error"].as_str()),
+        (403, Some("global_admin_required"))
+    );
+}
+
+#[test]
+fn the_audit_log_is_filtered_and_paged_on_the_server() {
+    let dir = Dir::new("auditfilter");
+    let server = Server::start(&dir.0);
+    server.ok(
+        "POST",
+        "/v1/admin/namespaces",
+        Some(json!({"name": "acme/web/prod"})),
+    );
+    server.ok(
+        "POST",
+        "/v1/admin/namespaces",
+        Some(json!({"name": "other/app/prod"})),
+    );
+    let (status, _) = server.call(
+        "POST",
+        "/v1/admin/tokens",
+        TEAM,
+        Some(json!({"scopes": ["read"], "namespaces": ["acme/web/prod"]})),
+    );
+    assert_eq!(status, 200);
+    server.ok(
+        "POST",
+        "/v1/admin/tokens",
+        Some(json!({"scopes": ["read"], "namespaces": ["other/app/prod"]})),
+    );
+    let audit = |token: &str, query: &str| -> Value {
+        let (status, value) = server.call("GET", &format!("/v1/admin/audit?{query}"), token, None);
+        assert_eq!(status, 200, "{query}: {value}");
+        value
+    };
+    let entries = |value: &Value| value["entries"].as_array().unwrap().clone();
+    eventually("the audit entries", || {
+        entries(&audit(ROOT, "kind=action&action=token.")).len() == 2
+    });
+
+    let tokens = entries(&audit(ROOT, "kind=action&action=token."));
+    assert!(
+        tokens.iter().all(|e| e["action"] == "token.create"),
+        "{tokens:?}"
+    );
+    assert!(
+        entries(&audit(ROOT, "action=token")).is_empty(),
+        "no prefix without the dot"
+    );
+    let by_team = entries(&audit(ROOT, "actor=team"));
+    assert!(
+        !by_team.is_empty() && by_team.iter().all(|e| e["actor"] == "team"),
+        "{by_team:?}"
+    );
+    let created = entries(&audit(ROOT, "kind=action&namespace=other/app/prod"));
+    assert_eq!(created.len(), 1, "{created:?}");
+    let requests = entries(&audit(ROOT, "kind=request&limit=5"));
+    assert!(
+        !requests.is_empty()
+            && requests
+                .iter()
+                .all(|e| e["path"].is_string() && e.get("action").is_none()),
+        "{requests:?}"
+    );
+
+    // Pages: each strictly older than the previous one's last entry, until the end.
+    let all = entries(&audit(ROOT, "kind=action"));
+    assert_eq!(all.len(), 4, "{all:?}");
+    let mut seen = Vec::new();
+    let mut query = "kind=action&limit=3".to_owned();
+    loop {
+        let page = audit(ROOT, &query);
+        seen.extend(entries(&page));
+        match page["next_before"].as_str() {
+            Some(before) => query = format!("kind=action&limit=3&before={before}"),
+            None => break,
+        }
+    }
+    assert_eq!(seen, all);
+    let newest = all[0]["time"].as_str().unwrap();
+    let oldest = all[3]["time"].as_str().unwrap();
+    assert_eq!(
+        entries(&audit(ROOT, &format!("kind=action&since={newest}"))).len(),
+        1
+    );
+    assert_eq!(
+        entries(&audit(ROOT, &format!("kind=action&until={oldest}"))).len(),
+        1
+    );
+    let future = audit(ROOT, "since=2200-01-01T00:00:00Z");
+    assert!(entries(&future).is_empty() && future["next_before"].is_null());
+    assert!(entries(&audit(ROOT, "until=2000-01-01T00:00:00Z")).is_empty());
+    assert_eq!(
+        server
+            .call("GET", "/v1/admin/audit?kind=other", ROOT, None)
+            .0,
+        400
+    );
+    assert_eq!(
+        server
+            .call("GET", "/v1/admin/audit?since=today", ROOT, None)
+            .0,
+        400
+    );
+
+    // A namespace administrator keeps seeing only its own namespaces, whatever it asks for.
+    let mine = entries(&audit(TEAM, "kind=action"));
+    assert!(
+        !mine.is_empty() && mine.iter().all(|e| e["namespace"] == "acme/web/prod"),
+        "{mine:?}"
+    );
+    assert!(entries(&audit(TEAM, "namespace=other/app/prod")).is_empty());
+    assert!(entries(&audit(TEAM, "kind=request")).is_empty());
+}
+
+#[test]
+fn without_a_control_plane_the_history_says_the_scheduler_is_off() {
+    let dir = Dir::new("pilotinsight");
+    let token = "pilot-secret";
+    let mut process = Command::new(env!("CARGO_BIN_EXE_latticelog-server"))
+        .arg(dir.0.join("data"))
+        .args(["pilot", "2"])
+        .env("LATTICELOG_PILOT_TOKEN", token)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(process.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let address = line
+        .trim()
+        .trim_start_matches("http://")
+        .trim_end_matches('/')
+        .to_owned();
+    let get = |path: &str| {
+        let (status, text) =
+            http(&address, "GET", path, token, "application/json", b"", &[]).unwrap();
+        (status, serde_json::from_str::<Value>(&text).unwrap())
+    };
+    let (status, history) = get("/v1/admin/metrics/history?range=1h");
+    assert_eq!(status, 200, "{history}");
+    assert_eq!(history["reason"], "scheduler_off");
+    assert_eq!(history["points"], json!([]));
+    assert!(history["collecting_since"].is_null());
+    let (status, overview) = get("/v1/admin/overview");
+    assert_eq!(status, 200, "{overview}");
+    assert_eq!(overview["server"]["scheduler"], "off");
+    let _ = process.kill();
+    let _ = process.wait();
+}
+
+/// An unreachable remote copy must not hide the local backups: they are the ones to restore from while it is down.
+#[test]
+fn local_backups_stay_listed_when_the_remote_copy_is_unreachable() {
+    use std::ffi::OsStr;
+    let dir = Dir::new("remote-down");
+    let secret = "not-a-real-secret-remote-down";
+    let env = vec![
+        ("LATTICELOG_S3_ENDPOINT", "http://127.0.0.1:1".to_owned()),
+        ("LATTICELOG_S3_REGION", "us-east-1".to_owned()),
+        ("AWS_ACCESS_KEY_ID", "remote-down-access".to_owned()),
+        ("AWS_SECRET_ACCESS_KEY", secret.to_owned()),
+    ];
+    let server = Server::start_env(
+        &dir.0,
+        &[
+            OsStr::new("--remote-backup"),
+            OsStr::new("s3://nowhere/llog"),
+        ],
+        &env,
+    );
+    let ns = "acme/shop";
+    assert_eq!(server.ingest(ROOT, ns, 1, 1, 20).0, 200);
+    let (status, body) = server.call("POST", "/v1/admin/backup?ns=acme%2Fshop", ROOT, None);
+    assert_eq!(status, 502, "{body}");
+    assert_eq!(body["error"], "remote_backup_failed", "{body}");
+    let (status, listed) = server.call("GET", "/v1/admin/backups?ns=acme%2Fshop", ROOT, None);
+    assert_eq!(status, 200, "{listed}");
+    let backups = listed["backups"].as_array().unwrap();
+    assert_eq!(backups.len(), 1, "{listed}");
+    assert_eq!(backups[0]["local"], true);
+    assert!(backups[0]["remote"].is_null(), "{listed}");
+    assert!(
+        listed["remote_error"]
+            .as_str()
+            .is_some_and(|e| !e.is_empty()),
+        "{listed}"
+    );
+    assert!(!listed.to_string().contains(secret), "{listed}");
 }
