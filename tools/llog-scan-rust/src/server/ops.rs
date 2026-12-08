@@ -486,7 +486,16 @@ pub async fn compact(
     let token = server.auth.require(&headers, ADMIN)?;
     let ns = token.namespace(args.ns.as_deref())?.to_owned();
     spawn_blocking(move || {
-        super::operations::compact(&server, &ns, args.policy.as_deref(), args.target_mb).map(Json)
+        let value =
+            super::operations::compact(&server, &ns, args.policy.as_deref(), args.target_mb)?;
+        server.audit.action(
+            &token,
+            "namespace.compact",
+            &ns,
+            Some(&ns),
+            json!({"policy": args.policy, "target_mb": args.target_mb}),
+        );
+        Ok(Json(value))
     })
     .await
     .map_err(ApiError::storage)?
@@ -540,6 +549,11 @@ pub async fn erase(
                 rewrite(&namespace, vec![segment], Some(&predicate), Compression::default(), "erase_refused")?;
                 rewritten += 1;
             }
+        }
+        if !dry_run {
+            // the filter is recorded: it says what was erased, and erasing is irreversible
+            server.audit.action(&token, "namespace.erase", &ns, Some(&ns),
+                json!({"filter": args.filter, "records": matched, "segments_rewritten": rewritten}));
         }
         Ok(Json(json!({
             "namespace": ns, "dry_run": dry_run, "filter": args.filter, "records": matched,

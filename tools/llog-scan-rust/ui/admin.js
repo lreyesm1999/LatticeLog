@@ -375,7 +375,7 @@ ui.menu = (items, label) => {
     const below = window.innerHeight - r.bottom > pop.offsetHeight + 8;
     pop.style.top = `${below ? r.bottom + 4 : Math.max(8, r.top - pop.offsetHeight - 4)}px`;
     pop.style.left = `${Math.max(8, r.right - pop.offsetWidth)}px`;
-    entries[0]?.focus();
+    entries[0]?.focus({ preventScroll: true });
     document.addEventListener("click", outside, true);
     window.addEventListener("scroll", close, { once: true, capture: true });
   });

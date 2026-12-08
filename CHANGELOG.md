@@ -138,6 +138,8 @@ A review of everything above, with a test for each finding (`docs/enterprise/REA
 - New, additive server endpoints and fields: `GET /v1/admin/metrics/history`, `GET /v1/admin/schedule/preview`,
   `POST /v1/admin/remote/check`, audit filters and paging, token `last_used`, legal hold reason, author and time,
   uptime, TLS state, refused requests by reason and directory sizes in the overview.
+- Compaction and erasure by filter are written to the audit log (`namespace.compact`, `namespace.erase` with its
+  filter); before, neither left an entry.
 
 ### Console: English and Spanish
 
