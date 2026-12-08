@@ -54,6 +54,12 @@ const I18N = (() => {
     "{n} source has logs. Pick it in the explorer, or press Ctrl+K and type its name.": "{n} fuente tiene logs. Elígela en el explorador, o pulsa Ctrl+K y escribe su nombre.",
     "{n} sources have logs. Pick one in the explorer, or press Ctrl+K and type its name.": "{n} fuentes tienen logs. Elige una en el explorador, o pulsa Ctrl+K y escribe su nombre.",
     "Browse sources": "Explorar fuentes",
+    "{ns} is no longer here": "{ns} ya no está aquí",
+    "It was deleted, or the server now holds other data. Choose another source to continue.": "Se borró o el servidor ahora tiene otros datos. Elige otra fuente para seguir.",
+    "Choose another source": "Elegir otra fuente",
+    "Could not read {ns}": "No se pudo leer {ns}",
+    "No namespace holds events yet. Create one and give a service a token to send its logs.": "Ningún namespace tiene eventos todavía. Crea uno y dale a un servicio un token para enviar sus logs.",
+    "No source has data yet. Events appear here as soon as a service sends them.": "Ninguna fuente tiene datos todavía. Los eventos aparecen aquí en cuanto un servicio los envía.",
     "Jump to one…": "Ir a una…",
     "No logs yet": "Aún no hay logs",
     "No source has data. On this PC, register the folder your services log into (llog roots add <folder>) or convert an old log file (llog migrate <file> --name <name>), then reload this page.": "Ninguna fuente tiene datos. En este equipo, registra la carpeta donde escriben tus servicios (llog roots add <carpeta>) o convierte un fichero de log antiguo (llog migrate <fichero> --name <nombre>), y recarga esta página.",
@@ -128,7 +134,6 @@ const I18N = (() => {
     "Showing every event of this trace, oldest first.": "Se muestran todos los eventos de esta traza, del más antiguo al más reciente.",
 
     // ---------------------------------------------------------------- app.js: overview and storage
-    "No source has data yet.": "Ninguna fuente tiene datos todavía.",
     "{range} · filter: {where}": "{range} · filtro: {where}",
     "Counting…": "Contando…",
     "Services": "Servicios",

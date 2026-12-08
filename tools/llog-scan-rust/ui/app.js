@@ -364,6 +364,7 @@ function loadSpan() {
 
 async function readSpan(ns, isCurrent) {
   state.span = null;
+  state.spanError = null;
   $("source-span").textContent = "";
   if (!ns) return true;
   try {
@@ -384,7 +385,7 @@ async function readSpan(ns, isCurrent) {
     $("source-span").textContent = sp.max === null
       ? tx("{ns}: no indexed events yet (events still being written appear in searches).", { ns })
       : tx("{ns}: {count} events from {from} to {to} · newest {ago} · {size} on disk", { ns, count: num(sp.records), from: fmtShort(sp.min), to: fmtShort(sp.max), ago: ago(sp.max), size: bytes(sp.bytes) });
-  } catch { /* the catalog is optional context */ }
+  } catch (err) { state.spanError = err; /* optional context for Search; Storage explains it */ }
   return isCurrent();
 }
 
@@ -426,6 +427,40 @@ function showNoSource() {
   }
   showEmpty(tx("No logs yet"),
     tx("No source has data. On this PC, register the folder your services log into (llog roots add <folder>) or convert an old log file (llog migrate <file> --name <name>), then reload this page."), []);
+}
+
+/**
+ * What Overview and Storage show instead of their content: no source chosen, the chosen one is gone (deleted, or the
+ * server restarted with other data), or it could not be read. A picture, what happened, and where to go next.
+ */
+function viewState(err) {
+  const gone = err && (err.status === 404 || /does not exist|not found/i.test(err.message || ""));
+  const isAdmin = !$("tabs").querySelector('[data-view="admin"]').hidden;
+  const choose = () => { state.ns = ""; sessionStorage.setItem("ll-ns", ""); renderSourceButton(); switchView("sources"); };
+  let icon; let title; let text; let actions;
+  if (gone) {
+    icon = "dotnet";
+    title = tx("{ns} is no longer here", { ns: state.ns });
+    text = tx("It was deleted, or the server now holds other data. Choose another source to continue.");
+    actions = [[tx("Choose another source"), choose, true]];
+  } else if (err) {
+    icon = "alert";
+    title = tx("Could not read {ns}", { ns: state.ns });
+    text = err.message;
+    actions = [[tx("Try again"), () => refreshView(), true], [tx("Browse sources"), () => switchView("sources")]];
+  } else if (state.namespaces.length) {
+    icon = "all";
+    title = tx("Choose a source");
+    text = txn("{n} source has logs. Pick it in the explorer, or press Ctrl+K and type its name.", "{n} sources have logs. Pick one in the explorer, or press Ctrl+K and type its name.", state.namespaces.length, { n: num(state.namespaces.length) });
+    actions = [[tx("Browse sources"), () => switchView("sources"), true]];
+  } else {
+    icon = "dotnet";
+    title = tx("No logs yet");
+    text = isAdmin ? tx("No namespace holds events yet. Create one and give a service a token to send its logs.") : tx("No source has data yet. Events appear here as soon as a service sends them.");
+    actions = isAdmin && typeof ui !== "undefined" ? [[tx("Create a namespace"), () => ui.go("namespaces"), true]] : [];
+  }
+  return h("div", { class: "empty view-state", role: "status" }, appIcon(icon), h("h2", { text: title }), h("p", { class: "muted", text }),
+    actions.length ? h("div", { class: "empty-actions" }, ...actions.map(([label, fn, primary]) => h("button", { type: "button", class: primary ? "primary" : "", onclick: fn }, label))) : null);
 }
 
 // ------------------------------------------------------------------ search
@@ -872,7 +907,7 @@ async function stats(quiet = false) {
   const box = $("bars");
   const cards = $("stat-cards");
   for (const b of $("groupby").children) b.classList.toggle("active", b.dataset.by === state.statsBy);
-  if (!state.ns) { box.replaceChildren(h("div", { class: "none", text: tx("No source has data yet.") })); cards.replaceChildren(); return; }
+  if (!state.ns) { box.replaceChildren(viewState()); cards.replaceChildren(); return; }
   // The level buttons refine Search; the overview always counts every level so its cards add up.
   const where = buildWhere({ withLevel: false });
   const scope = timeScope();
@@ -909,7 +944,7 @@ async function stats(quiet = false) {
   } catch (err) {
     if (seq !== state.seq) return;
     cards.replaceChildren();
-    box.replaceChildren(h("div", { class: "none", text: err.message }));
+    box.replaceChildren(viewState(err));
   }
 }
 
@@ -946,7 +981,10 @@ async function catalog() {
   cards.replaceChildren();
   $("catalog-problems").textContent = "";
   const sp = state.span;
-  if (!sp) { $("catalog-problems").textContent = state.ns ? tx("Could not read the catalog.") : tx("No source has data yet."); return; }
+  const wrap = $("segments").closest(".table-wrap");
+  wrap.hidden = !sp;
+  $("catalog-state").hidden = !!sp;
+  if (!sp) { $("catalog-state").replaceChildren(viewState(state.ns ? state.spanError || new Error(tx("Could not read the catalog.")) : null)); return; }
   cards.append(
     statCard(tx("Events stored"), num(sp.records), `${state.ns}`),
     statCard(tx("Size on disk"), bytes(sp.bytes), sp.records ? tx("{n} bytes per event", { n: Math.max(1, Math.round(sp.bytes / sp.records)) }) : ""),
@@ -984,6 +1022,7 @@ const APP_ICONS = {
   sun: "M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4",
   moon: "M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5z",
   system: "M3 5h18v11H3zM8 20h8M12 16v4",
+  alert: "M12 9v4M12 17h.01M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z",
 };
 
 // ------------------------------------------------------------------ theme (system, light or dark; remembered per browser)
