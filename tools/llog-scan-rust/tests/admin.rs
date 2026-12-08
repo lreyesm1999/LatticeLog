@@ -49,6 +49,17 @@ struct Server {
     process: Child,
     stdin: Option<ChildStdin>,
     address: String,
+    /// The server's standard error, printed when the test fails: the API hides storage errors behind a generic message.
+    stderr: PathBuf,
+}
+
+/// A new file next to `root` for a server's standard error.
+fn stderr_file(root: &Path) -> (PathBuf, Stdio) {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let number = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let path = root.join(format!("server-{number}.stderr"));
+    let file = fs::File::create(&path).unwrap();
+    (path, Stdio::from(file))
 }
 
 impl Server {
@@ -70,6 +81,7 @@ impl Server {
             ]});
             fs::write(&tokens, file.to_string()).unwrap();
         }
+        let (stderr, stderr_to) = stderr_file(root);
         let mut process = Command::new(env!("CARGO_BIN_EXE_latticelog-server"))
             .arg("serve")
             .arg("--data")
@@ -85,7 +97,7 @@ impl Server {
             .envs(envs.iter().map(|(name, value)| (name, value)))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(stderr_to)
             .spawn()
             .unwrap();
         let mut line = String::new();
@@ -103,6 +115,7 @@ impl Server {
             process,
             stdin,
             address,
+            stderr,
         }
     }
 
@@ -296,6 +309,10 @@ impl Drop for Server {
     fn drop(&mut self) {
         let _ = self.process.kill();
         let _ = self.process.wait();
+        if thread::panicking() {
+            let text = fs::read_to_string(&self.stderr).unwrap_or_default();
+            eprintln!("--- server {} stderr ---\n{text}--- end ---", self.address);
+        }
     }
 }
 
@@ -1922,6 +1939,7 @@ fn replicated_acknowledgements_survive_the_primary_being_killed() {
 
 /// The previous release's server on `root`, with only the flags it knows.
 fn start_old(binary: &Path, root: &Path, extra: &[&str], envs: &[(&str, &str)]) -> Server {
+    let (stderr, stderr_to) = stderr_file(root);
     let mut process = Command::new(binary)
         .arg("serve")
         .arg("--data")
@@ -1935,7 +1953,7 @@ fn start_old(binary: &Path, root: &Path, extra: &[&str], envs: &[(&str, &str)]) 
         .envs(envs.iter().copied())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(stderr_to)
         .spawn()
         .unwrap();
     let mut line = String::new();
@@ -1953,6 +1971,7 @@ fn start_old(binary: &Path, root: &Path, extra: &[&str], envs: &[(&str, &str)]) 
         process,
         stdin,
         address,
+        stderr,
     }
 }
 
@@ -2386,11 +2405,9 @@ fn the_replica_control_plane_never_wedges() {
         Some(json!({"legal_hold": true})),
     );
     eventually("the hold and the data reach the replica", || {
-        replica
-            .call("GET", "/v1/admin/namespace?ns=held", ROOT, None)
-            .1["legal_hold"]
-            == true
-            && replica.records("held") == 5
+        // The hold can arrive before the data: read without asserting, so the wait goes on.
+        let (_, held) = replica.call("GET", "/v1/admin/namespace?ns=held", ROOT, None);
+        held["legal_hold"] == true && held["usage"]["records"] == 5
     });
     primary.ok(
         "PATCH",

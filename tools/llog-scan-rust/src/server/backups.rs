@@ -376,7 +376,7 @@ fn copy_tree(from: &Path, to: &Path, keys: Option<&crypt::Keyring>) -> std::io::
             (None, _) => {
                 let target = to.join(&name);
                 fs::copy(entry.path(), &target)?;
-                fs::File::open(&target)?.sync_all()?;
+                sync_file(&target)?;
             }
         }
     }
@@ -631,7 +631,7 @@ fn archive_local(
         if !target.exists() {
             let staging = dir.join(format!(".{}.partial", name.to_string_lossy()));
             fs::copy(&segment.path, &staging)?;
-            fs::File::open(&staging)?.sync_all()?;
+            sync_file(&staging)?;
             fs::rename(&staging, &target)?;
             store::sync_dir(&dir.join("segments"))?;
         }
@@ -717,4 +717,9 @@ fn archive_encrypted(
 /// A file name a manifest may name: one plain component (see [`super::remote::safe_path`]).
 fn plain_name(name: &str) -> bool {
     !name.contains('/') && super::remote::safe_path(name)
+}
+
+/// Flushes a file to disk. Windows flushes only through a handle that can write.
+fn sync_file(path: &Path) -> std::io::Result<()> {
+    fs::OpenOptions::new().write(true).open(path)?.sync_all()
 }
