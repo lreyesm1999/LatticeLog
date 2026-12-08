@@ -37,7 +37,7 @@
   (`SSL_CERT_FILE`) ship to the self-signed server and are refused without being told to trust it
   (`deploy/sdk-trust-test.sh`). The Rust SDK gains `LATTICELOG_CA_FILE` (feature `tls`), which trusts that PEM
   certificate instead of the bundled roots.
-- New dependencies: `rcgen` (feature `server-pilot`, with `ring`); on Windows `rsa` and `rand_core` (SChannel cannot load ECDSA PKCS#8 keys).
+- New dependencies: `rcgen` (feature `server-pilot`, with `ring`); on Windows `aws-lc-rs` through rcgen, for RSA key generation (SChannel cannot load ECDSA PKCS#8 keys).
 
 ### Administration
 
