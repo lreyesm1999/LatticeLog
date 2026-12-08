@@ -83,7 +83,7 @@ jobs:
           - { os: windows-2022, rid: win-x64, file: latticelog-server.exe, asset: latticelog-server-win-x64.exe }
           - { os: ubuntu-24.04, rid: linux-x64, file: latticelog-server, asset: latticelog-server-linux-x64 }
           - { os: ubuntu-24.04-arm, rid: linux-arm64, file: latticelog-server, asset: latticelog-server-linux-arm64 }
-          - { os: macos-14, rid: macos-arm64, file: latticelog-server, asset: latticelog-server-macos-arm64 }
+          - { os: macos-latest, rid: macos-arm64, file: latticelog-server, asset: latticelog-server-macos-arm64 }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
