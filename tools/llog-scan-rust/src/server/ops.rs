@@ -125,22 +125,33 @@ impl Audit {
         }));
     }
 
-    /// The newest `limit` entries that pass `keep`, newest first. Entries whose checksum does not match are reported
-    /// as tampered instead of being shown as genuine.
+    /// The newest `limit` entries that pass `keep`, newest first, read from the daily files between `days` (inclusive
+    /// `YYYYMMDD` bounds, oldest then newest; files outside are not read). Entries whose checksum does not match are
+    /// returned as `{"tampered": true}` when `tampered` is set (they have no time or actor to filter on), otherwise
+    /// only counted. Returns the entries and how many tampered lines were met.
     pub fn recent(
         &self,
         limit: usize,
+        days: (Option<&str>, Option<&str>),
+        tampered: bool,
         keep: impl Fn(&Value) -> bool,
-    ) -> std::io::Result<Vec<Value>> {
+    ) -> std::io::Result<(Vec<Value>, u64)> {
         let Some(root) = &self.root else {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), 0));
         };
         let mut files: Vec<_> = fs::read_dir(root)?
             .filter_map(|entry| entry.ok().map(|entry| entry.path()))
             .filter(|path| path.extension().is_some_and(|ext| ext == "jsonl"))
+            .filter(|path| {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                let day = name.trim_start_matches("audit-").trim_end_matches(".jsonl");
+                days.0.is_none_or(|oldest| day >= oldest)
+                    && days.1.is_none_or(|newest| day <= newest)
+            })
             .collect();
         files.sort();
         let mut out = Vec::new();
+        let mut damaged = 0;
         for file in files.iter().rev() {
             let text = fs::read_to_string(file)?;
             for line in text.lines().rev() {
@@ -154,15 +165,21 @@ impl Audit {
                 } else {
                     json!({"tampered": true, "file": file.file_name().map(|n| n.to_string_lossy().into_owned())})
                 };
-                if event.get("tampered").is_some() || keep(&event) {
+                let keep = if event.get("tampered").is_some() {
+                    damaged += 1;
+                    tampered
+                } else {
+                    keep(&event)
+                };
+                if keep {
                     out.push(event);
                     if out.len() >= limit {
-                        return Ok(out);
+                        return Ok((out, damaged));
                     }
                 }
             }
         }
-        Ok(out)
+        Ok((out, damaged))
     }
 
     fn push(&self, event: Value) {

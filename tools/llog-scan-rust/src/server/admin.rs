@@ -1242,28 +1242,134 @@ pub struct LimitQuery {
     job: Option<String>,
 }
 
+#[derive(Deserialize)]
+pub struct AuditQuery {
+    limit: Option<usize>,
+    /// `action` (administrative actions) or `request` (requests: reads, admin calls, failed authentications).
+    kind: Option<String>,
+    /// An action such as `token.create`, or a prefix ending with a dot such as `token.`.
+    action: Option<String>,
+    actor: Option<String>,
+    namespace: Option<String>,
+    since: Option<String>,
+    until: Option<String>,
+    /// Cursor: entries strictly older than this time (the previous page's `next_before`).
+    before: Option<String>,
+}
+
+fn audit_time(name: &str, text: Option<&str>) -> ApiResult<Option<i64>> {
+    text.filter(|text| !text.is_empty())
+        .map(|text| {
+            chrono::DateTime::parse_from_rfc3339(text)
+                .ok()
+                .and_then(|time| time.timestamp_nanos_opt())
+                .ok_or_else(|| ApiError::invalid(format!("{name} must be an RFC 3339 time")))
+        })
+        .transpose()
+}
+
+/// The `YYYYMMDD` of a time, as in the names of the audit files.
+fn audit_day(nanos: i64) -> String {
+    chrono::DateTime::from_timestamp_nanos(nanos)
+        .format("%Y%m%d")
+        .to_string()
+}
+
 pub async fn audit(
     State(server): Shared,
     headers: HeaderMap,
-    Query(q): Query<LimitQuery>,
+    Query(q): Query<AuditQuery>,
 ) -> ApiResult<Json<Value>> {
     let token = server.auth.require(&headers, ADMIN)?;
     let limit = q.limit.unwrap_or(200).clamp(1, 2000);
+    let since = audit_time("since", q.since.as_deref())?;
+    let until = audit_time("until", q.until.as_deref())?;
+    let before = audit_time("before", q.before.as_deref())?;
+    let kind = match q.kind.as_deref() {
+        None | Some("") => None,
+        Some(kind @ ("action" | "request")) => Some(kind == "action"),
+        Some(_) => return Err(ApiError::invalid("kind must be action or request")),
+    };
+    let filtered = kind.is_some()
+        || [&q.action, &q.actor, &q.namespace]
+            .iter()
+            .any(|v| v.is_some())
+        || since.is_some()
+        || until.is_some()
+        || before.is_some();
     blocking(move || {
         let global = token.global();
-        let entries = server
+        // An entry is written to the file named after the day of its own time, so other days need not be read.
+        let newest = match (until, before) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        let days = (since.map(audit_day), newest.map(audit_day));
+        let (entries, tampered) = server
             .audit
-            .recent(limit, |entry| {
-                // A restricted administrator sees administrative actions on its namespaces only.
-                global
-                    || entry["namespace"]
+            .recent(
+                limit,
+                (days.0.as_deref(), days.1.as_deref()),
+                !filtered,
+                |entry| {
+                    let namespace = entry["namespace"].as_str();
+                    // A restricted administrator sees administrative actions on its namespaces only.
+                    if !global && !namespace.is_some_and(|ns| token.allows_namespace(ns)) {
+                        return false;
+                    }
+                    if let Some(actions) = kind
+                        && entry.get("action").is_some() != actions
+                    {
+                        return false;
+                    }
+                    if let Some(wanted) = &q.action {
+                        let action = entry["action"].as_str().unwrap_or_default();
+                        let matches = if wanted.ends_with('.') {
+                            action.starts_with(wanted.as_str())
+                        } else {
+                            action == wanted
+                        };
+                        if !matches {
+                            return false;
+                        }
+                    }
+                    if q.actor
+                        .as_deref()
+                        .is_some_and(|actor| entry["actor"] != actor)
+                        || q.namespace
+                            .as_deref()
+                            .is_some_and(|ns| namespace != Some(ns))
+                    {
+                        return false;
+                    }
+                    if since.is_none() && until.is_none() && before.is_none() {
+                        return true;
+                    }
+                    let Some(at) = entry["time"]
                         .as_str()
-                        .is_some_and(|ns| token.allows_namespace(ns))
-            })
+                        .and_then(|text| chrono::DateTime::parse_from_rfc3339(text).ok())
+                        .and_then(|time| time.timestamp_nanos_opt())
+                    else {
+                        return false;
+                    };
+                    since.is_none_or(|since| at >= since)
+                        && until.is_none_or(|until| at <= until)
+                        && before.is_none_or(|before| at < before)
+                },
+            )
             .map_err(ApiError::storage)?;
-        Ok(Json(
-            json!({"entries": entries, "dropped": server.audit.dropped()}),
-        ))
+        let next_before = if entries.len() >= limit {
+            entries
+                .iter()
+                .rev()
+                .find_map(|entry| entry["time"].as_str().map(str::to_owned))
+        } else {
+            None
+        };
+        Ok(Json(json!({
+            "entries": entries, "dropped": server.audit.dropped(), "next_before": next_before,
+            "tampered": tampered,
+        })))
     })
     .await
 }
