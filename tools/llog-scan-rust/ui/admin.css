@@ -289,3 +289,48 @@ button[aria-disabled="true"] { opacity: .5; cursor: not-allowed; }
 /* flags and identifiers read as typed: no ligatures, no breaks inside a table cell */
 #view-admin code, #view-admin .mono { font-variant-ligatures: none; }
 .adm-grid-table code { white-space: nowrap; }
+
+/* ---------------------------------------------------------------- status strip, tabs, menus, terms, folds */
+.adm-intro-row { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+.adm-more { font-size: var(--adm-fs-sm); color: var(--fg-2); }
+.adm-more summary { cursor: pointer; color: var(--accent); width: max-content; }
+.adm-more[open] { flex-basis: 100%; max-width: 880px; }
+.adm-more p { margin: 6px 0 0; }
+.adm-attn { border: 1px solid var(--line); border-radius: var(--adm-radius); background: var(--surface); }
+.adm-attn.ok { display: flex; align-items: center; gap: 8px; padding: 8px 12px; color: var(--fg-2); }
+.adm-attn.ok > .ic { color: var(--ok); }
+.adm-attn.bad { border-color: color-mix(in srgb, var(--error) 45%, var(--line)); }
+.adm-attn.warn { border-color: color-mix(in srgb, var(--warn) 45%, var(--line)); }
+.adm-attn-head { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--line); }
+.adm-attn.bad .adm-attn-head > .ic { color: var(--error); } .adm-attn.warn .adm-attn-head > .ic { color: var(--warn); } .adm-attn.info .adm-attn-head > .ic { color: var(--info); }
+.adm-attn ul { list-style: none; margin: 0; padding: 0; }
+.adm-attn li { display: flex; align-items: center; gap: 10px; padding: 8px 12px; }
+.adm-attn li + li { border-top: 1px solid var(--line); }
+.adm-attn li > .ic { flex: none; }
+.adm-attn li.t-bad > .ic { color: var(--error); } .adm-attn li.t-warn > .ic { color: var(--warn); } .adm-attn li.t-info > .ic { color: var(--info); }
+.adm-attn .what { display: flex; flex-direction: column; gap: 1px; flex: 1; min-width: 0; }
+.adm-attn .ttl { font-weight: 600; }
+.adm-attn li button { flex: none; }
+.adm-tabs .cnt { margin-left: 6px; font-size: var(--adm-fs-xs); padding: 0 6px; border-radius: 999px; background: var(--surface-3); color: var(--fg-2); font-weight: 600; }
+.adm-tabs .cnt.bad { background: var(--error-bg); color: var(--error); } .adm-tabs .cnt.warn { background: var(--warn-bg); color: var(--warn); }
+.adm-tabset { display: flex; flex-direction: column; gap: var(--adm-gap); }
+.adm-tabpanel { display: flex; flex-direction: column; gap: var(--adm-gap); min-width: 0; }
+.adm-tabpanel:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
+.adm-menu { position: relative; display: inline-block; }
+.adm-menu > button { font-size: 16px; line-height: 1; padding: 4px 8px; }
+.adm-menu-pop { position: fixed; z-index: 30; min-width: 180px; display: flex; flex-direction: column; padding: 4px; background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--adm-radius); box-shadow: 0 8px 24px rgba(0,0,0,.25); }
+.adm-menu-pop[hidden] { display: none; }
+.adm-menu-pop button { text-align: left; border: 0; box-shadow: none; background: transparent; padding: 6px 10px; white-space: nowrap; }
+.adm-menu-pop button:hover, .adm-menu-pop button:focus-visible { background: var(--surface-2); }
+.adm-menu-pop button.danger-text { color: var(--error); }
+.adm-menu-pop button[aria-disabled="true"] { opacity: .5; }
+.adm-grid-table td.actions { overflow: visible; }
+.adm-term { border-bottom: 1px dotted var(--adm-muted); cursor: help; position: relative; }
+.adm-term:hover::after, .adm-term:focus-visible::after { content: attr(data-tip); position: absolute; left: 0; top: calc(100% + 6px); z-index: 30; width: max-content; max-width: 320px; white-space: normal; padding: 6px 8px; font-size: var(--adm-fs-sm); font-weight: 400; line-height: 1.4; color: var(--fg); background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--adm-radius); box-shadow: 0 6px 18px rgba(0,0,0,.2); }
+.adm-fold { border: 1px solid var(--line); border-radius: var(--adm-radius); background: var(--surface); }
+.adm-fold > summary { cursor: pointer; padding: 8px 12px; color: var(--fg-2); }
+.adm-fold[open] > summary { border-bottom: 1px solid var(--line); }
+.adm-fold-body { padding: 10px 12px; display: flex; flex-direction: column; gap: 10px; }
+@media (prefers-reduced-motion: no-preference) { .adm-more[open] p, .adm-fold[open] .adm-fold-body { animation: adm-in .12s ease-out; } }
+@keyframes adm-in { from { opacity: 0; } to { opacity: 1; } }
+.adm-grid-table td.nowrap { white-space: nowrap; }

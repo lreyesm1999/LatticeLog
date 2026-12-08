@@ -91,6 +91,23 @@ All three levels were implemented; the gaps are in section 8.
 | Access | `a` | Tokens with last use; creation by profile with an effective-access sentence; rotation now or with grace; revocation with typed id |
 | Operations | `o` | Scheduler state, jobs with enable switch and actions, creation with a schedule builder and next-run preview, runs history with detail, diagnostics with the fix for each failure |
 
+### Clarity pass
+
+After the first version the owner found the pages too dense: what was fine took as much room as what needed action,
+facts were repeated, tables were wide and every page opened with a paragraph. Every page now follows one pattern:
+
+- **Status strip first** (`ui.attention`): what on this page needs action, worst first, each with the one action
+  that fixes it; one quiet "All in order" line otherwise. The overview also collects what the other sections flag,
+  so it never says "all in order" while the menu shows a problem.
+- **What is fine is folded** (`ui.fold`): healthy components, controls in order, features not available here.
+  Each fact is said once, where it can be acted on (the security matrix and its recommendations became one list).
+- **Tabs on long pages** (`ui.tabs`): Security, Backup and recovery, Retention, Operations.
+- **Narrow tables**: about six visible columns, technical columns optional, one visible action per row and the
+  rest in a `⋯` menu (`ui.menu`); destructive actions never as visible buttons in lists.
+- **One primary button per page; one-sentence intros**, the longer explanation folded under "What is this?", and
+  technical words explained on hover and focus (`ui.term`).
+- **Menu badges** count only what needs action in that section and agree with its status strip.
+
 ### New server APIs (all additive; existing fields unchanged)
 
 - `GET /v1/admin/overview`: `server.{started, uptime_seconds, tls, insecure_http_allowed, scheduler}`,

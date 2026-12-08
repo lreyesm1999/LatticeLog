@@ -4,7 +4,6 @@
 I18N.add({
   "0 to 10; waits 30 s, doubling up to 1 h": "De 0 a 10; espera 30 s y duplica hasta 1 h",
   "5 numeric fields: minute hour day month weekday, in UTC": "5 campos numéricos: minuto hora día mes día-de-la-semana, en UTC",
-  "A critical alert is raised below {size} free.": "Se genera una alerta crítica por debajo de {size} libres.",
   "A deleted namespace stays recoverable for a while": "Un namespace eliminado se puede recuperar durante un tiempo",
   "A deleted namespace stays recoverable for {days} days": "Un namespace eliminado se puede recuperar durante {days} días",
   "A namespace with this name already exists": "Ya existe un namespace con este nombre",
@@ -15,6 +14,7 @@ I18N.add({
   "A whole number from 0 to 10": "Un número entero de 0 a 10",
   "A whole number from 1 to 4096": "Un número entero de 1 a 4096",
   "A whole number of MB, 1 or more": "Un número entero de MB, 1 o más",
+  "Actions": "Acciones",
   "Active": "Activo",
   "Active key": "Clave activa",
   "Adjacent sealed segments are merged up to this size (1 to 4096)": "Los segmentos sellados contiguos se unen hasta este tamaño (de 1 a 4096)",
@@ -42,13 +42,12 @@ I18N.add({
   "Cancelled": "Cancelada",
   "Change in settings": "Cambiar en la configuración",
   "Closed and read-only; retention removes whole sealed segments": "Cerrados y de solo lectura; la retención elimina segmentos sellados completos",
-  "Comes from": "Origen",
   "Compact": "Compactar",
   "Compact {ns}": "Compactar {ns}",
   "Compaction of {ns}": "Compactación de {ns}",
   "Compact…": "Compactar…",
   "Copied and verified first when the policy says archive": "Se copian y verifican antes cuando la política indica archivar",
-  "Copies outside this server": "Copias fuera de este servidor",
+  "Copies and encryption": "Copias y cifrado",
   "Copies outside this store are not affected: backups, archives, exports, replicas and producer stores.": "Las copias fuera de este almacén no se ven afectadas: backups, archivos históricos, exportaciones, réplicas y almacenes de los productores.",
   "Could not be read": "No se pudo leer",
   "Count only: the server does not list them": "Solo el número: el servidor no los lista",
@@ -71,11 +70,11 @@ I18N.add({
   "Disabled": "Deshabilitado",
   "Discard changes": "Descartar cambios",
   "Disk capacity is shown to administrators of every namespace": "La capacidad del disco se muestra a los administradores de todos los namespaces",
-  "Each namespace is a separate store with its own quotas, retention and legal hold. Open one to see its usage, segments and protection.": "Cada namespace es un almacén separado con sus propias cuotas, retención y retención legal. Abre uno para ver su uso, sus segmentos y su protección.",
   "Edit in settings": "Editar en la configuración",
   "Edit policy": "Editar política",
+  "Edit quota": "Editar la cuota",
+  "Edit settings": "Editar la configuración",
   "Effect": "Efecto",
-  "Effective policy": "Política efectiva",
   "Encrypted backups": "Backups cifrados",
   "Encryption at rest": "Cifrado en reposo",
   "Erase by filter…": "Suprimir por filtro…",
@@ -83,7 +82,6 @@ I18N.add({
   "Erase records": "Suprimir registros",
   "Erase records of {ns}": "Suprimir registros de {ns}",
   "Erase…": "Suprimir…",
-  "Every writer is working": "Todos los escritores funcionan",
   "every {every}": "cada {every}",
   "Fails: no archive directory": "Fallará: sin directorio de archivo histórico",
   "Fast": "Rápida",
@@ -93,8 +91,10 @@ I18N.add({
   "For namespaces without their own policy": "Para los namespaces sin política propia",
   "Free": "Libre",
   "Free space is below the configured minimum": "El espacio libre está por debajo del mínimo configurado",
+  "Free space, directories and remote copies checked.": "Se revisaron el espacio libre, los directorios y las copias remotas.",
   "Held": "Retenido",
   "Hot tier: the data disk": "Nivel caliente: el disco de datos",
+  "How data moves through its life": "Cómo se mueven los datos a lo largo de su vida",
   "Identity": "Identidad",
   "In the trash": "En la papelera",
   "Ingest": "Ingesta",
@@ -105,7 +105,6 @@ I18N.add({
   "It can be recovered for {days} days with Recover; after that a purge_trash job removes it for good.": "Se puede recuperar durante {days} días con Recuperar; después, un job purge_trash lo elimina definitivamente.",
   "It can be recovered until the trash is purged.": "Se puede recuperar hasta que se purgue la papelera.",
   "Jobs could not be loaded": "No se pudieron cargar los jobs",
-  "keeps everything": "lo conserva todo",
   "Keys loaded": "Claves cargadas",
   "Labels": "Etiquetas",
   "Largest namespaces": "Namespaces más grandes",
@@ -113,6 +112,7 @@ I18N.add({
   "Last sequence {seq}": "Última secuencia {seq}",
   "Last upload": "Última subida",
   "LatticeLog data": "Datos de LatticeLog",
+  "Less than 10 % of the data disk is free": "Queda menos del 10 % libre en el disco de datos",
   "Lift the hold": "Levantar la retención",
   "Lift the legal hold": "Levantar la retención legal",
   "Light compression; shortest run": "Compresión ligera; la ejecución más corta",
@@ -160,6 +160,7 @@ I18N.add({
   "No usage figures": "Sin cifras de uso",
   "None: keeps everything": "Ninguna: lo conserva todo",
   "None: namespaces without a policy keep everything": "Ninguna: los namespaces sin política lo conservan todo",
+  "Not available on this server": "No disponible en este servidor",
   "Not encrypted": "Sin cifrar",
   "Not held": "Sin retención",
   "Not held. Place a hold in Settings to suspend retention, deletion and erasure (for an investigation or a legal request).": "Sin retención. Pon una retención en Configuración para suspender la retención, la eliminación y la supresión (para una investigación o un requerimiento legal).",
@@ -187,15 +188,19 @@ I18N.add({
   "Open backups of this namespace": "Abrir los backups de este namespace",
   "Open namespace {ns}": "Abrir el namespace {ns}",
   "Open segment": "Segmento abierto",
+  "Open {ns}": "Abrir {ns}",
   "Optional, up to 500 characters": "Opcional, hasta 500 caracteres",
   "Optional, up to 500 characters; recorded with who set it and when": "Opcional, hasta 500 caracteres; se registra con quién la puso y cuándo",
   "Optional; empty uses the policy": "Opcional; vacío usa la política",
   "Organization": "Organización",
   "paused": "en pausa",
+  "Policies": "Políticas",
   "Policies are applied only when a retention job runs or when you apply them from a preview.": "Las políticas solo se aplican cuando se ejecuta un job de retención o cuando las aplicas desde una vista previa.",
   "Policies by namespace": "Políticas por namespace",
   "Policies by severity, service or attribute are not available: a segment mixes them, and retention removes whole segments.": "No hay políticas por severidad, servicio o atributo: un segmento los mezcla y la retención elimina segmentos completos.",
+  "Policies, the archive directory and retention jobs checked.": "Se revisaron las políticas, el directorio de archivo histórico y los jobs de retención.",
   "Policy used: {policy}.": "Política usada: {policy}.",
+  "Preview and apply…": "Vista previa y aplicar…",
   "Producers": "Productores",
   "Producers create one on their first batch, or create one here.": "Los productores crean uno con su primer lote, o puedes crearlo aquí.",
   "Producers send batches": "Los productores envían lotes",
@@ -203,17 +208,14 @@ I18N.add({
   "Protect the data directory with disk encryption and file permissions.": "Protege el directorio de datos con cifrado de disco y permisos de archivo.",
   "Purge for good": "Purgar definitivamente",
   "Purged": "Purgado",
-  "Quota at 80 % or more": "Cuota al 80 % o más",
   "Quota used": "Cuota usada",
   "Quotas": "Cuotas",
   "Rate quota": "Cuota de ritmo",
-  "Read every segment and check its checksums": "Lee cada segmento y comprueba sus sumas de verificación",
   "Reason for the hold": "Motivo de la retención",
   "Reason recorded for the hold: {reason}": "Motivo registrado de la retención: {reason}",
   "Receives new records; never removed by retention": "Recibe registros nuevos; la retención nunca lo elimina",
   "Records matching": "Registros que coinciden con",
   "Recover the namespace to change its settings.": "Recupera el namespace para cambiar su configuración.",
-  "Refuse new records; reading keeps working": "Rechaza registros nuevos; la lectura sigue funcionando",
   "Refused while the namespace is under legal hold": "Se rechaza mientras el namespace tenga retención legal",
   "Refuses new records; reading keeps working": "Rechaza registros nuevos; la lectura sigue funcionando",
   "Remote copies": "Copias remotas",
@@ -228,6 +230,7 @@ I18N.add({
   "Retention jobs": "Jobs de retención",
   "Retention of {ns}": "Retención de {ns}",
   "Retention of {ns} saved": "Retención de {ns} guardada",
+  "Retention removes whole sealed segments that are too old or too large; nothing under legal hold is removed.": "La retención elimina segmentos sellados completos demasiado antiguos o grandes; nada con retención legal se elimina.",
   "Retention removes whole sealed segments whose newest record is older than the limit, or the oldest ones over a size. The segment being written is never removed, and nothing under legal hold is.": "La retención elimina segmentos sellados completos cuyo registro más reciente es más antiguo que el límite, o los más antiguos por encima de un tamaño. El segmento en escritura nunca se elimina, ni nada con retención legal.",
   "Retention schedule created": "Programación de retención creada",
   "Retention, deletion and erasure are suspended": "La retención, la eliminación y la supresión están suspendidas",
@@ -242,12 +245,15 @@ I18N.add({
   "Scheduled": "Programado",
   "Sealed": "Sellado",
   "Sealed segments": "Segmentos sellados",
+  "See the hold": "Ver la retención",
   "Segments merged": "Segmentos unidos",
   "Segments on this server's disk; every query reads from here": "Segmentos en el disco de este servidor; todas las consultas leen de aquí",
   "Segments that would be removed": "Segmentos que se eliminarían",
+  "Separate stores, each with its own quotas, retention and legal hold.": "Almacenes separados, cada uno con sus propias cuotas, retención y retención legal.",
   "Sequences": "Secuencias",
   "Server default": "Predeterminada del servidor",
   "Set a policy for this namespace or a server default, or try values above.": "Configura una política para este namespace o una predeterminada del servidor, o prueba valores arriba.",
+  "Set a threshold": "Configurar un umbral",
   "Set by": "Puesta por",
   "Settings": "Configuración",
   "Share": "Proporción",
@@ -263,6 +269,8 @@ I18N.add({
   "The default": "La predeterminada",
   "The figures come from the preview; records sealed since then may be included.": "Las cifras vienen de la vista previa; pueden incluirse registros sellados desde entonces.",
   "The first batch creates the first segment.": "El primer lote crea el primer segmento.",
+  "The last remote upload failed": "La última subida remota falló",
+  "The last run of retention job {id} failed": "La última ejecución del job de retención {id} falló",
   "The namespace could not be opened": "No se pudo abrir el namespace",
   "The namespace is in the trash.": "El namespace está en la papelera.",
   "The namespace moves to the trash: ingestion and reading stop at once.": "El namespace pasa a la papelera: la ingesta y la lectura se detienen de inmediato.",
@@ -272,12 +280,13 @@ I18N.add({
   "The preview failed": "La vista previa falló",
   "The search filter language. The filter must not match every record (use retention for that).": "El lenguaje de filtros de la búsqueda. El filtro no debe coincidir con todos los registros (para eso usa la retención).",
   "The server could not read the disk size": "El servidor no pudo leer el tamaño del disco",
+  "The server default fails for {n} namespace": "La predeterminada del servidor falla para {n} namespace",
+  "The server default fails for {n} namespaces": "La predeterminada del servidor falla para {n} namespaces",
   "The server refused the change": "El servidor rechazó el cambio",
   "The server refuses erasure while the hold is in place. You can still preview; lift the hold in Settings to erase.": "El servidor rechaza la supresión mientras dure la retención legal. Puedes ver la vista previa; levanta la retención en Configuración para suprimir.",
   "The store could not be opened.": "No se pudo abrir el almacén.",
   "The writer stopped after an I/O error. Reading keeps working. Check the disk, then restart the server to reopen the namespace; Verify shows whether data is damaged.": "El escritor se detuvo tras un error de E/S. La lectura sigue funcionando. Revisa el disco y reinicia el servidor para reabrir el namespace; Verificar muestra si hay datos dañados.",
   "The writer stopped after an I/O error; writes are refused": "El escritor se detuvo tras un error de E/S; se rechazan las escrituras",
-  "Their writer stopped after an I/O error. Open the namespace to see the error; restarting the server reopens it.": "Su escritor se detuvo tras un error de E/S. Abre el namespace para ver el error; reiniciar el servidor lo reabre.",
   "They are archived first.": "Se archivan antes.",
   "They are copied to the archive and verified first.": "Se copian al archivo histórico y se verifican antes.",
   "They are not archived.": "No se archivan.",
@@ -297,6 +306,7 @@ I18N.add({
   "Usage is not measured while the namespace is in the trash.": "El uso no se mide mientras el namespace está en la papelera.",
   "Use 1 to 3 segments separated by /, each starting with a lowercase letter or digit and up to 63 characters": "Usa de 1 a 3 segmentos separados por /, cada uno empezando por una minúscula o un dígito y de hasta 63 caracteres",
   "Use the server default": "Usar la predeterminada del servidor",
+  "Use the table filters below to see them all.": "Usa los filtros de la tabla de abajo para verlos todos.",
   "Used": "Usado",
   "Used up": "Agotada",
   "Values tried here apply to this preview and to Apply now only, and never archive.": "Los valores que pruebes aquí se aplican solo a esta vista previa y a Aplicar ahora, y nunca archivan.",
@@ -304,24 +314,35 @@ I18N.add({
   "Verify {ns}": "Verificar {ns}",
   "Warm and cold tiers": "Niveles templado y frío",
   "What if": "Y si…",
-  "Where the data lives and how much space it takes. Only the hot tier (this server's disk) is queried.": "Dónde están los datos y cuánto espacio ocupan. Solo se consulta el nivel caliente (el disco de este servidor).",
+  "Where the data lives and how much space it takes; only this server's disk is queried.": "Dónde están los datos y cuánto espacio ocupan; solo se consulta el disco de este servidor.",
   "While held, retention, deletion, purge and erasure are refused for this namespace.": "Mientras dure, se rechazan la retención, la eliminación, la purga y la supresión de este namespace.",
   "Whole sealed segments whose newest record is older; e.g. 7d, 12h, 52w": "Segmentos sellados completos cuyo registro más reciente es más antiguo; p. ej. 7d, 12h, 52w",
   "Write a filter": "Escribe un filtro",
+  "Writer, quota, legal hold and state checked.": "Se revisaron el escritor, la cuota, la retención legal y el estado.",
+  "Writers, quotas and states of every namespace checked.": "Se revisaron los escritores, las cuotas y los estados de todos los namespaces.",
   "Writes are refused": "Se rechazan las escrituras",
-  "Writes refused after an I/O error": "Escrituras rechazadas tras un error de E/S",
   "Yes": "Sí",
   "You can only lower this quota": "Solo puedes bajar esta cuota",
   "Your namespaces on the data disk": "Tus namespaces en el disco de datos",
+  "Your namespaces' usage checked.": "Se revisó el uso de tus namespaces.",
   "Your token administers only some namespaces: you can lower or set quotas but not raise or remove them, and you can place a legal hold but not lift it.": "Tu token administra solo algunos namespaces: puedes bajar o poner cuotas pero no subirlas ni quitarlas, y puedes poner una retención legal pero no levantarla.",
   "{active} active · {disabled} disabled · {trash} in the trash": "{active} activos · {disabled} deshabilitados · {trash} en la papelera",
+  "{dir}: the directory could not be read": "{dir}: no se pudo leer el directorio",
+  "{free} free of {total}.": "{free} libres de {total}.",
   "{mb} MB": "{mb} MB",
+  "{ns} is disabled": "{ns} está deshabilitado",
+  "{ns} refuses writes": "{ns} rechaza escrituras",
+  "{ns}: applying will fail": "{ns}: la aplicación fallará",
+  "{ns}: {pct} of its storage quota used": "{ns}: {pct} de su cuota de almacenamiento usado",
   "{n} file": "{n} archivo",
   "{n} files": "{n} archivos",
   "{n} issue found": "{n} problema encontrado",
   "{n} issues found": "{n} problemas encontrados",
-  "{n} namespace refuses writes": "{n} namespace rechaza escrituras",
-  "{n} namespaces refuse writes": "{n} namespaces rechazan escrituras",
+  "{n} more": "{n} más",
+  "{n} namespace is under legal hold": "{n} namespace tiene retención legal",
+  "{n} namespace with a policy has no enabled retention job": "{n} namespace con política no tiene un job de retención habilitado",
+  "{n} namespaces are under legal hold": "{n} namespaces tienen retención legal",
+  "{n} namespaces with a policy have no enabled retention job": "{n} namespaces con política no tienen un job de retención habilitado",
   "{n} record matching the filter is removed for good. This cannot be undone.": "{n} registro que coincide con el filtro se elimina definitivamente. No se puede deshacer.",
   "{n} record would be erased": "Se suprimiría {n} registro",
   "{n} records erased, {segments} segments rewritten": "{n} registros suprimidos, {segments} segmentos reescritos",
@@ -351,19 +372,57 @@ I18N.add({
 
 // ------------------------------------------------------------------ shared helpers
 
-const dataCache = { failed: null, asked: false };
+// What the menu badges are computed from: the pages store what they fetched, and the badges ask the server again at
+// most once a minute (four GETs, deduplicated with any page fetching the same thing).
+const dataCache = { at: 0, asked: false, namespaces: null, overview: null, settings: null, jobs: null };
 
-/** Remembers how many namespaces failed, for the menu badge. */
-function noteNamespaces(list) {
-  const n = list.filter((x) => x.usage?.failed).length;
-  const changed = n !== dataCache.failed;
-  dataCache.failed = n;
-  if (changed) drawNav();
+const badgeSignature = () => JSON.stringify(["namespaces", "storage", "retention"].map((k) => ADMIN.sections.get(k)?.badge?.() || null));
+
+/** Stores what a page fetched; redraws the menu when a badge changes. */
+function note(part) {
+  const before = badgeSignature();
+  for (const [k, v] of Object.entries(part)) if (v !== null && v !== undefined) dataCache[k] = v;
+  if (badgeSignature() !== before) drawNav();
 }
+const noteNamespaces = (namespaces) => note({ namespaces });
+
+function refreshCache() {
+  if (dataCache.asked || !adm.me || Date.now() - dataCache.at < 60000) return;
+  dataCache.asked = true;
+  dataCache.at = Date.now();
+  const global = adm.me.global !== false;
+  Promise.all([
+    adminApi("GET", "/v1/admin/namespaces").then((r) => r.namespaces).catch(() => null),
+    adminApi("GET", "/v1/admin/overview").catch(() => null),
+    global ? adminApi("GET", "/v1/admin/settings").catch(() => null) : null,
+    adminApi("GET", "/v1/admin/jobs").catch(() => null),
+  ]).then(([namespaces, overview, settings, jobs]) => note({ namespaces, overview, settings, jobs }))
+    .finally(() => { dataCache.asked = false; });
+}
+
+/** A menu badge from a page's status strip: only what is broken (bad) or should be looked at (warn). */
+function badgeOf(items, title) {
+  const real = items.filter((it) => it.tone === "bad" || it.tone === "warn");
+  if (!real.length) return null;
+  return { n: real.length, tone: real.some((it) => it.tone === "bad") ? "bad" : "warn", title: title || real.map((it) => it.title).join(" · ") };
+}
+
+const TONE_ORDER = { bad: 0, warn: 1, info: 2 };
+
+/** Keeps the status strip short: the worst first, the rest summed up in one line. */
+function capped(items, max = 6) {
+  const list = items.filter(Boolean).sort((a, b) => (TONE_ORDER[a.tone] ?? 3) - (TONE_ORDER[b.tone] ?? 3));
+  if (list.length <= max) return list;
+  const rest = list.length - (max - 1);
+  return [...list.slice(0, max - 1), { tone: list[max - 1].tone, title: txn("{n} more", "{n} more", rest, { n: num(rest) }), text: tx("Use the table filters below to see them all.") }];
+}
+
+/** The key of the first of these sections this console has, or null. */
+const sectionKey = (keys) => keys.find((k) => ADMIN.sections.has(k)) || null;
 
 /** A link to another section when this console has it; plain text otherwise. */
 function linkTo(keys, arg, text) {
-  const key = keys.find((k) => ADMIN.sections.has(k));
+  const key = sectionKey(keys);
   return key ? ui.link(key, arg, text) : h("span", { text });
 }
 const SETTINGS_KEYS = ["settings", "security"];
@@ -400,6 +459,13 @@ function effectivePolicy(ns, settings) {
 }
 
 const SOURCE_LABEL = () => ({ namespace: tx("This namespace"), server: tx("Server default"), none: tx("None: keeps everything") });
+
+/** The policy that applies, with where it comes from as muted text under it. */
+function policyCell(ns, settings) {
+  const { policy, source } = effectivePolicy(ns, settings);
+  if (!policy) return h("span", { class: "muted", text: settings || source !== "none" ? tx("None: keeps everything") : tx("No information") });
+  return h("span", {}, policyText(policy), h("span", { class: "sub", text: SOURCE_LABEL()[source] }));
+}
 
 function nsState(ns) {
   if (ns.usage?.failed) return ui.status("bad", tx("Failed"), { title: tx("The writer stopped after an I/O error; writes are refused") });
@@ -576,11 +642,39 @@ function newNamespaceDrawer() {
       const created = await ui.track(tx("Create namespace {ns}", { ns: out.body.name }), adminApi("POST", "/v1/admin/namespaces", {}, out.body));
       d.close();
       toast(tx("Namespace {ns} created", { ns: created.name }));
-      dataCache.failed = null;
+      dataCache.at = 0; // the badges ask again
       ui.go("namespaces", created.name);
     } catch (err) { formError(form, err); }
   }));
   form.focus();
+}
+
+/** What needs action among these namespaces: failed writers, quotas at 80 % or more, disabled ones. */
+function namespaceIssues(namespaces) {
+  const items = [];
+  for (const n of namespaces) {
+    const open = { label: tx("Open {ns}", { ns: n.name }), section: "namespaces", arg: n.name };
+    if (n.usage?.failed) { items.push({ tone: "bad", title: tx("{ns} refuses writes", { ns: n.name }), text: tx("The writer stopped after an I/O error; writes are refused"), action: open }); continue; }
+    if (!isLive(n)) continue;
+    const used = n.usage?.quota_used;
+    if (used !== null && used !== undefined && used >= 0.8) {
+      items.push({ tone: used >= 1 ? "bad" : "warn", title: tx("{ns}: {pct} of its storage quota used", { ns: n.name, pct: pct(used) }), text: tx("Ingestion is refused at 100 %"), action: open });
+    }
+    if (n.state === "disabled") items.push({ tone: "info", title: tx("{ns} is disabled", { ns: n.name }), text: tx("Refuses new records; reading keeps working"), action: open });
+  }
+  return items;
+}
+
+/** A row's secondary actions (none of them destructive: those live on the namespace's own page). */
+function nsRowMenu(n) {
+  const q = { ns: n.name };
+  return ui.menu([
+    n.state === "active" ? { label: tx("Disable"), run: () => act(tx("Namespace {ns} disabled", { ns: n.name }), () => adminApi("POST", "/v1/admin/namespace/disable", q)) } : null,
+    n.state === "disabled" ? { label: tx("Enable"), run: () => act(tx("Namespace {ns} enabled", { ns: n.name }), () => adminApi("POST", "/v1/admin/namespace/enable", q)) } : null,
+    n.state === "deleted" ? { label: tx("Recover"), run: () => act(tx("Namespace {ns} recovered", { ns: n.name }), () => adminApi("POST", "/v1/admin/namespace/recover", q)) } : null,
+    isLive(n) ? { label: tx("Verify"), run: () => verifyNamespace(n.name) } : null,
+    isLive(n) ? { label: tx("Compact…"), run: () => compactDialog(n.name) } : null,
+  ]);
 }
 
 async function renderNamespaceList() {
@@ -588,20 +682,17 @@ async function renderNamespaceList() {
   noteNamespaces(namespaces);
   const global = adm.me.global !== false;
   const count = (fn) => namespaces.filter(fn).length;
-  const failed = count((n) => n.usage?.failed);
   const held = count((n) => n.legal_hold);
-  const trash = count((n) => n.state === "deleted");
-  const over = count((n) => (n.usage?.quota_used ?? 0) >= 0.8);
   const records = namespaces.reduce((s, n) => s + (n.usage?.records || 0), 0);
   const size = namespaces.reduce((s, n) => s + (n.usage?.bytes || 0), 0);
-  const stats = ui.stats(
-    ui.stat(tx("Namespaces"), num(namespaces.length), { sub: tx("{active} active · {disabled} disabled · {trash} in the trash", { active: num(count((n) => n.state === "active")), disabled: num(count((n) => n.state === "disabled")), trash: num(trash) }) }),
+  const strip = ui.attention(capped(namespaceIssues(namespaces)), { ok: tx("Writers, quotas and states of every namespace checked.") });
+  const stats = namespaces.length ? ui.stats(
+    ui.stat(tx("Namespaces"), num(namespaces.length), { sub: tx("{active} active · {disabled} disabled · {trash} in the trash", { active: num(count((n) => n.state === "active")), disabled: num(count((n) => n.state === "disabled")), trash: num(count((n) => n.state === "deleted")) }) }),
     ui.stat(tx("Records"), num(records), { sub: tx("{size} on the local disk", { size: bytes(size) }) }),
-    ui.stat(tx("Failed"), num(failed), { tone: failed ? "bad" : "ok", sub: failed ? tx("Writes refused after an I/O error") : tx("Every writer is working") }),
-    ui.stat(tx("Quota at 80 % or more"), num(over), { tone: over ? "warn" : null, sub: tx("Ingestion is refused at 100 %") }),
-    ui.stat(tx("Legal hold"), num(held), { sub: tx("Retention and deletion suspended") }));
+    ui.stat(tx("Legal hold"), num(held), { sub: tx("Retention and deletion suspended") })) : null;
+  const newBtn = () => h("button", { type: "button", class: "primary", onclick: newNamespaceDrawer }, icon("plus"), " ", tx("New namespace"));
   const table = ui.table({
-    id: "namespaces",
+    id: "ns-list",
     caption: tx("Namespaces"),
     rows: namespaces,
     search: (n) => [n.name, n.description, ...Object.entries(n.labels || {}).map(([k, v]) => `${k}=${v}`), ...(n.services || [])].join(" "),
@@ -613,43 +704,49 @@ async function renderNamespaceList() {
         test: (n, v) => (v === "none" ? !n.quota?.max_mb : (n.usage?.quota_used ?? 0) >= (v === "full" ? 1 : 0.8)) },
     ],
     columns: [
-      { key: "name", label: tx("Namespace"), sort: (n) => n.name, render: (n) => h("span", {}, ui.link("namespaces", n.name, n.name), n.description ? h("span", { class: "sub truncate", title: n.description, text: n.description }) : null) },
+      { key: "name", label: tx("Namespace"), cls: "nowrap", sort: (n) => n.name, render: (n) => ui.link("namespaces", n.name, n.name) },
       { key: "state", label: tx("State"), sort: (n) => (n.usage?.failed ? "0" : n.state), render: (n) => nsState(n) },
       { key: "records", label: tx("Records"), num: true, sort: (n) => n.usage?.records ?? -1, render: (n) => (n.usage ? num(n.usage.records) : "–") },
       { key: "size", label: tx("Size"), num: true, sort: (n) => n.usage?.bytes ?? -1, render: (n) => (n.usage ? bytes(n.usage.bytes) : "–") },
       { key: "quota", label: tx("Quota used"), sort: (n) => n.usage?.quota_used ?? -1, render: quotaMeter },
-      { key: "retention", label: tx("Retention"), optional: true, sort: (n) => policyText(n.retention), render: (n) => policyText(n.retention) || h("span", { class: "muted", text: tx("no own policy") }) },
-      { key: "hold", label: tx("Legal hold"), optional: true, sort: (n) => (n.legal_hold ? 0 : 1), render: (n) => holdChip(n) || h("span", { class: "muted", text: "–" }) },
+      { key: "hold", label: tx("Legal hold"), optional: true, hidden: true, sort: (n) => (n.legal_hold ? 0 : 1), render: (n) => holdChip(n) || h("span", { class: "muted", text: "–" }) },
+      { key: "retention", label: tx("Retention"), optional: true, hidden: true, sort: (n) => policyText(n.retention), render: (n) => policyText(n.retention) || h("span", { class: "muted", text: tx("no own policy") }) },
+      { key: "description", label: tx("Description"), optional: true, hidden: true, sort: (n) => n.description || "", render: (n) => (n.description ? h("span", { class: "truncate", title: n.description, text: n.description }) : "") },
       { key: "services", label: tx("Services"), optional: true, hidden: true, sort: false, render: (n) => { const s = n.services || []; return h("span", { title: s.join(", "), text: s.slice(0, 3).join(", ") + (s.length > 3 ? ` +${s.length - 3}` : "") }); } },
-      { key: "last", label: tx("Last record"), sort: (n) => n.usage?.last_time || "", render: (n) => ui.time(n.usage?.last_time) },
+      { key: "last", label: tx("Last record"), optional: true, hidden: true, sort: (n) => n.usage?.last_time || "", render: (n) => ui.time(n.usage?.last_time) },
+      { key: "actions", label: "", sort: false, cls: "actions", render: (n) => [
+        h("button", { type: "button", class: "small", "aria-label": tx("Open namespace {ns}", { ns: n.name }), onclick: () => ui.go("namespaces", n.name) }, tx("Open")),
+        nsRowMenu(n)] },
     ],
     onRow: (n) => ui.go("namespaces", n.name),
     rowLabel: (n) => tx("Open namespace {ns}", { ns: n.name }),
-    empty: { title: tx("No namespaces yet"), text: tx("Producers create one on their first batch, or create one here."), action: h("button", { type: "button", class: "primary", onclick: newNamespaceDrawer }, icon("plus"), " ", tx("New namespace")) },
+    empty: { title: tx("No namespaces yet"), text: tx("Producers create one on their first batch, or create one here."), action: newBtn() },
   });
   return ui.page({
     title: tx("Namespaces"), scope: global ? "server" : "mine",
-    intro: tx("Each namespace is a separate store with its own quotas, retention and legal hold. Open one to see its usage, segments and protection."),
-    actions: [h("button", { type: "button", class: "primary", onclick: newNamespaceDrawer }, icon("plus"), " ", tx("New namespace"))],
-  }, stats, failed ? ui.notice("bad", txn("{n} namespace refuses writes", "{n} namespaces refuse writes", failed), tx("Their writer stopped after an I/O error. Open the namespace to see the error; restarting the server reopens it.")) : null, table);
+    intro: tx("Separate stores, each with its own quotas, retention and legal hold."),
+    actions: [newBtn()],
+  }, strip, stats, table);
 }
 
 // ------------------------------------------------------------------ namespaces: lifecycle actions
 
-function nsActions(ns, settings) {
+/** The detail page's header actions: one primary action, everything else (destructive ones marked) in one menu. */
+function nsActions(ns, settings, pick) {
   const q = { ns: ns.name };
   const held = !!ns.legal_hold;
-  const out = [];
-  const btn = (label, onclick, opts = {}) => h("button", { type: "button", class: opts.cls || "", disabled: !!opts.disabled, title: opts.title || null, onclick }, label);
-  const heldTitle = tx("Refused while the namespace is under legal hold");
-  if (ns.state === "active") out.push(btn(tx("Disable"), () => act(tx("Namespace {ns} disabled", { ns: ns.name }), () => adminApi("POST", "/v1/admin/namespace/disable", q)), { title: tx("Refuse new records; reading keeps working") }));
-  if (ns.state === "disabled") out.push(btn(tx("Enable"), () => act(tx("Namespace {ns} enabled", { ns: ns.name }), () => adminApi("POST", "/v1/admin/namespace/enable", q))));
-  if (ns.state === "deleted") out.push(btn(tx("Recover"), () => act(tx("Namespace {ns} recovered", { ns: ns.name }), () => adminApi("POST", "/v1/admin/namespace/recover", q)), { title: tx("Bring the namespace back from the trash") }));
-  if (isLive(ns)) {
-    out.push(btn(tx("Verify"), () => verifyNamespace(ns.name), { title: tx("Read every segment and check its checksums") }));
-    out.push(btn(tx("Compact…"), () => compactDialog(ns.name)));
-    out.push(btn(tx("Erase by filter…"), () => eraseDrawer(ns)));
-    out.push(btn(tx("Delete…"), () => ui.confirm({
+  const heldReason = held ? tx("Refused while the namespace is under legal hold") : undefined;
+  const live = isLive(ns);
+  let primary = null;
+  if (ns.state === "deleted") primary = h("button", { type: "button", class: "primary", title: tx("Bring the namespace back from the trash"), onclick: () => recoverNs(ns) }, tx("Recover"));
+  else if (ns.state === "disabled") primary = h("button", { type: "button", class: "primary", onclick: () => enableNs(ns) }, tx("Enable"));
+  else if (live) primary = h("button", { type: "button", class: "primary", onclick: () => pick("settings", true) }, tx("Edit settings"));
+  const menu = ui.menu([
+    ns.state === "active" ? { label: tx("Disable"), run: () => act(tx("Namespace {ns} disabled", { ns: ns.name }), () => adminApi("POST", "/v1/admin/namespace/disable", q)) } : null,
+    live ? { label: tx("Verify"), run: () => verifyNamespace(ns.name) } : null,
+    live ? { label: tx("Compact…"), run: () => compactDialog(ns.name) } : null,
+    live ? { label: tx("Erase by filter…"), danger: true, run: () => eraseDrawer(ns) } : null,
+    live ? { label: tx("Delete…"), danger: true, disabled: heldReason, run: () => ui.confirm({
       title: tx("Delete namespace"), resource: ns.name, typed: ns.name, verb: tx("Delete"),
       impact: [
         tx("The namespace moves to the trash: ingestion and reading stop at once."),
@@ -657,15 +754,18 @@ function nsActions(ns, settings) {
         tx("Backups and archives keep their copies; a replica moves its copy to its own trash."),
       ],
       run: () => act(tx("Namespace {ns} moved to the trash", { ns: ns.name }), () => adminApi("POST", "/v1/admin/namespace/delete", { ...q, confirm: ns.name })),
-    }), { cls: "danger", disabled: held, title: held ? heldTitle : null }));
-  }
-  if (ns.state === "deleted") out.push(btn(tx("Purge…"), () => ui.confirm({
-    title: tx("Purge namespace"), resource: ns.name, typed: ns.name, verb: tx("Purge for good"),
-    impact: [tx("Every record of {ns} in the trash is removed for good. This cannot be undone.", { ns: ns.name }), tx("Backups and archives keep their copies: a backup can still be restored as a new namespace.")],
-    run: () => act(tx("Namespace {ns} purged", { ns: ns.name }), async () => { const r = await adminApi("POST", "/v1/admin/namespace/purge", { ...q, confirm: ns.name }); ui.go("namespaces"); return r; }),
-  }), { cls: "danger", disabled: held, title: held ? heldTitle : null }));
-  return out;
+    }) } : null,
+    ns.state === "deleted" ? { label: tx("Purge…"), danger: true, disabled: heldReason, run: () => ui.confirm({
+      title: tx("Purge namespace"), resource: ns.name, typed: ns.name, verb: tx("Purge for good"),
+      impact: [tx("Every record of {ns} in the trash is removed for good. This cannot be undone.", { ns: ns.name }), tx("Backups and archives keep their copies: a backup can still be restored as a new namespace.")],
+      run: () => act(tx("Namespace {ns} purged", { ns: ns.name }), async () => { const r = await adminApi("POST", "/v1/admin/namespace/purge", { ...q, confirm: ns.name }); ui.go("namespaces"); return r; }),
+    }) } : null,
+  ], tx("Actions"));
+  return [primary, menu];
 }
+
+const enableNs = (ns) => act(tx("Namespace {ns} enabled", { ns: ns.name }), () => adminApi("POST", "/v1/admin/namespace/enable", { ns: ns.name }));
+const recoverNs = (ns) => act(tx("Namespace {ns} recovered", { ns: ns.name }), () => adminApi("POST", "/v1/admin/namespace/recover", { ns: ns.name }));
 
 async function verifyNamespace(name) {
   try {
@@ -764,6 +864,28 @@ function eraseDrawer(ns) {
 
 // ------------------------------------------------------------------ namespaces: detail
 
+/** What needs action on one namespace: its writer, its quota, a hold, a disabled or deleted state. */
+function namespaceDetailIssues(ns, settings, pick) {
+  const items = [];
+  if (ns.usage?.failed) items.push({ tone: "bad", title: tx("Writes are refused"), text: tx("The writer stopped after an I/O error. Reading keeps working. Check the disk, then restart the server to reopen the namespace; Verify shows whether data is damaged."), action: { label: tx("Verify"), run: () => verifyNamespace(ns.name) } });
+  if (ns.error) items.push({ tone: "bad", title: tx("The namespace could not be opened"), text: ns.error.message || ns.error.error || JSON.stringify(ns.error) });
+  const used = ns.usage?.quota_used;
+  if (isLive(ns) && used !== null && used !== undefined && used >= 0.8) {
+    items.push({ tone: used >= 1 ? "bad" : "warn", title: tx("{pct} of the {mb} MB quota", { pct: pct(used), mb: num(ns.quota?.max_mb ?? 0) }), text: tx("Ingestion is refused at 100 %"), action: { label: tx("Edit quota"), run: () => pick("settings", true) } });
+  }
+  if (ns.state === "deleting") items.push({ tone: "info", title: tx("Being moved to the trash"), text: tx("Ingestion and reading are refused until the move finishes.") });
+  if (ns.state === "deleted") {
+    const until = ns.deleted_at && settings ? toMs(ns.deleted_at) + settings.trash_days * 864e5 : null;
+    items.push({ tone: "warn", title: tx("In the trash"), text: until
+      ? tx("Deleted {when}. Recoverable at least until {until}; after that a purge_trash job removes it.", { when: when(ns.deleted_at), until: fmtFull(until) })
+      : tx("Deleted {when}. Recover brings it back with its data and settings.", { when: when(ns.deleted_at) }),
+    action: { label: tx("Recover"), run: () => recoverNs(ns) } });
+  }
+  if (ns.state === "disabled") items.push({ tone: "info", title: tx("Disabled"), text: tx("New records are refused; reading and administration keep working. Enable it to accept records again."), action: { label: tx("Enable"), run: () => enableNs(ns) } });
+  if (ns.legal_hold) items.push({ tone: "info", title: tx("Under legal hold"), text: ns.legal_hold_reason ? tx("Reason recorded for the hold: {reason}", { reason: ns.legal_hold_reason }) : tx("Retention, deletion and erasure are suspended"), action: { label: tx("See the hold"), run: () => pick("protection", true) } });
+  return items;
+}
+
 const detail = { ns: "", tab: "summary" };
 
 async function renderNamespaceDetail(name) {
@@ -778,17 +900,6 @@ async function renderNamespaceDetail(name) {
       action: ui.link("namespaces", "", tx("Back to namespaces")) }));
   } else ns = nsRes;
   if (detail.ns !== ns.name) { detail.ns = ns.name; detail.tab = "summary"; }
-  const notices = [];
-  if (ns.usage?.failed) notices.push(ui.notice("bad", tx("Writes are refused"), tx("The writer stopped after an I/O error. Reading keeps working. Check the disk, then restart the server to reopen the namespace; Verify shows whether data is damaged.")));
-  if (ns.error) notices.push(ui.notice("bad", tx("The namespace could not be opened"), ns.error.message || ns.error.error || JSON.stringify(ns.error)));
-  if (ns.state === "deleting") notices.push(ui.notice("info", tx("Being moved to the trash"), tx("Ingestion and reading are refused until the move finishes.")));
-  if (ns.state === "deleted") {
-    const until = ns.deleted_at && settings ? toMs(ns.deleted_at) + settings.trash_days * 864e5 : null;
-    notices.push(ui.notice("warn", tx("In the trash"), until
-      ? tx("Deleted {when}. Recoverable at least until {until}; after that a purge_trash job removes it.", { when: when(ns.deleted_at), until: fmtFull(until) })
-      : tx("Deleted {when}. Recover brings it back with its data and settings.", { when: when(ns.deleted_at) })));
-  }
-  if (ns.state === "disabled") notices.push(ui.notice("info", tx("Disabled"), tx("New records are refused; reading and administration keep working. Enable it to accept records again.")));
   const tabs = [["summary", tx("Summary")], ["settings", tx("Settings")], ["segments", tx("Segments")], ["protection", tx("Protection")]];
   const panel = h("div", { class: "adm-form", role: "tabpanel", id: "ns-tabpanel", tabindex: "0" });
   const bar = h("div", { class: "adm-tabs", role: "tablist", "aria-label": tx("Namespace sections") });
@@ -806,9 +917,10 @@ async function renderNamespaceDetail(name) {
       pick(tabs[(i + (ev.key === "ArrowRight" ? 1 : tabs.length - 1)) % tabs.length][0], true);
     } }, label));
   pick(detail.tab);
-  return ui.page({ title: ns.name, scope: { ns: ns.name }, crumbs: [ns.name], actions: nsActions(ns, settings) },
-    h("div", { class: "adm-title-row" }, nsState(ns), holdChip(ns), ns.explicit ? null : h("span", { class: "muted small", text: tx("Created by its first batch") })),
-    ...notices, bar, panel);
+  return ui.page({ title: ns.name, scope: { ns: ns.name }, crumbs: [ns.name], actions: nsActions(ns, settings, pick) },
+    h("div", { class: "adm-title-row" }, nsState(ns), ns.explicit ? null : h("span", { class: "muted small", text: tx("Created by its first batch") })),
+    ui.attention(namespaceDetailIssues(ns, settings, pick), { ok: tx("Writer, quota, legal hold and state checked.") }),
+    bar, panel);
 }
 
 function drawTab(key, ns, settings, panel) {
@@ -918,7 +1030,6 @@ async function segmentsTab(ns) {
 
 function protectionTab(ns, settings) {
   const f = adm.me.features || {};
-  const { policy, source } = effectivePolicy(ns, settings);
   return [
     h("div", { class: "adm-cols-2" },
       ui.panel(tx("Backups"), { actions: [linkTo(BACKUP_KEYS, ns.name, tx("Open backups of this namespace"))] }, h("div", { class: "adm-box" }, ui.kv([
@@ -927,8 +1038,7 @@ function protectionTab(ns, settings) {
         [tx("Remote copies"), f.remote_backups ? ui.status("ok", tx("Configured")) : ui.health("unconfigured")],
       ]))),
       ui.panel(tx("Retention"), { actions: [ui.link("retention", "", tx("Open retention"))] }, h("div", { class: "adm-box" }, ui.kv([
-        [tx("Policy"), policy ? policyText(policy) : tx("None: keeps everything")],
-        [tx("Comes from"), SOURCE_LABEL()[source]],
+        [tx("Policy"), retentionLine(ns, settings)],
         [tx("Archive directory"), f.archive ? ui.status("ok", tx("Configured")) : ui.health("unconfigured")],
         [tx("Trash"), settings ? tx("A deleted namespace stays recoverable for {days} days", { days: num(settings.trash_days) }) : null],
       ])))),
@@ -952,14 +1062,45 @@ function dirRow(label, value, configured) {
   return [label, h("span", {}, bytes(value.bytes), " ", h("span", { class: "muted small", text: txn("{n} file", "{n} files", value.files ?? 0, { n: num(value.files ?? 0) }) }))];
 }
 
+/** What needs action on the storage: free space, the threshold, directories that could not be measured, remote uploads. */
+function storageIssues(o, settings) {
+  const items = [];
+  if (!o) return items;
+  const global = adm.me.global !== false;
+  const st = o.storage || {};
+  const hot = st.hot || {};
+  const toRetention = { label: tx("Open retention"), section: "retention" };
+  if (global && Number.isFinite(hot.disk_total) && hot.disk_total > 0 && Number.isFinite(hot.disk_free)) {
+    const floor = settings?.min_free_mb ? settings.min_free_mb * 1048576 : null;
+    const free = tx("{free} free of {total}.", { free: bytes(hot.disk_free), total: bytes(hot.disk_total) });
+    if (floor !== null && hot.disk_free < floor) items.push({ tone: "bad", title: tx("Free space is below the configured minimum"), text: `${free} ${tx("Delete or move data, apply retention, or add disk before writes fail.")}`, action: toRetention });
+    else if (hot.disk_free * 10 < hot.disk_total) items.push({ tone: "warn", title: tx("Less than 10 % of the data disk is free"), text: `${free} ${tx("Delete or move data, apply retention, or add disk before writes fail.")}`, action: toRetention });
+    const key = sectionKey(SETTINGS_KEYS);
+    if (floor === null && settings) items.push({ tone: "info", title: tx("No minimum free space is set."), text: tx("Only the 10 % free warning applies"), action: key ? { label: tx("Set a threshold"), section: key } : undefined });
+  }
+  if (global && st.dirs === undefined) items.push({ tone: "info", title: tx("Not measured by this server version"), text: tx("Update the server to see the sizes of the backup, archive and trash directories.") });
+  if (global && st.dirs) {
+    for (const [k, label] of [["backups", tx("Backups")], ["archive", tx("Archive")], ["trash", tx("Trash")]]) {
+      const d = st.dirs[k];
+      if (d && (d.error || d.bytes === null)) items.push({ tone: "warn", title: tx("{dir}: the directory could not be read", { dir: label }), text: d.error || "" });
+    }
+  }
+  const up = st.remote?.last_upload;
+  if (up && up.ok === false) {
+    const key = sectionKey(BACKUP_KEYS);
+    items.push({ tone: "bad", title: tx("The last remote upload failed"), text: up.error || "", action: key ? { label: tx("Open backups"), section: key } : undefined });
+  }
+  return items;
+}
+
 async function renderStorage() {
   const global = adm.me.global !== false;
   const [o, { namespaces }, settings] = await Promise.all([adminApi("GET", "/v1/admin/overview"), adminApi("GET", "/v1/admin/namespaces"), adminApi("GET", "/v1/admin/settings").catch(() => null)]);
-  noteNamespaces(namespaces);
+  note({ namespaces, overview: o, settings });
   const st = o.storage || {};
   const hot = st.hot || {};
   const used = namespaces.reduce((s, n) => s + (n.usage?.bytes || 0), 0);
-  const out = [];
+  const out = [ui.attention(storageIssues(o, settings), { ok: global ? tx("Free space, directories and remote copies checked.") : tx("Your namespaces' usage checked.") })];
 
   // Hot tier
   if (global && Number.isFinite(hot.disk_total) && hot.disk_total > 0 && Number.isFinite(hot.disk_free)) {
@@ -968,15 +1109,13 @@ async function renderStorage() {
     const low = floor !== null && hot.disk_free < floor;
     const meter = ui.meter(diskUsed / hot.disk_total, { tone: low ? "bad" : undefined, label: tx("Data disk {pct} used", { pct: pct(diskUsed / hot.disk_total) }) });
     meter.classList.add("wide");
-    out.push(ui.panel(tx("Hot tier: the data disk"), { note: tx("Segments on this server's disk; every query reads from here") },
+    out.push(ui.panel(tx("Hot tier: the data disk"), { note: tx("Segments on this server's disk; every query reads from here"), actions: [linkTo(SETTINGS_KEYS, "", tx("Change in settings"))] },
       ui.stats(
         ui.stat(tx("LatticeLog data"), bytes(hot.bytes ?? used), { sub: tx("{pct} of the disk", { pct: share((hot.bytes ?? used) / hot.disk_total) }) }),
         ui.stat(tx("Free"), bytes(hot.disk_free), { tone: low ? "bad" : hot.disk_free * 10 < hot.disk_total ? "warn" : null, sub: tx("of {total}", { total: bytes(hot.disk_total) }) }),
-        ui.stat(tx("Alert threshold"), floor !== null ? bytes(floor) : tx("Not set"), { sub: floor !== null ? tx("Critical alert below this free space") : tx("Only the 10 % free warning applies") })),
+        ui.stat(tx("Alert threshold"), floor !== null ? bytes(floor) : tx("Not set"), { sub: floor !== null ? tx("Critical alert below this free space") : null })),
       h("div", { class: "adm-box" }, meter,
-        h("p", { class: "muted small", text: tx("{used} used of {total}, including files that are not LatticeLog's.", { used: bytes(diskUsed), total: bytes(hot.disk_total) }) + " " +
-          (floor !== null ? tx("A critical alert is raised below {size} free.", { size: bytes(floor) }) : tx("No minimum free space is set.")) + " " }, linkTo(SETTINGS_KEYS, "", tx("Change in settings")))),
-      low ? ui.notice("bad", tx("Free space is below the configured minimum"), tx("Delete or move data, apply retention, or add disk before writes fail.")) : null));
+        h("p", { class: "muted small", text: tx("{used} used of {total}, including files that are not LatticeLog's.", { used: bytes(diskUsed), total: bytes(hot.disk_total) }) }))));
   } else if (global) {
     out.push(ui.panel(tx("Hot tier: the data disk"), {}, ui.stats(ui.stat(tx("LatticeLog data"), bytes(hot.bytes ?? used)), ui.stat(tx("Free"), ui.health("unknown"), { sub: tx("The server could not read the disk size") }))));
   } else {
@@ -990,13 +1129,13 @@ async function renderStorage() {
   const top = ranked.slice(0, 10);
   out.push(ui.panel(tx("Largest namespaces"), { note: ranked.length > 10 ? tx("Top 10 of {n}", { n: num(ranked.length) }) : null, actions: [ui.link("namespaces", "", tx("All namespaces"))] },
     ui.table({
-      caption: tx("Largest namespaces"), rows: top, pageSize: 10,
+      id: "storage-largest", caption: tx("Largest namespaces"), rows: top, pageSize: 10,
       columns: [
         { key: "name", label: tx("Namespace"), sort: false, render: (n) => ui.link("namespaces", n.name, n.name) },
         { key: "size", label: tx("Size"), num: true, sort: false, render: (n) => bytes(n.usage.bytes) },
         { key: "share", label: tx("Share"), sort: false, render: (n) => ui.meter(used ? n.usage.bytes / used : 0, { tone: "share", text: share(used ? n.usage.bytes / used : 0), label: tx("{pct} of the data", { pct: share(used ? n.usage.bytes / used : 0) }) }) },
         { key: "records", label: tx("Records"), num: true, sort: false, render: (n) => num(n.usage.records) },
-        { key: "segments", label: tx("Segments"), num: true, sort: false, render: (n) => num(n.usage.segments) },
+        { key: "segments", label: tx("Segments"), num: true, optional: true, hidden: true, sort: false, render: (n) => num(n.usage.segments) },
         { key: "quota", label: tx("Quota used"), sort: false, render: quotaMeter },
       ],
       empty: { title: tx("No data stored yet") },
@@ -1006,7 +1145,7 @@ async function renderStorage() {
   const f = adm.me.features || {};
   let dirs;
   if (!global) dirs = h("p", { class: "muted", text: tx("Backup, archive and trash directories are server-wide: their sizes are shown to administrators of every namespace.") });
-  else if (st.dirs === undefined) dirs = ui.empty({ kind: "unimplemented", title: tx("Not measured by this server version"), text: tx("Update the server to see the sizes of the backup, archive and trash directories.") });
+  else if (st.dirs === undefined) dirs = ui.health("unknown"); // the strip says why
   else {
     const d = st.dirs || {};
     dirs = h("div", { class: "adm-box" }, ui.kv([
@@ -1016,25 +1155,31 @@ async function renderStorage() {
       [tx("Measured"), d.measured_at ? ui.time(d.measured_at) : tx("Not yet: measured shortly after start and then every 5 minutes")],
     ]));
   }
+
+  // Copies and encryption: what this server has is shown; what it does not have is folded away.
+  const enc = st.encryption || {};
+  const have = [];
+  const missing = [];
+  if (st.remote) {
+    have.push([tx("Remote copies (S3)"), ui.status("ok", tx("Configured"))]);
+    if (st.remote.location || st.remote.target) have.push([tx("Target"), h("code", { text: st.remote.location || st.remote.target })]);
+    if (st.remote.last_upload) have.push([tx("Last upload"), h("span", {}, st.remote.last_upload.ok ? ui.status("ok", tx("Succeeded")) : ui.status("bad", tx("Failed"), { title: st.remote.last_upload.error || null }), " ", ui.time(st.remote.last_upload.time))]);
+  } else missing.push([tx("Remote copies (S3)"), ui.health("unconfigured")]);
+  if (enc.backups_and_archives) {
+    have.push([tx("Backups and archives"), ui.health("protected", tx("Encrypted"))]);
+    if (enc.key_id) have.push([tx("Active key"), h("code", { text: enc.key_id })]);
+    have.push([tx("Keys loaded"), num(enc.keys ?? 0)]);
+  } else missing.push([tx("Backups and archives"), ui.health("unprotected", tx("Not encrypted")), h("span", { class: "muted small", text: tx("Start the server with a key file to encrypt them.") })]);
+  if (enc.live_data) have.push([tx("Live data"), ui.status("ok", tx("Encrypted"))]);
+  else missing.push([tx("Encryption at rest"), ui.health("unimplemented"), h("span", { class: "muted small", text: tx("Protect the data directory with disk encryption and file permissions.") })]);
+  missing.push([tx("Warm and cold tiers"), ui.health("unimplemented"), h("span", { class: "muted small", text: tx("Object storage tiers are not implemented: the server only queries the local disk. Archived segments stay in the archive directory (and its remote copy) and are read with the command-line tools.") })]);
+
   out.push(h("div", { class: "adm-cols-2" },
     ui.panel(tx("Directories"), { note: tx("On this server's disks") }, dirs),
-    ui.panel(tx("Copies outside this server"), {}, h("div", { class: "adm-box" }, ui.kv([
-      [tx("Remote copies (S3)"), st.remote ? ui.status("ok", tx("Configured")) : ui.health("unconfigured")],
-      [tx("Target"), st.remote?.location || st.remote?.target ? h("code", { text: st.remote.location || st.remote.target }) : null],
-      [tx("Last upload"), st.remote?.last_upload ? h("span", {}, st.remote.last_upload.ok ? ui.status("ok", tx("Succeeded")) : ui.status("bad", tx("Failed"), { title: st.remote.last_upload.error || null }), " ", ui.time(st.remote.last_upload.time)) : null],
-      [tx("Warm and cold tiers"), ui.health("unimplemented")],
-    ]), h("p", { class: "muted small", text: tx("Object storage tiers are not implemented: the server only queries the local disk. Archived segments stay in the archive directory (and its remote copy) and are read with the command-line tools.") })))));
+    have.length ? ui.panel(tx("Copies and encryption"), {}, h("div", { class: "adm-box" }, ui.kv(have))) : null));
+  out.push(ui.fold(tx("Not available on this server"), h("div", { class: "adm-box" }, ui.kv(missing))));
 
-  // Encryption
-  const enc = st.encryption || {};
-  out.push(ui.panel(tx("Encryption at rest"), {}, h("div", { class: "adm-box" }, ui.kv([
-    [tx("Live data"), enc.live_data ? ui.status("ok", tx("Encrypted")) : ui.status("warn", tx("Not encrypted")), h("span", { class: "muted small", text: tx("Protect the data directory with disk encryption and file permissions.") })],
-    [tx("Backups and archives"), enc.backups_and_archives ? ui.health("protected", tx("Encrypted")) : ui.health("unprotected", tx("Not encrypted")), enc.backups_and_archives ? null : h("span", { class: "muted small", text: tx("Start the server with a key file to encrypt them.") })],
-    [tx("Active key"), enc.key_id ? h("code", { text: enc.key_id }) : null],
-    [tx("Keys loaded"), enc.backups_and_archives ? num(enc.keys ?? 0) : null],
-  ]))));
-
-  return ui.page({ title: tx("Storage"), scope: global ? "server" : "mine", intro: tx("Where the data lives and how much space it takes. Only the hot tier (this server's disk) is queried.") }, ...out);
+  return ui.page({ title: tx("Storage"), scope: global ? "server" : "mine", intro: tx("Where the data lives and how much space it takes; only this server's disk is queried.") }, ...out);
 }
 
 // ------------------------------------------------------------------ retention
@@ -1082,7 +1227,7 @@ function policyDrawer(ns) {
 }
 
 function previewDrawer(ns, settings) {
-  const { policy, source } = effectivePolicy(ns, settings);
+  const { policy } = effectivePolicy(ns, settings);
   const age = ui.input({ placeholder: policy?.max_age || tx("e.g. 30d") });
   const mb = ui.input({ type: "number", min: "1", step: "1", placeholder: policy?.max_mb ? String(policy.max_mb) : "" });
   const ageF = ui.field(tx("Try another age"), age, { hint: tx("Optional; empty uses the policy") });
@@ -1093,7 +1238,7 @@ function previewDrawer(ns, settings) {
   const close = h("button", { type: "button", class: "ghost" }, tx("Close"));
   let last = null;
   const d = ui.drawer(tx("Retention preview · {ns}", { ns: ns.name }), h("div", { class: "adm-form" },
-    ui.kv([[tx("Policy"), policy ? policyText(policy) : tx("None: keeps everything")], [tx("Comes from"), SOURCE_LABEL()[source]]]),
+    ui.kv([[tx("Policy"), retentionLine(ns, settings)]]),
     h("fieldset", { class: "adm-fieldset" }, h("legend", { text: tx("What if") }), h("div", { class: "adm-form-grid" }, ageF, mbF),
       h("p", { class: "hint small muted", text: tx("Values tried here apply to this preview and to Apply now only, and never archive.") })),
     result), [close, h("span", { class: "spacer" }), run, apply], { wide: true });
@@ -1224,47 +1369,91 @@ function scheduleDrawer(namespaces) {
   upcoming();
 }
 
+const retentionJobsOf = (jobsRes) => (jobsRes?.jobs || []).filter((j) => j.kind === "retention");
+const coveredBy = (jobs, n) => jobs.filter((j) => j.namespace === n.name || j.namespace === "*");
+
+/** What needs action on retention: policies that will fail, policies no job applies, failed runs, held namespaces. */
+function retentionIssues(namespaces, settings, jobsRes) {
+  const items = [];
+  const live = namespaces.filter(isLive);
+  const noArchive = !adm.me.features?.archive;
+  let defaultFails = 0;
+  for (const n of live) {
+    const e = effectivePolicy(n, settings);
+    if (n.legal_hold || !e.policy?.archive || !noArchive) continue;
+    if (e.source === "server") { defaultFails++; continue; }
+    items.push({ tone: "bad", title: tx("{ns}: applying will fail", { ns: n.name }), text: tx("The policy archives first, but this server has no archive directory."), action: { label: tx("Edit policy"), run: () => policyDrawer(n) } });
+  }
+  if (defaultFails) {
+    const key = adm.me.global !== false ? sectionKey(SETTINGS_KEYS) : null;
+    items.push({ tone: "bad", title: txn("The server default fails for {n} namespace", "The server default fails for {n} namespaces", defaultFails, { n: num(defaultFails) }), text: tx("The policy archives first, but this server has no archive directory."), action: key ? { label: tx("Edit in settings"), section: key } : undefined });
+  }
+  if (jobsRes) {
+    const jobs = retentionJobsOf(jobsRes);
+    const schedule = { label: tx("Schedule retention"), run: () => scheduleDrawer(namespaces) };
+    const withPolicy = live.filter((n) => !n.legal_hold && effectivePolicy(n, settings).policy);
+    const uncovered = withPolicy.filter((n) => !coveredBy(jobs, n).some((j) => j.enabled));
+    if (withPolicy.length && !jobs.length) items.push({ tone: "warn", title: tx("No retention job"), text: tx("Policies are applied only when a retention job runs or when you apply them from a preview."), action: schedule });
+    else if (uncovered.length) {
+      items.push({ tone: "warn", title: txn("{n} namespace with a policy has no enabled retention job", "{n} namespaces with a policy have no enabled retention job", uncovered.length, { n: num(uncovered.length) }),
+        text: uncovered.slice(0, 3).map((n) => n.name).join(", ") + (uncovered.length > 3 ? ` +${uncovered.length - 3}` : ""), action: schedule });
+    }
+    const jobsKey = sectionKey(JOBS_KEYS);
+    for (const j of jobs) {
+      if (j.status?.last_outcome === "failed") items.push({ tone: "bad", title: tx("The last run of retention job {id} failed", { id: j.id }), text: j.status.last_finished ? when(j.status.last_finished) : "", action: jobsKey ? { label: tx("All jobs"), section: jobsKey } : undefined });
+    }
+  }
+  const held = live.filter((n) => n.legal_hold);
+  if (held.length) {
+    items.push({ tone: "info", title: txn("{n} namespace is under legal hold", "{n} namespaces are under legal hold", held.length, { n: num(held.length) }), text: tx("Nothing is deleted while the hold is in place."),
+      action: held.length === 1 ? { label: tx("Open {ns}", { ns: held[0].name }), section: "namespaces", arg: held[0].name } : undefined });
+  }
+  return items;
+}
+
 async function renderRetention() {
   const global = adm.me.global !== false;
   const [{ namespaces }, settings, jobsRes] = await Promise.all([
     adminApi("GET", "/v1/admin/namespaces"), adminApi("GET", "/v1/admin/settings").catch(() => null), adminApi("GET", "/v1/admin/jobs").catch(() => null)]);
-  noteNamespaces(namespaces);
+  note({ namespaces, settings, jobs: jobsRes });
   const live = namespaces.filter(isLive);
-  const jobs = (jobsRes?.jobs || []).filter((j) => j.kind === "retention");
-  const coveredBy = (n) => jobs.filter((j) => j.namespace === n.name || j.namespace === "*");
+  const jobs = retentionJobsOf(jobsRes);
+  const issues = retentionIssues(namespaces, settings, jobsRes);
+  const failing = live.filter((n) => { const e = effectivePolicy(n, settings); return !n.legal_hold && e.policy?.archive && !adm.me.features?.archive; }).length;
 
-  const defaults = settings ? (settings.default_retention ? policyText(settings.default_retention) : tx("None: namespaces without a policy keep everything")) : null;
-  const defaultPanel = ui.panel(tx("Server default"), { note: tx("For namespaces without their own policy"), actions: global ? [linkTo(SETTINGS_KEYS, "", tx("Edit in settings"))] : [] },
-    h("div", { class: "adm-box" }, settings ? ui.kv([[tx("Policy"), defaults]]) : ui.health("unknown"),
-      global ? null : h("p", { class: "muted small", text: tx("Only an administrator of every namespace can change the server default.") })));
+  const policiesTab = () => {
+    const defaults = settings ? (settings.default_retention ? policyText(settings.default_retention) : tx("None: namespaces without a policy keep everything")) : null;
+    const defaultPanel = ui.panel(tx("Server default"), { note: tx("For namespaces without their own policy"), actions: global ? [linkTo(SETTINGS_KEYS, "", tx("Edit in settings"))] : [] },
+      h("div", { class: "adm-box" }, settings ? ui.kv([[tx("Policy"), defaults]]) : ui.health("unknown"),
+        global ? null : h("p", { class: "muted small", text: tx("Only an administrator of every namespace can change the server default.") })));
+    const table = ui.table({
+      id: "retention-policies", caption: tx("Retention by namespace"), rows: live,
+      search: (n) => n.name,
+      filters: [
+        { key: "source", label: tx("Policy"), options: [["namespace", tx("This namespace")], ["server", tx("Server default")], ["none", tx("None: keeps everything")]], test: (n, v) => effectivePolicy(n, settings).source === v },
+        { key: "hold", label: tx("Legal hold"), options: [["yes", tx("Held")], ["no", tx("Not held")]], test: (n, v) => !!n.legal_hold === (v === "yes") },
+        { key: "sched", label: tx("Schedule"), options: [["yes", tx("Scheduled")], ["no", tx("Not scheduled")]], test: (n, v) => (coveredBy(jobs, n).some((j) => j.enabled)) === (v === "yes") },
+      ],
+      columns: [
+        { key: "name", label: tx("Namespace"), sort: (n) => n.name, render: (n) => ui.link("namespaces", n.name, n.name) },
+        { key: "policy", label: tx("Policy"), sort: (n) => policyText(effectivePolicy(n, settings).policy), render: (n) => policyCell(n, settings) },
+        { key: "hold", label: tx("State"), sort: (n) => (n.legal_hold ? 0 : 1), render: (n) => { const e = effectivePolicy(n, settings); return n.legal_hold ? ui.status("warn", tx("Suspended by legal hold")) : !e.policy ? ui.status("off", tx("Nothing to apply"))
+          : e.policy.archive && !adm.me.features?.archive ? ui.status("bad", tx("Fails: no archive directory"), { title: tx("The policy archives first, but this server has no archive directory.") }) : ui.status("ok", tx("Applies")); } },
+        { key: "sched", label: tx("Schedule"), sort: false, render: (n) => { const js = coveredBy(jobs, n); return jobsRes ? (js.length ? h("span", { class: "mono", title: js.map((j) => j.id).join(", "), text: js.map((j) => scheduleText(j.schedule) + (j.enabled ? "" : ` (${tx("paused")})`)).join("; ") }) : h("span", { class: "muted", text: tx("Not scheduled") })) : ui.health("unknown"); } },
+        { key: "size", label: tx("Size"), num: true, optional: true, hidden: true, sort: (n) => n.usage?.bytes ?? -1, render: (n) => (n.usage ? bytes(n.usage.bytes) : "–") },
+        { key: "actions", label: "", sort: false, cls: "actions", render: (n) => [
+          h("button", { type: "button", class: "small", onclick: () => policyDrawer(n) }, tx("Edit policy")),
+          ui.menu([{ label: tx("Preview and apply…"), run: () => previewDrawer(n, settings) }])] },
+      ],
+      empty: { title: tx("No namespaces") },
+    });
+    return [defaultPanel, ui.panel(tx("Policies by namespace"), {}, table)];
+  };
 
-  const table = ui.table({
-    id: "retention", caption: tx("Retention by namespace"), rows: live,
-    search: (n) => n.name,
-    filters: [
-      { key: "source", label: tx("Comes from"), options: [["namespace", tx("This namespace")], ["server", tx("Server default")], ["none", tx("None: keeps everything")]], test: (n, v) => effectivePolicy(n, settings).source === v },
-      { key: "hold", label: tx("Legal hold"), options: [["yes", tx("Held")], ["no", tx("Not held")]], test: (n, v) => !!n.legal_hold === (v === "yes") },
-      { key: "sched", label: tx("Schedule"), options: [["yes", tx("Scheduled")], ["no", tx("Not scheduled")]], test: (n, v) => (coveredBy(n).some((j) => j.enabled)) === (v === "yes") },
-    ],
+  const scheduleTab = () => (jobsRes ? ui.panel(tx("Retention jobs"), { note: tx("Times in UTC"), actions: [linkTo(JOBS_KEYS, "", tx("All jobs"))] }, ui.table({
+    id: "retention-jobs", caption: tx("Retention jobs"), rows: jobs, pageSize: 10,
     columns: [
-      { key: "name", label: tx("Namespace"), sort: (n) => n.name, render: (n) => ui.link("namespaces", n.name, n.name) },
-      { key: "policy", label: tx("Effective policy"), sort: (n) => policyText(effectivePolicy(n, settings).policy), render: (n) => { const e = effectivePolicy(n, settings); return e.policy ? policyText(e.policy) : h("span", { class: "muted", text: tx("keeps everything") }); } },
-      { key: "source", label: tx("Comes from"), sort: (n) => effectivePolicy(n, settings).source, render: (n) => SOURCE_LABEL()[effectivePolicy(n, settings).source] },
-      { key: "hold", label: tx("State"), sort: (n) => (n.legal_hold ? 0 : 1), render: (n) => { const e = effectivePolicy(n, settings); return n.legal_hold ? ui.status("warn", tx("Suspended by legal hold")) : !e.policy ? ui.status("off", tx("Nothing to apply"))
-        : e.policy.archive && !adm.me.features?.archive ? ui.status("bad", tx("Fails: no archive directory"), { title: tx("The policy archives first, but this server has no archive directory.") }) : ui.status("ok", tx("Applies")); } },
-      { key: "sched", label: tx("Schedule"), sort: false, render: (n) => { const js = coveredBy(n); return jobsRes ? (js.length ? h("span", { class: "mono", title: js.map((j) => j.id).join(", "), text: js.map((j) => scheduleText(j.schedule) + (j.enabled ? "" : ` (${tx("paused")})`)).join("; ") }) : h("span", { class: "muted", text: tx("Not scheduled") })) : ui.health("unknown"); } },
-      { key: "size", label: tx("Size"), num: true, sort: (n) => n.usage?.bytes ?? -1, render: (n) => (n.usage ? bytes(n.usage.bytes) : "–") },
-      { key: "actions", label: "", sort: false, cls: "actions", render: (n) => [
-        h("button", { type: "button", class: "small", onclick: () => policyDrawer(n) }, tx("Edit policy")),
-        h("button", { type: "button", class: "small", onclick: () => previewDrawer(n, settings), title: n.legal_hold ? tx("Nothing is deleted while the hold is in place.") : null }, tx("Preview"))] },
-    ],
-    empty: { title: tx("No namespaces") },
-  });
-
-  const jobTable = jobsRes ? ui.table({
-    caption: tx("Retention jobs"), rows: jobs, pageSize: 10,
-    columns: [
-      { key: "id", label: tx("Job"), cls: "mono" },
+      { key: "id", label: tx("Job"), cls: "mono", optional: true, hidden: true },
       { key: "namespace", label: tx("Namespace"), render: (j) => (j.namespace === "*" ? tx("Every namespace I administer") : h("code", { text: j.namespace })) },
       { key: "schedule", label: tx("Schedule"), sort: false, render: (j) => h("span", { class: "mono", text: scheduleText(j.schedule) }) },
       { key: "enabled", label: tx("State"), render: (j) => (j.running ? ui.status("live", tx("running")) : j.enabled ? ui.status("ok", tx("Enabled")) : ui.status("off", tx("paused"))) },
@@ -1273,31 +1462,39 @@ async function renderRetention() {
       { key: "last", label: tx("Last result"), sort: (j) => j.status?.last_finished || "", render: (j) => (j.status?.last_outcome ? h("span", {}, ui.status(j.status.last_outcome === "succeeded" ? "ok" : "bad", outcomeText(j.status.last_outcome)), " ", ui.time(j.status.last_finished)) : h("span", { class: "muted", text: tx("Never run") })) },
     ],
     empty: { title: tx("No retention job"), text: tx("Policies are applied only when a retention job runs or when you apply them from a preview.") },
-  }) : ui.empty({ kind: "error", title: tx("Jobs could not be loaded") });
+  })) : ui.empty({ kind: "error", title: tx("Jobs could not be loaded") }));
 
+  const failedRuns = jobs.filter((j) => j.status?.last_outcome === "failed").length;
   return ui.page({
     title: tx("Retention"), scope: global ? "server" : "mine",
-    intro: tx("Retention removes whole sealed segments whose newest record is older than the limit, or the oldest ones over a size. The segment being written is never removed, and nothing under legal hold is."),
+    intro: tx("Retention removes whole sealed segments that are too old or too large; nothing under legal hold is removed."),
+    more: [
+      tx("Retention removes whole sealed segments whose newest record is older than the limit, or the oldest ones over a size. The segment being written is never removed, and nothing under legal hold is."),
+      h("p", {}, ui.term(tx("Sealed segments"), tx("Closed and read-only; retention removes whole sealed segments")), " · ", ui.term(tx("Open segment"), tx("Receives new records; never removed by retention"))),
+      tx("Policies by severity, service or attribute are not available: a segment mixes them, and retention removes whole segments."),
+    ],
+    actions: [h("button", { type: "button", class: "primary", onclick: () => scheduleDrawer(namespaces) }, icon("plus"), " ", tx("Schedule retention"))],
   },
-  ui.panel(tx("Data lifecycle"), {}, lifecycleFlow(namespaces, settings)),
-  defaultPanel,
-  ui.panel(tx("Policies by namespace"), {}, table),
-  ui.panel(tx("Schedule"), { note: tx("Times in UTC"), actions: [linkTo(JOBS_KEYS, "", tx("All jobs")), h("button", { type: "button", onclick: () => scheduleDrawer(namespaces) }, icon("plus"), " ", tx("Schedule retention"))] }, jobTable),
-  h("p", { class: "muted small", text: tx("Policies by severity, service or attribute are not available: a segment mixes them, and retention removes whole segments.") }));
+  ui.attention(capped(issues), { ok: tx("Policies, the archive directory and retention jobs checked.") }),
+  ui.tabs({ id: "retention", tabs: [
+    { key: "policies", label: tx("Policies"), count: failing || null, tone: "bad", render: policiesTab },
+    { key: "schedule", label: tx("Schedule"), count: failedRuns || jobs.length || null, tone: failedRuns ? "bad" : "", render: scheduleTab },
+  ] }),
+  ui.fold(tx("How data moves through its life"), lifecycleFlow(namespaces, settings)));
 }
 
 // ------------------------------------------------------------------ registration
 
 ADMIN.section({
   key: "namespaces", group: "data", label: tx("Namespaces"), icon: "box", hotkey: "n", render: renderNamespaces,
-  badge: () => {
-    if (dataCache.failed === null && !dataCache.asked && adm.me) {
-      dataCache.asked = true;
-      adminApi("GET", "/v1/admin/namespaces").then((r) => noteNamespaces(r.namespaces)).catch(() => {}).finally(() => { dataCache.asked = false; if (dataCache.failed === null) dataCache.failed = 0; });
-    }
-    return dataCache.failed ? { n: dataCache.failed, tone: "bad", title: txn("{n} namespace refuses writes", "{n} namespaces refuse writes", dataCache.failed, { n: dataCache.failed }) } : null;
-  },
+  badge: () => { refreshCache(); return dataCache.namespaces ? badgeOf(namespaceIssues(dataCache.namespaces)) : null; },
 });
-ADMIN.section({ key: "storage", group: "data", label: tx("Storage"), icon: "disk", hotkey: "s", render: renderStorage });
-ADMIN.section({ key: "retention", group: "data", label: tx("Retention"), icon: "clock", hotkey: "r", render: renderRetention });
+ADMIN.section({
+  key: "storage", group: "data", label: tx("Storage"), icon: "disk", hotkey: "s", render: renderStorage,
+  badge: () => { refreshCache(); return badgeOf(storageIssues(dataCache.overview, dataCache.settings)); },
+});
+ADMIN.section({
+  key: "retention", group: "data", label: tx("Retention"), icon: "clock", hotkey: "r", render: renderRetention,
+  badge: () => { refreshCache(); return dataCache.namespaces ? badgeOf(retentionIssues(dataCache.namespaces, dataCache.settings, dataCache.jobs)) : null; },
+});
 })();

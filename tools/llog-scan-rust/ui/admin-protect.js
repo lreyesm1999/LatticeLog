@@ -5,7 +5,6 @@
 
 I18N.add({
   "* reaches every namespace, including ones created later, and with admin it can manage the whole server. Prefer listing namespaces.": "* alcanza todos los namespaces, también los que se creen después, y con admin puede gestionar todo el servidor. Mejor enumera los namespaces.",
-  "--allow-insecure-http is set": "--allow-insecure-http está activado",
   "0 to 3650. The purge-trash job removes namespaces older than this.": "De 0 a 3650. El job de vaciado de la papelera elimina los namespaces más antiguos que esto.",
   "1 to 8. More runs jobs sooner but competes with ingestion for disk.": "De 1 a 8. Más ejecuta los jobs antes, pero compite con la ingesta por el disco.",
   "1 year": "1 año",
@@ -15,13 +14,12 @@ I18N.add({
   "A disk or machine loss also loses the backups": "Si se pierde el disco o la máquina, también se pierden los backups",
   "A duration: 12h, 30d, 2w. Empty: no age limit.": "Una duración: 12h, 30d, 2w. Vacío: sin límite de antigüedad.",
   "A leaked secret keeps working until someone revokes it. Prefer an expiry and rotate before it.": "Un secreto filtrado sigue funcionando hasta que alguien lo revoque. Mejor pon una caducidad y rótalo antes.",
-  "A listener that other machines can reach must use HTTPS": "Un listener accesible desde otras máquinas debe usar HTTPS",
   "A local check reads every file back, compares sizes and SHA-256 with the manifest and reads every segment; with the encryption key loaded it also decrypts them. Nothing is changed.": "Una comprobación local relee cada archivo, compara tamaños y SHA-256 con el manifiesto y lee cada segmento; con la clave de cifrado cargada también los descifra. No se cambia nada.",
   "A misconfigured producer otherwise creates namespaces by mistake.": "Si no, un productor mal configurado crea namespaces por error.",
   "A new token with a new secret and the same scopes, namespaces, producers, rate and expiry is created.": "Se crea un token nuevo con un secreto nuevo y los mismos scopes, namespaces, productores, límite y caducidad.",
   "A probe object was written, read back and deleted {when}.": "Se escribió, releyó y borró un objeto de prueba {when}.",
   "A remote copy is configured": "Hay una copia remota configurada",
-  "A restore drill proves that the newest backup can be restored and measures how long it takes. It exists only as a scheduled job (kind restore_test).": "Un simulacro de restauración demuestra que el backup más reciente se puede restaurar y mide cuánto tarda. Solo existe como job programado (tipo restore_test).",
+  "A restore drill proves that the newest backup can be restored and measures how long it takes.": "Un simulacro de restauración demuestra que el backup más reciente se puede restaurar y mide cuánto tarda.",
   "A restore drill restores the newest backup into a scratch directory, compares it with its manifest and removes it, measuring the restore time. It is available only as this scheduled job; you can run it at once from the job list.": "Un simulacro de restauración restaura el backup más reciente en un directorio temporal, lo compara con su manifiesto y lo elimina, midiendo el tiempo de restauración. Solo está disponible como este job programado; puedes ejecutarlo al momento desde la lista de jobs.",
   "A restore never overwrites": "Una restauración nunca sobrescribe",
   "A token never reaches further than yours.": "Un token nunca llega más lejos que el tuyo.",
@@ -33,8 +31,8 @@ I18N.add({
   "Add a producer": "Añadir un productor",
   "Add at least one namespace.": "Añade al menos un namespace.",
   "Administers and reads the chosen namespaces": "Administra y lee los namespaces elegidos",
+  "Administrator tokens expire": "Los tokens de administrador caducan",
   "After saving": "Después de guardar",
-  "Allowed": "Permitido",
   "Always on": "Siempre activa",
   "Anonymous access to /metrics": "Acceso anónimo a /metrics",
   "Anonymous metrics (/metrics)": "Métricas anónimas (/metrics)",
@@ -51,7 +49,6 @@ I18N.add({
   "Back up {ns}": "Hacer backup de {ns}",
   "Backup and recovery": "Backup y recuperación",
   "Backup directory": "Directorio de backups",
-  "Backup encryption": "Cifrado de backups",
   "Backup taken, upload failed": "Backup hecho, la subida falló",
   "Backups and archives are written unencrypted": "Los backups y archivos se escriben sin cifrar",
   "Backups are not configured": "Los backups no están configurados",
@@ -78,10 +75,13 @@ I18N.add({
   "Configure backups": "Configura los backups",
   "Consider accepting records only for namespaces created here": "Plantéate aceptar registros solo para namespaces creados aquí",
   "Control": "Control",
+  "Controls": "Controles",
   "Copy off this machine": "Copia fuera de esta máquina",
   "Copy the backup id": "Copiar el id del backup",
   "Copy to check": "Copia que comprobar",
   "Create a key with latticelog-server keygen and start with --encryption-key-file.": "Crea una clave con latticelog-server keygen e inicia con --encryption-key-file.",
+  "Create a replacement with an expiry, move its clients, then revoke the old token.": "Crea un sustituto con caducidad, pasa sus clientes a él y luego revoca el token antiguo.",
+  "Create a replacement…": "Crear un sustituto…",
   "Create a token": "Crear un token",
   "Create one with Create token.": "Crea uno con Crear token.",
   "Create token": "Crear token",
@@ -94,6 +94,7 @@ I18N.add({
   "Download every remote object and compare its SHA-256": "Descargar cada objeto remoto y comparar su SHA-256",
   "Downloaded first; every SHA-256 is checked before anything is copied": "Se descarga primero; se comprueba cada SHA-256 antes de copiar nada",
   "Dropped events: {n}": "Eventos descartados: {n}",
+  "Each backup copies every segment, is verified by reading it back, and is complete on its own.": "Cada backup copia todos los segmentos, se verifica releyéndolo y está completo por sí solo.",
   "Each backup is uploaded after it is verified; a failed upload is retried by the next backup of that namespace.": "Cada backup se sube después de verificarlo; una subida fallida la reintenta el siguiente backup de ese namespace.",
   "Each check lists the backups of one namespace (and its remote copy), so they are checked {n} at a time.": "Cada comprobación lista los backups de un namespace (y de su copia remota), así que se comprueban de {n} en {n}.",
   "Each entry carries a checksum; entries that no longer match it are reported as tampered.": "Cada entrada lleva un checksum; las que ya no coinciden se marcan como manipuladas.",
@@ -109,21 +110,21 @@ I18N.add({
   "Encryption in transit (TLS)": "Cifrado en tránsito (TLS)",
   "Encryption key file": "Archivo de clave de cifrado",
   "Every client using this token is refused at once.": "Todos los clientes que usan este token se rechazan al momento.",
+  "Every managed administrator token has an expiry": "Todos los tokens de administrador gestionados tienen caducidad",
   "Every namespace": "Todos los namespaces",
+  "Every namespace checked has a recent backup; backups and restore drills are scheduled.": "Cada namespace comprobado tiene un backup reciente; los backups y los simulacros de restauración están programados.",
   "Every namespace you administer": "Todos los namespaces que administras",
   "Every request needs a bearer token; managed tokens are stored only as SHA-256 hashes": "Cada petición necesita un token bearer; los tokens gestionados se guardan solo como hash SHA-256",
-  "Expire within 7 days": "Caducan en 7 días",
   "Failed: {n} issue": "Falló: {n} problema",
   "Failed: {n} issues": "Falló: {n} problemas",
   "Five numeric fields in UTC: minute hour day month weekday": "Cinco campos numéricos en UTC: minuto hora día mes día-de-la-semana",
   "Fix the rate.": "Corrige el límite.",
   "For a secret that leaked, or when every client can be updated at once.": "Para un secreto filtrado, o cuando puedes actualizar todos los clientes a la vez.",
   "From namespace": "Del namespace",
-  "From the state above; nothing else is assumed": "A partir del estado de arriba; no se supone nada más",
-  "From the tokens file": "Del archivo de tokens",
   "Give a duration of at least 1m, such as 6h or 1d": "Indica una duración de al menos 1m, como 6h o 1d",
   "Give a duration such as 12h, 30d or 2w": "Indica una duración como 12h, 30d o 2w",
   "Give the name of the namespace to create": "Indica el nombre del namespace que se va a crear",
+  "Give the new token an expiry, move the clients of {id} to it, then revoke {id}.": "Pon una caducidad al token nuevo, pasa a él los clientes de {id} y luego revoca {id}.",
   "Grace period": "Periodo de gracia",
   "HTTPS with the certificate given at startup (TLS 1.2 or newer)": "HTTPS con el certificado indicado al iniciar (TLS 1.2 o posterior)",
   "Immediately (the old token stops now)": "Inmediatamente (el token antiguo deja de funcionar ya)",
@@ -142,14 +143,13 @@ I18N.add({
   "Live data is not encrypted by LatticeLog.": "LatticeLog no cifra los datos vivos.",
   "Local": "Local",
   "Lowercase letters, digits, dot, dash and underscore; up to three parts separated by /": "Minúsculas, dígitos, punto, guion y guion bajo; hasta tres partes separadas por /",
-  "Managed tokens are stored as SHA-256 hashes; the secret is shown only when it is issued or rotated. A token never grants more than the token that created it.": "Los tokens gestionados se guardan como hash SHA-256; el secreto solo se muestra al emitirlo o rotarlo. Un token nunca concede más que el token que lo creó.",
+  "Managed tokens are stored as SHA-256 hashes; the secret is shown only when it is issued or rotated.": "Los tokens gestionados se guardan como hash SHA-256; el secreto solo se muestra al emitirlo o rotarlo.",
   "Manifest authenticated with key {id}": "Manifiesto autenticado con la clave {id}",
   "Mismatching entries in the newest file read: {n}": "Entradas que no coinciden en el archivo más reciente leído: {n}",
   "Namespace administrator": "Administrador de namespaces",
   "Namespaces appear here once they exist.": "Los namespaces aparecen aquí en cuanto existen.",
   "Need attention": "Requieren atención",
   "Never": "Nunca",
-  "Never expire": "No caducan",
   "Newest size": "Tamaño del más reciente",
   "Next": "Siguiente",
   "Next runs (UTC): {list}": "Próximas ejecuciones (UTC): {list}",
@@ -161,6 +161,7 @@ I18N.add({
   "No protection jobs": "No hay jobs de protección",
   "No remote copy": "Sin copia remota",
   "No restore drill is scheduled": "No hay ningún simulacro de restauración programado",
+  "No token expires within 7 days and every administrator token expires.": "Ningún token caduca en 7 días y todos los tokens de administrador caducan.",
   "No tokens you can see": "No hay tokens que puedas ver",
   "None since the server started": "Ninguna desde que arrancó el servidor",
   "Not a valid namespace name": "No es un nombre de namespace válido",
@@ -182,13 +183,14 @@ I18N.add({
   "Only an administrator of every namespace can change server settings.": "Solo un administrador de todos los namespaces puede cambiar los ajustes del servidor.",
   "Only an administrator of every namespace can grant *": "Solo un administrador de todos los namespaces puede conceder *",
   "Only namespaces created by an administrator": "Solo namespaces creados por un administrador",
+  "Open Access": "Abrir Acceso",
   "Open the audit log": "Abrir el registro de auditoría",
-  "Operating system": "Sistema operativo",
+  "Open the schedule": "Abrir la programación",
+  "Open the settings": "Abrir los ajustes",
   "Plain HTTP on a listener other clients can reach: tokens and records cross the network readable": "HTTP sin cifrar en un listener accesible para otros clientes: los tokens y registros viajan legibles por la red",
   "Plain HTTP on a remote listener": "HTTP sin cifrar en un listener remoto",
-  "Plain HTTP on remote listeners": "HTTP sin cifrar en listeners remotos",
   "Plain HTTP, accepted only because the listener is on this machine (loopback)": "HTTP sin cifrar, aceptado solo porque el listener está en esta máquina (loopback)",
-  "Press Back up now, or schedule a backup job below.": "Pulsa Hacer backup ahora o programa un job de backup abajo.",
+  "Press Back up now, or schedule backups.": "Pulsa Hacer backup ahora o programa los backups.",
   "Previous token": "Token anterior",
   "Profile": "Perfil",
   "Protection by namespace": "Protección por namespace",
@@ -197,7 +199,6 @@ I18N.add({
   "Rate": "Límite",
   "Read back and verified": "Releído y verificado",
   "Read-only": "Solo lectura",
-  "Recommendations": "Recomendaciones",
   "Records for unknown namespaces are refused": "Se rechazan los registros para namespaces desconocidos",
   "Refused": "Rechazado",
   "Remote": "Remota",
@@ -206,6 +207,8 @@ I18N.add({
   "Remove sealed segments older than": "Eliminar segmentos sellados más antiguos que",
   "Remove the oldest sealed segments above (MB)": "Eliminar los segmentos sellados más antiguos por encima de (MB)",
   "Remove {value}": "Quitar {value}",
+  "Replace them with tokens that expire": "Sustitúyelos por tokens que caduquen",
+  "Replace {id}": "Sustituir {id}",
   "Replicated acknowledgement timeout": "Tiempo de espera de la confirmación replicada",
   "Restore steps": "Pasos de la restauración",
   "Reused from the previous backup": "Reutilizado del backup anterior",
@@ -213,30 +216,35 @@ I18N.add({
   "Review changes…": "Revisar los cambios…",
   "Revoked": "Revocado",
   "Revoke…": "Revocar…",
-  "Rotate them into tokens with an expiry; a leaked secret otherwise works forever.": "Rótalos a tokens con caducidad; si no, un secreto filtrado funciona para siempre.",
   "Rotate {id}": "Rotar {id}",
   "Rotated from": "Rotado desde",
   "Rotate…": "Rotar…",
+  "Rotation keeps the expiry: create a replacement and move its clients.": "Rotar conserva la caducidad: crea un sustituto y pasa sus clientes a él.",
   "S3-compatible storage": "Almacenamiento compatible con S3",
+  "Same access as {id}": "El mismo acceso que {id}",
   "Save server settings": "Guardar los ajustes del servidor",
+  "Schedule a drill": "Programar un simulacro",
   "Schedule a protection job": "Programar un job de protección",
+  "Schedule backups": "Programar backups",
   "Schedule backups, backup checks and restore drills here.": "Programa aquí backups, comprobaciones de backups y simulacros de restauración.",
   "Scheduled protection": "Protección programada",
   "Schedule…": "Programar…",
   "Scope": "Scope",
   "Searches and reads records": "Busca y lee registros",
+  "Segments already in the previous backup are shared, not copied again.": "Los segmentos que ya están en el backup anterior se comparten, no se vuelven a copiar.",
   "Segments and indexes in the data directory are stored unencrypted: protect them with disk encryption and file permissions.": "Los segmentos e índices del directorio de datos se guardan sin cifrar: protégelos con cifrado de disco y permisos de archivo.",
   "Sends records to one namespace; nothing else": "Envía registros a un namespace; nada más",
   "Serve over HTTPS": "Sirve por HTTPS",
   "Set only at startup": "Solo se fijan al iniciar",
-  "Set with": "Se fija con",
   "Setting": "Ajuste",
-  "Settings below": "Ajustes de abajo",
   "Shared with the previous backup, not copied again": "Compartido con el backup anterior, no se vuelve a copiar",
   "Shorten the description.": "Acorta la descripción.",
   "Shown only now": "Solo se muestra ahora",
   "Someone or something changed the audit files. Keep a copy and investigate.": "Alguien o algo cambió los archivos de auditoría. Guarda una copia e investiga.",
+  "Start the server with --cert and remove --allow-insecure-http.": "Inicia el servidor con --cert y quita --allow-insecure-http.",
   "Start the server with --remote-backup to upload every verified backup.": "Inicia el servidor con --remote-backup para subir cada backup verificado.",
+  "Startup options": "Opciones de inicio",
+  "Startup options change only with a restart.": "Las opciones de inicio solo cambian al reiniciar.",
   "TLS certificate (PKCS#12; password in LATTICELOG_CERT_PASSWORD)": "Certificado TLS (PKCS#12; contraseña en LATTICELOG_CERT_PASSWORD)",
   "Takes a backup, verifies it by reading it back, and uploads it to the remote copy when there is one. Keep limits how many backups stay (locally and remotely).": "Hace un backup, lo verifica releyéndolo y lo sube a la copia remota si la hay. Conservar limita cuántos backups se quedan (en local y en remoto).",
   "The audit log could not be read": "No se pudo leer el registro de auditoría",
@@ -248,10 +256,12 @@ I18N.add({
   "The connection works": "La conexión funciona",
   "The contents were not downloaded; check deeply to compare every SHA-256.": "No se descargó el contenido; haz una comprobación profunda para comparar cada SHA-256.",
   "The job list could not be loaded": "No se pudo cargar la lista de jobs",
+  "The last upload to the remote copy failed": "Falló la última subida a la copia remota",
   "The local backup is complete; the upload to the remote copy failed": "El backup local está completo; falló la subida a la copia remota",
   "The manifest could not be authenticated": "No se pudo autenticar el manifiesto",
   "The new secret is shown once.": "El secreto nuevo se muestra una sola vez.",
   "The newest backup has no manifest with its time": "El backup más reciente no tiene manifiesto con su hora",
+  "The next backup of each namespace uploads it: {list}": "El siguiente backup de cada namespace lo sube: {list}",
   "The next backup of this namespace uploads it": "El siguiente backup de este namespace lo sube",
   "The next backup of this namespace uploads it. Check the connection under Remote copy.": "El siguiente backup de este namespace lo sube. Comprueba la conexión en Copia remota.",
   "The overview did not load; refresh to try again.": "El resumen no se cargó; actualiza para reintentarlo.",
@@ -263,6 +273,7 @@ I18N.add({
   "The server refused the token": "El servidor rechazó el token",
   "The settings could not be read": "No se pudieron leer los ajustes",
   "The token cannot be created yet": "Todavía no se puede crear el token",
+  "The token list could not be read": "No se pudo leer la lista de tokens",
   "These settings apply to the whole server at once. Only these fields change:": "Estos ajustes se aplican a todo el servidor al momento. Solo cambian estos campos:",
   "This backup is not encrypted": "Este backup no está cifrado",
   "This cannot be undone: a revoked token cannot be restored or rotated.": "No se puede deshacer: un token revocado no se puede recuperar ni rotar.",
@@ -277,9 +288,10 @@ I18N.add({
   "Token authentication": "Autenticación por token",
   "Token created": "Token creado",
   "Token {id}": "Token {id}",
-  "Tokens and records travel readable on the network. Start the server with --cert and remove --allow-insecure-http.": "Los tokens y registros viajan legibles por la red. Inicia el servidor con --cert y quita --allow-insecure-http.",
   "Tokens file": "Archivo de tokens",
+  "Tokens grant read, ingest or admin on namespaces; a token never grants more than the token that created it.": "Los tokens conceden read, ingest o admin sobre namespaces; un token nunca concede más que el token que lo creó.",
   "Took": "Tardó",
+  "Transport, tokens, audit log, backups and their encryption were checked.": "Se comprobaron el transporte, los tokens, el registro de auditoría, los backups y su cifrado.",
   "Unreferenced objects removed after": "Objetos sin referencia eliminados tras",
   "Up to 200 characters. Shown in this list and the audit log.": "Hasta 200 caracteres. Se muestra en esta lista y en el registro de auditoría.",
   "Uploaded": "Subido",
@@ -292,7 +304,7 @@ I18N.add({
   "Verify…": "Verificar…",
   "What uses it, e.g. checkout service in production": "Qué lo usa, p. ej. el servicio de pagos en producción",
   "When the old secret stops": "Cuándo deja de funcionar el secreto antiguo",
-  "Which protections this server has on, computed from what it reports. Startup options change only with a restart.": "Qué protecciones tiene activas este servidor, calculado a partir de lo que informa. Las opciones de inicio solo cambian al reiniciar.",
+  "Which protections this server has on, computed from what it reports.": "Qué protecciones tiene activas este servidor, calculado a partir de lo que informa.",
   "With a grace period": "Con un periodo de gracia",
   "Without --backup-dir, a lost disk loses the data.": "Sin --backup-dir, si se pierde el disco se pierden los datos.",
   "Without a replica, the data you can lose (RPO) is everything since the newest backup, plus what producers still hold in their queues.": "Sin réplica, los datos que puedes perder (RPO) son todo lo posterior al backup más reciente, más lo que los productores aún tengan en sus colas.",
@@ -305,36 +317,31 @@ I18N.add({
   "Your token does not have this scope, so it cannot grant it": "Tu token no tiene este scope, así que no puede concederlo",
   "Your token expires too soon to grant any of these lifetimes.": "Tu token caduca demasiado pronto para conceder cualquiera de estas duraciones.",
   "Your token is limited to some producers; choose among them.": "Tu token está limitado a algunos productores; elige entre ellos.",
+  "Your token: {id} ({scopes}) on {where}": "Tu token: {id} ({scopes}) sobre {where}",
   "Zero (no limit) or a positive number": "Cero (sin límite) o un número positivo",
   "above {n} MB": "por encima de {n} MB",
   "administer": "administrar",
   "as any producer": "como cualquier productor",
   "at up to {n} records per second": "hasta {n} registros por segundo",
-  "backups stay on this machine": "los backups se quedan en esta máquina",
   "enabled": "activado",
   "every namespace in scope": "todos los namespaces del alcance",
   "every namespace, including ones created later": "todos los namespaces, también los que se creen después",
   "key {id}": "clave {id}",
   "managed": "gestionado",
-  "managed, active": "gestionados, activos",
-  "newest backup under 48 h old": "backup más reciente de menos de 48 h",
   "no alert": "sin alerta",
-  "no backup, older than 48 h, or not uploaded": "sin backup, de más de 48 h o sin subir",
   "not set": "sin definir",
   "not since start": "no desde el arranque",
   "only as producers {list}": "solo como productores {list}",
   "or set LATTICELOG_BACKUP_DIR. Restoring by hand with latticelog-server restore is described in the runbook.": "o define LATTICELOG_BACKUP_DIR. La restauración manual con latticelog-server restore se describe en el runbook.",
-  "read only": "solo lectura",
-  "read only here": "aquí solo lectura",
   "read records": "leer registros",
   "replicate": "replicar",
-  "rotate them before they stop": "rótalos antes de que dejen de funcionar",
   "send records": "enviar registros",
-  "soon": "pronto",
   "stopped now": "detenido ya",
   "unlimited": "sin límite",
   "with no rate limit": "sin límite de velocidad",
   "works until": "funciona hasta",
+  "{id} administers and never expires": "{id} administra y no caduca nunca",
+  "{id} expires {when}": "{id} caduca {when}",
   "{id} is revoked now: every client still using it is refused at once.": "{id} se revoca ya: todos los clientes que aún lo usan se rechazan al momento.",
   "{id} keeps working until {when}, then stops. Move every client to the new secret before then.": "{id} sigue funcionando hasta {when} y luego deja de hacerlo. Pasa todos los clientes al secreto nuevo antes.",
   "{ns} (deleted)": "{ns} (eliminado)",
@@ -346,12 +353,31 @@ I18N.add({
   "{n} active tokens; managed tokens are stored only as SHA-256 hashes": "{n} tokens activos; los tokens gestionados se guardan solo como hash SHA-256",
   "{n} administrator token never expires": "{n} token de administrador no caduca nunca",
   "{n} administrator tokens never expire": "{n} tokens de administrador no caducan nunca",
+  "{n} control in order": "{n} control en orden",
+  "{n} controls in order": "{n} controles en orden",
   "{n} files uploaded ({size}); {reused} already there": "{n} archivos subidos ({size}); {reused} ya estaban",
+  "{n} namespace has no backup": "{n} namespace no tiene backup",
+  "{n} namespace has no backup from the last 48 h": "{n} namespace no tiene backup de las últimas 48 h",
+  "{n} namespace is not protected": "{n} namespace no está protegido",
+  "{n} namespaces are not protected": "{n} namespaces no están protegidos",
+  "{n} namespaces have no backup": "{n} namespaces no tienen backup",
+  "{n} namespaces have no backup from the last 48 h": "{n} namespaces no tienen backup de las últimas 48 h",
+  "{n} never expire": "{n} no caducan nunca",
+  "{n} never expires": "{n} no caduca nunca",
+  "{n} newest backup is not on the remote copy": "{n} backup más reciente no está en la copia remota",
+  "{n} newest backups are not on the remote copy": "{n} backups más recientes no están en la copia remota",
   "{n} older key for reading": "{n} clave antigua para lectura",
   "{n} older keys for reading": "{n} claves antiguas para lectura",
+  "{n} protection job failed on its last run": "{n} job de protección falló en su última ejecución",
+  "{n} protection jobs failed on their last run": "{n} jobs de protección fallaron en su última ejecución",
   "{n} records per second": "{n} registros por segundo",
+  "{n} security control is in a bad state": "{n} control de seguridad está en mal estado",
+  "{n} security controls are in a bad state": "{n} controles de seguridad están en mal estado",
   "{n} token expires within 7 days": "{n} token caduca en 7 días",
+  "{n} token not used since the server started": "{n} token sin usar desde que arrancó el servidor",
   "{n} tokens expire within 7 days": "{n} tokens caducan en 7 días",
+  "{n} tokens not used since the server started": "{n} tokens sin usar desde que arrancó el servidor",
+  "{scopes} on {where}": "{scopes} sobre {where}",
 });
 
 // Everything below is block-scoped so its names never collide with the other section modules (one global scope).
@@ -367,7 +393,22 @@ const PROT = {
   tokens: null,         // the token list, for the menu badge (no secrets: the list never holds them)
   tokensAt: 0,
   tokensBusy: false,
+  nsNames: null,        // the live namespaces the protection summary lists, for the menu badge
+  bkAt: 0,              // when the backups badge data was last refreshed
+  bkBusy: false,
+  lastArg: "",          // the namespace the backups page showed last (a new one opens its tab)
+  secBad: 0,            // security controls in a bad state, for the menu badge
+  secAt: 0,
+  secBusy: false,
 };
+const BADGE_MS = 60_000;
+const BK_TABS = "prot-backups";
+const SEC_TABS = "prot-security";
+
+/** Chooses the tab a page opens on (the core keeps the choice per tab set). */
+const chooseTab = (tabs, key) => { if (typeof TAB_CHOICE !== "undefined") TAB_CHOICE.set(tabs, key); };
+/** A short list of names for a status line: the first three and an ellipsis. */
+const fewNames = (names) => names.slice(0, 3).join(", ") + (names.length > 3 ? ", …" : "");
 const PROT_BATCH = 20;
 const PROT_CACHE_MS = 30_000;
 const STALE_MS = 48 * 3600 * 1000;
@@ -423,15 +464,38 @@ async function backupsOf(ns, force = false) {
 
 /** The protection state of one namespace, from its newest backup. */
 function protectionOf(entry, remoteOn) {
-  if (!entry) return { tone: "unknown", text: tx("Not checked") };
-  if (entry.error) return { tone: "unknown", text: tx("No information"), title: entry.error };
+  if (!entry) return { tone: "unknown", kind: "unknown", text: tx("Not checked") };
+  if (entry.error) return { tone: "unknown", kind: "unknown", text: tx("No information"), title: entry.error };
   const latest = entry.list[0];
-  if (!latest) return { tone: "warn", text: tx("No backup") };
+  if (!latest) return { tone: "warn", kind: "none", text: tx("No backup") };
   const ms = toMs(latest.created);
-  if (!Number.isFinite(ms)) return { tone: "unknown", text: tx("No information"), title: tx("The newest backup has no manifest with its time") };
-  if (Date.now() - ms > STALE_MS) return { tone: "warn", text: tx("Older than 48 h") };
-  if (remoteOn && latest.remote === false) return { tone: "warn", text: tx("Not on the remote copy") };
-  return { tone: "ok", text: tx("Protected") };
+  if (!Number.isFinite(ms)) return { tone: "unknown", kind: "unknown", text: tx("No information"), title: tx("The newest backup has no manifest with its time") };
+  if (Date.now() - ms > STALE_MS) return { tone: "warn", kind: "stale", text: tx("Older than 48 h") };
+  if (remoteOn && latest.remote === false) return { tone: "warn", kind: "remote", text: tx("Not on the remote copy") };
+  return { tone: "ok", kind: "ok", text: tx("Protected") };
+}
+
+/** Opens the backups page on one tab, optionally for one namespace. */
+function openBackups(ns, tab = "ns") {
+  chooseTab(BK_TABS, tab);
+  PROT.lastArg = ns || "";
+  go("backups", ns || "");
+}
+
+/** The menu badge: namespaces not protected, from the data the page already has, refreshed at most once a minute. */
+function backupsBadge() {
+  const f = adm.me?.features;
+  if (!f?.backups) return null;
+  if (!PROT.bkBusy && Date.now() - PROT.bkAt > BADGE_MS && adm.section !== "backups") {
+    PROT.bkBusy = true;
+    (async () => {
+      const d = await adminApi("GET", "/v1/admin/namespaces");
+      PROT.nsNames = (d.namespaces || []).filter((n) => n.state !== "deleted").map((n) => n.name).sort((a, b) => a.localeCompare(b));
+      await inPool(PROT.nsNames.slice(0, PROT_BATCH), 4, (ns) => backupsOf(ns));
+    })().catch(() => {}).finally(() => { PROT.bkAt = Date.now(); PROT.bkBusy = false; drawNav(); });
+  }
+  const n = (PROT.nsNames || []).slice(0, PROT_BATCH).filter((ns) => protectionOf(PROT.backups.get(ns), !!f.remote_backups).tone === "warn").length;
+  return n ? { n, tone: "warn", title: txn("{n} namespace is not protected", "{n} namespaces are not protected", n, { n: num(n) }) } : null;
 }
 
 const copiesCell = (b) => h("span", {},
@@ -439,7 +503,7 @@ const copiesCell = (b) => h("span", {},
   b.remote === true ? ui.status("ok", tx("Remote")) : b.remote === false ? ui.status("warn", tx("Not uploaded"), { title: tx("The next backup of this namespace uploads it") }) : null);
 
 const encryptionCell = (b) => (b.key_id
-  ? h("span", { title: tx("Encrypted with key {id}", { id: b.key_id }) }, ui.status("ok", tx("Encrypted")), " ", h("span", { class: "mono", text: b.key_id }))
+  ? ui.status("ok", tx("Encrypted"), { title: tx("Encrypted with key {id}", { id: b.key_id }) })
   : ui.status("warn", tx("Not encrypted")));
 
 /** What a verification found, as a status and lines. */
@@ -720,10 +784,7 @@ function jobsPanel(jobs, namespaces) {
   const actions = [h("button", { type: "button", onclick: () => scheduleDialog(namespaces) }, icon("plus"), " ", tx("Schedule…"))];
   if (jobsKey) actions.unshift(ui.link(jobsKey, "", tx("All jobs")));
   if (jobs === null) return ui.panel(tx("Scheduled protection"), { actions }, ui.empty({ kind: "error", title: tx("The job list could not be loaded") }));
-  const kinds = new Set(mine.filter((j) => j.enabled).map((j) => j.kind));
   return ui.panel(tx("Scheduled protection"), { actions, note: tx("Backups, backup checks and restore drills run as jobs") },
-    kinds.has("backup") ? null : ui.notice("warn", tx("No backup is scheduled"), tx("Backups are taken only when someone presses Back up now.")),
-    kinds.has("restore_test") ? null : ui.notice("info", tx("No restore drill is scheduled"), tx("A restore drill proves that the newest backup can be restored and measures how long it takes. It exists only as a scheduled job (kind restore_test).")),
     ui.table({
       id: "prot-jobs", rows: mine, pageSize: 10,
       empty: { kind: "none", title: tx("No protection jobs"), text: tx("Schedule backups, backup checks and restore drills here.") },
@@ -793,29 +854,32 @@ function backupsTable(ns, entry, remoteOn, known) {
   const rows = entry.list.map((b) => ({ ...b, _check: checkCell(ns, b) }));
   return ui.table({
     id: "prot-backups", rows, search: (b) => b.backup, pageSize: 10, caption: tx("Backups of {ns}", { ns }),
-    empty: { kind: "none", title: tx("No backups of this namespace yet"), text: tx("Press Back up now, or schedule a backup job below.") },
+    empty: { kind: "none", title: tx("No backups of this namespace yet"), text: tx("Press Back up now, or schedule backups.") },
     columns: [
-      { key: "backup", label: tx("Backup"), cls: "mono", render: (b) => h("span", {}, b.backup, " ", ui.copy(b.backup, tx("Copy the backup id")), b.manifest === false ? h("span", { class: "sub", text: tx("No manifest (made before 0.4)") }) : null) },
+      { key: "backup", label: tx("Backup"), cls: "mono", render: (b) => h("span", {}, h("span", { class: "truncate", title: b.backup, text: b.backup }), " ", ui.copy(b.backup, tx("Copy the backup id")), b.manifest === false ? h("span", { class: "sub", text: tx("No manifest (made before 0.4)") }) : null) },
       { key: "created", label: tx("Created"), sort: (b) => b.created || "", render: (b) => ui.time(b.created) },
       { key: "records", label: tx("Records"), num: true, render: (b) => (b.records === null || b.records === undefined ? "–" : num(b.records)) },
       { key: "bytes", label: tx("Size"), num: true, render: (b) => (b.bytes === null || b.bytes === undefined ? "–" : bytes(b.bytes)) },
-      { key: "reused_bytes", label: tx("Reused"), num: true, optional: true, render: (b) => (b.reused_bytes ? h("span", { title: tx("Shared with the previous backup, not copied again") }, bytes(b.reused_bytes)) : "–") },
+      { key: "reused_bytes", label: tx("Reused"), num: true, optional: true, hidden: true, render: (b) => (b.reused_bytes ? h("span", { title: tx("Shared with the previous backup, not copied again") }, bytes(b.reused_bytes)) : "–") },
       { key: "key_id", label: tx("Encryption"), sort: (b) => b.key_id || "", render: encryptionCell },
-      { key: "copies", label: tx("Copies"), sort: false, render: copiesCell },
+      remoteOn ? { key: "copies", label: tx("Copies"), sort: false, render: copiesCell } : null,
       { key: "check", label: tx("Last check"), sort: false, optional: true, render: (b) => b._check },
       { key: "actions", label: "", sort: false, cls: "actions", render: (b) => [
-        h("button", { type: "button", class: "small", onclick: () => verifyDialog(ns, b, b._check) }, tx("Verify…")),
-        h("button", { type: "button", class: "small", onclick: () => restoreDrawer(ns, entry.list, b.backup, known) }, tx("Restore…"))] },
-    ],
+        h("button", { type: "button", class: "small", onclick: () => restoreDrawer(ns, entry.list, b.backup, known) }, tx("Restore…")),
+        ui.menu([{ label: tx("Verify…"), run: () => verifyDialog(ns, b, b._check) }])] },
+    ].filter(Boolean),
   });
 }
 
 async function renderBackups(arg) {
   const f = adm.me.features;
-  const page = (...children) => ui.page({ title: tx("Backup and recovery"), scope: adm.me.global ? "server" : "mine",
-    intro: tx("Backups copy every segment and verify it by reading it back; segments already in the previous backup are shared, not copied again. Each backup is complete on its own.") }, ...children);
+  const remoteOn = !!f.remote_backups;
+  const header = { title: tx("Backup and recovery"), scope: adm.me.global ? "server" : "mine",
+    intro: tx("Each backup copies every segment, is verified by reading it back, and is complete on its own."),
+    more: [tx("Segments already in the previous backup are shared, not copied again."),
+      tx("Without a replica, the data you can lose (RPO) is everything since the newest backup, plus what producers still hold in their queues.")] };
   if (!f.backups) {
-    return page(ui.empty({ kind: "unconfigured", title: tx("Backups are not configured"),
+    return ui.page(header, ui.empty({ kind: "unconfigured", title: tx("Backups are not configured"),
       text: tx("This server has no backup directory, so it cannot take, verify or restore backups. Start it with:"),
       action: h("div", {}, codeText("--backup-dir <directory>"), h("p", { class: "muted small", text: tx("or set LATTICELOG_BACKUP_DIR. Restoring by hand with latticelog-server restore is described in the runbook.") })) }));
   }
@@ -824,73 +888,107 @@ async function renderBackups(arg) {
   const all = (nsRes.value.namespaces || []).slice().sort((a, b) => a.name.localeCompare(b.name));
   const known = new Set(all.map((n) => n.name));
   const live = all.filter((n) => n.state !== "deleted");
+  const names = live.map((n) => n.name);
   const o = ovRes.status === "fulfilled" ? ovRes.value : null;
-  const remoteOn = !!f.remote_backups;
+  const jobs = jobsRes.status === "fulfilled" ? jobsRes.value.jobs || [] : null;
 
-  // The summary: backups listed for a bounded number of namespaces, a few requests at a time.
+  // Backups listed for a bounded number of namespaces, a few requests at a time; the menu badge reuses them.
   const checkedNs = live.slice(0, PROT.checked);
   await inPool(checkedNs, 4, (n) => backupsOf(n.name));
+  PROT.nsNames = names; PROT.bkAt = Date.now();
+  const RANK = { warn: 0, unknown: 1, ok: 2 };
   const sumRows = checkedNs.map((n) => {
     const e = PROT.backups.get(n.name);
-    return { ns: n.name, state: n.state, e, latest: e?.list?.[0], p: protectionOf(e, remoteOn) };
-  });
-  const unprotected = sumRows.filter((r) => r.p.tone === "warn").length;
-  const protectedN = sumRows.filter((r) => r.p.tone === "ok").length;
-  const enc = o?.storage?.encryption;
+    return { ns: n.name, e, latest: e?.list?.[0], p: protectionOf(e, remoteOn) };
+  }).sort((a, b) => (RANK[a.p.tone] ?? 3) - (RANK[b.p.tone] ?? 3) || a.ns.localeCompare(b.ns));
   const more = live.length - checkedNs.length;
-  const summary = ui.panel(tx("Protection by namespace"), {
-    note: live.length > checkedNs.length ? tx("Checked {n} of {total} namespaces", { n: checkedNs.length, total: live.length }) : null,
-  },
-  ui.stats(
-    ui.stat(tx("Protected"), num(protectedN), { tone: protectedN ? "ok" : undefined, sub: tx("newest backup under 48 h old") }),
-    ui.stat(tx("Need attention"), num(unprotected), { tone: unprotected ? "warn" : undefined, sub: tx("no backup, older than 48 h, or not uploaded") }),
-    ui.stat(tx("Backup encryption"), f.encrypted_backups ? tx("On") : tx("Off"), { tone: f.encrypted_backups ? "ok" : "warn",
-      sub: f.encrypted_backups ? (enc?.key_id ? tx("key {id}", { id: enc.key_id }) : "XChaCha20-Poly1305") : tx("start the server with --encryption-key-file") }),
-    ui.stat(tx("Remote copy"), remoteOn ? tx("On") : tx("Off"), { tone: remoteOn ? "ok" : "warn", sub: remoteOn ? tx("S3-compatible storage") : tx("backups stay on this machine") })),
-  ui.table({
-    id: "prot-summary", rows: sumRows, search: (r) => r.ns, pageSize: 25, caption: tx("Protection by namespace"),
-    rowLabel: (r) => tx("Backups of {ns}", { ns: r.ns }), onRow: (r) => go("backups", r.ns),
-    empty: { kind: "none", title: tx("No namespaces"), text: tx("Namespaces appear here once they exist.") },
-    filters: [{ key: "p", label: tx("Protection"), options: [["ok", tx("Protected")], ["warn", tx("Need attention")], ["unknown", tx("No information")]], test: (r, v) => r.p.tone === v }],
-    columns: [
-      { key: "ns", label: tx("Namespace"), cls: "mono", render: (r) => ui.link("backups", r.ns, r.ns) },
-      { key: "p", label: tx("Protection"), sort: (r) => r.p.tone, render: (r) => ui.status(r.p.tone, r.p.text, { title: r.p.title }) },
-      { key: "last", label: tx("Last backup"), sort: (r) => r.latest?.created || "", render: (r) => ui.time(r.latest?.created, { none: tx("never") }) },
-      { key: "count", label: tx("Backups"), num: true, sort: (r) => r.e?.list?.length ?? -1, render: (r) => (r.e?.list ? num(r.e.list.length) : "–") },
-      { key: "enc", label: tx("Encrypted"), sort: (r) => !!r.latest?.key_id, render: (r) => (r.latest ? (r.latest.key_id ? ui.status("ok", tx("Yes"), { title: r.latest.key_id }) : ui.status("warn", tx("No"))) : "–") },
-      { key: "remote", label: tx("On remote"), sort: (r) => r.latest?.remote, render: (r) => (!remoteOn ? ui.health("na") : !r.latest ? "–" : r.latest.remote ? ui.status("ok", tx("Yes")) : ui.status("warn", tx("No"))) },
-      { key: "size", label: tx("Newest size"), num: true, optional: true, sort: (r) => r.latest?.bytes ?? -1, render: (r) => (r.latest?.bytes !== undefined && r.latest?.bytes !== null ? bytes(r.latest.bytes) : "–") },
-    ],
-  }),
-  more > 0 ? h("div", { class: "adm-table-bar" },
-    h("span", { class: "muted small", text: tx("Each check lists the backups of one namespace (and its remote copy), so they are checked {n} at a time.", { n: PROT_BATCH }) }),
-    h("span", { class: "spacer" }),
-    h("button", { type: "button", onclick: () => { PROT.checked += PROT_BATCH; renderAdmin(true); } }, txn("Check {n} more namespace", "Check {n} more namespaces", Math.min(PROT_BATCH, more)))) : null);
 
-  // One namespace: its backups and what can be done with them.
-  const selected = arg && known.has(arg) ? arg : arg || live[0]?.name || "";
-  let detail;
-  if (!selected) {
-    detail = ui.panel(tx("Backups"), {}, ui.empty({ kind: "none", title: tx("No namespaces"), text: tx("Namespaces appear here once they exist.") }));
-  } else {
-    const entry = await backupsOf(selected);
-    const pick = ui.select(all.map((n) => [n.name, n.state === "deleted" ? tx("{ns} (deleted)", { ns: n.name }) : n.name]), selected, { "aria-label": tx("Namespace"), class: "mono" });
-    if (!known.has(selected)) { pick.prepend(h("option", { value: selected, text: selected })); pick.value = selected; }
-    pick.addEventListener("change", () => go("backups", pick.value));
-    const nowBtn = h("button", { type: "button", class: "primary" }, tx("Back up now"));
-    nowBtn.addEventListener("click", once(nowBtn, () => backupNow(selected)));
-    const nsState = all.find((n) => n.name === selected)?.state;
-    const restoreBtn = h("button", { type: "button", disabled: !entry.list?.length, onclick: () => restoreDrawer(selected, entry.list, null, known) }, tx("Restore…"));
-    detail = ui.panel(tx("Backups of {ns}", { ns: selected }), { id: "prot-detail", actions: [pick, restoreBtn, nsState === "deleted" ? null : nowBtn].filter(Boolean) },
-      backupsTable(selected, entry, remoteOn, known),
-      h("p", { class: "muted small", text: tx("Without a replica, the data you can lose (RPO) is everything since the newest backup, plus what producers still hold in their queues.") }));
-  }
+  // The status strip: what needs action on this page, worst first.
+  const ofKind = (k) => sumRows.filter((r) => r.p.kind === k);
+  const openFirst = (rows) => ({ label: tx("Open {ns}", { ns: rows[0].ns }), run: () => openBackups(rows[0].ns) });
+  const noBackup = ofKind("none"); const stale = ofKind("stale"); const notUp = ofKind("remote");
+  const enabled = new Set((jobs || []).filter((j) => j.enabled && JOB_LABEL[j.kind]).map((j) => j.kind));
+  const failedJobs = (jobs || []).filter((j) => JOB_LABEL[j.kind] && j.status?.last_outcome === "failed");
+  const upload = o?.storage?.remote?.last_upload;
+  const uploadFailed = remoteOn && upload && upload.ok === false;
+  const items = [
+    uploadFailed ? { tone: "bad", title: tx("The last upload to the remote copy failed"), text: [upload.namespace, upload.error].filter(Boolean).join(": "),
+      action: { label: tx("Check the remote copy"), run: () => openBackups(arg, "remote") } } : null,
+    failedJobs.length ? { tone: "bad", title: txn("{n} protection job failed on its last run", "{n} protection jobs failed on their last run", failedJobs.length, { n: num(failedJobs.length) }),
+      text: fewNames(failedJobs.map((j) => `${JOB_LABEL[j.kind]} · ${j.namespace}`)), action: { label: tx("Open the schedule"), run: () => openBackups(arg, "schedule") } } : null,
+    noBackup.length ? { tone: "warn", title: txn("{n} namespace has no backup", "{n} namespaces have no backup", noBackup.length, { n: num(noBackup.length) }),
+      text: fewNames(noBackup.map((r) => r.ns)), action: openFirst(noBackup) } : null,
+    stale.length ? { tone: "warn", title: txn("{n} namespace has no backup from the last 48 h", "{n} namespaces have no backup from the last 48 h", stale.length, { n: num(stale.length) }),
+      text: fewNames(stale.map((r) => r.ns)), action: openFirst(stale) } : null,
+    notUp.length ? { tone: "warn", title: txn("{n} newest backup is not on the remote copy", "{n} newest backups are not on the remote copy", notUp.length, { n: num(notUp.length) }),
+      text: tx("The next backup of each namespace uploads it: {list}", { list: fewNames(notUp.map((r) => r.ns)) }), action: openFirst(notUp) } : null,
+    jobs && !enabled.has("backup") ? { tone: "warn", title: tx("No backup is scheduled"), text: tx("Backups are taken only when someone presses Back up now."),
+      action: { label: tx("Schedule backups"), run: () => scheduleDialog(names, "backup") } } : null,
+    jobs && !enabled.has("restore_test") ? { tone: "info", title: tx("No restore drill is scheduled"), text: tx("A restore drill proves that the newest backup can be restored and measures how long it takes."),
+      action: { label: tx("Schedule a drill"), run: () => scheduleDialog(names, "restore_test") } } : null,
+  ];
+  const strip = ui.attention(items, { ok: tx("Every namespace checked has a recent backup; backups and restore drills are scheduled.") });
 
-  const jobs = jobsRes.status === "fulfilled" ? jobsRes.value.jobs || [] : null;
-  return page(summary, detail, h("div", { class: "adm-cols-2" }, remotePanel(o), jobsPanel(jobs, live.map((n) => n.name))));
+  // A namespace given in the address opens its tab.
+  if (arg && arg !== PROT.lastArg) chooseTab(BK_TABS, "ns");
+  PROT.lastArg = arg || "";
+  const target = arg || names[0] || "";
+  const targetState = all.find((n) => n.name === target)?.state;
+  const canBackUp = !!target && known.has(target) && targetState !== "deleted";
+  const nowButton = (cls) => {
+    const b = h("button", { type: "button", class: cls, title: tx("Back up {ns}", { ns: target }) }, tx("Back up now"));
+    b.addEventListener("click", once(b, () => backupNow(target)));
+    return b;
+  };
+  // The one primary action: back up the namespace chosen in the address, or schedule backups.
+  const primary = arg && canBackUp ? nowButton("primary")
+    : h("button", { type: "button", class: "primary", onclick: () => scheduleDialog(names, "backup") }, tx("Schedule backups"));
+
+  const protectionTab = () => h("div", {},
+    ui.table({
+      id: "prot-summary", rows: sumRows, search: (r) => r.ns, pageSize: 25, caption: tx("Protection by namespace"),
+      rowLabel: (r) => tx("Backups of {ns}", { ns: r.ns }), onRow: (r) => openBackups(r.ns),
+      empty: { kind: "none", title: tx("No namespaces"), text: tx("Namespaces appear here once they exist.") },
+      filters: [{ key: "p", label: tx("Protection"), options: [["ok", tx("Protected")], ["warn", tx("Need attention")], ["unknown", tx("No information")]], test: (r, v) => r.p.tone === v }],
+      columns: [
+        { key: "ns", label: tx("Namespace"), cls: "mono", render: (r) => r.ns },
+        { key: "p", label: tx("Protection"), sort: (r) => RANK[r.p.tone] ?? 3, render: (r) => ui.status(r.p.tone, r.p.text, { title: r.p.title }) },
+        { key: "last", label: tx("Last backup"), sort: (r) => r.latest?.created || "", render: (r) => ui.time(r.latest?.created, { none: tx("never") }) },
+        { key: "count", label: tx("Backups"), num: true, sort: (r) => r.e?.list?.length ?? -1, render: (r) => (r.e?.list ? num(r.e.list.length) : "–") },
+        remoteOn ? { key: "remote", label: tx("On remote"), sort: (r) => r.latest?.remote, render: (r) => (!r.latest ? "–" : r.latest.remote ? ui.status("ok", tx("Yes")) : ui.status("warn", tx("No"))) } : null,
+        { key: "enc", label: tx("Encrypted"), optional: true, hidden: remoteOn, sort: (r) => !!r.latest?.key_id, render: (r) => (r.latest ? (r.latest.key_id ? ui.status("ok", tx("Yes"), { title: r.latest.key_id }) : ui.status("warn", tx("No"))) : "–") },
+        { key: "size", label: tx("Newest size"), num: true, optional: true, hidden: true, sort: (r) => r.latest?.bytes ?? -1, render: (r) => (r.latest?.bytes !== undefined && r.latest?.bytes !== null ? bytes(r.latest.bytes) : "–") },
+        { key: "actions", label: "", sort: false, cls: "actions", render: (r) => h("button", { type: "button", class: "small", onclick: () => openBackups(r.ns) }, tx("Open")) },
+      ].filter(Boolean),
+    }),
+    more > 0 ? h("div", { class: "adm-table-bar" },
+      h("span", { class: "muted small", title: tx("Each check lists the backups of one namespace (and its remote copy), so they are checked {n} at a time.", { n: PROT_BATCH }),
+        text: tx("Checked {n} of {total} namespaces", { n: checkedNs.length, total: live.length }) }),
+      h("span", { class: "spacer" }),
+      h("button", { type: "button", onclick: () => { PROT.checked += PROT_BATCH; renderAdmin(true); } }, txn("Check {n} more namespace", "Check {n} more namespaces", Math.min(PROT_BATCH, more), { n: Math.min(PROT_BATCH, more) }))) : null);
+
+  const namespaceTab = async () => {
+    if (!target) return ui.empty({ kind: "none", title: tx("No namespaces"), text: tx("Namespaces appear here once they exist.") });
+    const entry = await backupsOf(target);
+    const pick = ui.select(all.map((n) => [n.name, n.state === "deleted" ? tx("{ns} (deleted)", { ns: n.name }) : n.name]), target, { "aria-label": tx("Namespace"), class: "mono" });
+    if (!known.has(target)) { pick.prepend(h("option", { value: target, text: target })); pick.value = target; }
+    pick.addEventListener("change", () => openBackups(pick.value));
+    // Back up now is in the header when the address names the namespace; here otherwise.
+    return ui.panel("", { id: "prot-detail", actions: [pick, !arg && canBackUp ? nowButton("") : null].filter(Boolean) },
+      backupsTable(target, entry, remoteOn, known));
+  };
+
+  const scheduleCount = failedJobs.length + (jobs && !enabled.has("backup") ? 1 : 0);
+  return ui.page({ ...header, actions: [primary] }, strip,
+    ui.tabs({ id: BK_TABS, tabs: [
+      { key: "protection", label: tx("Protection"), count: sumRows.filter((r) => r.p.tone === "warn").length, tone: "warn", render: protectionTab },
+      { key: "ns", label: target ? tx("Backups of {ns}", { ns: target }) : tx("Backups"), render: namespaceTab },
+      { key: "remote", label: tx("Remote copy"), count: uploadFailed ? 1 : 0, tone: "bad", render: () => remotePanel(o) },
+      { key: "schedule", label: tx("Schedule"), count: scheduleCount, tone: failedJobs.length ? "bad" : "warn", render: () => jobsPanel(jobs, names) },
+    ] }));
 }
 
-ADMIN.section({ key: "backups", group: "protection", label: tx("Backup and recovery"), icon: "shield", hotkey: "b", render: renderBackups });
+ADMIN.section({ key: "backups", group: "protection", label: tx("Backup and recovery"), icon: "shield", hotkey: "b", render: renderBackups, badge: backupsBadge });
 
 // ------------------------------------------------------------------ security
 
@@ -912,65 +1010,109 @@ function settingText(key, v) {
   return num(v);
 }
 
-function securityMatrix(o, settings, audit, tokens) {
+/**
+ * The server's protection controls, computed from what it reports: { key, label, tone, chip, detail, fix?: { title, text, action } }.
+ * tone ok|warn|bad|info|unknown|off; a control that is not ok says what to do about it in `fix`.
+ */
+function securityControls(o, settings, audit, tokens) {
   const f = adm.me.features;
   const srv = o?.server || {};
   const enc = o?.storage?.encryption;
-  const unknown = (why) => [ui.health("unknown"), why];
-  const rows = [];
-  const add = (control, [state, detail], where) => rows.push({ control, state, detail, where });
+  const auditKey = sectionOf("activity", "audit");
+  const list = [];
+  const add = (key, label, tone, state, detail, fix) => list.push({ key, label, tone, chip: state instanceof Node ? state : ui.status(tone, state), detail, fix });
+  const unknown = (key, label, why) => add(key, label, "unknown", ui.health("unknown"), why);
   // Transport.
-  add(tx("Encryption in transit (TLS)"), "tls" in srv
-    ? srv.tls ? [ui.status("ok", tx("On")), tx("HTTPS with the certificate given at startup (TLS 1.2 or newer)")]
-      : srv.insecure_http_allowed ? [ui.status("bad", tx("Off")), tx("Plain HTTP on a listener other clients can reach: tokens and records cross the network readable")]
-        : [ui.status("warn", tx("Off")), tx("Plain HTTP, accepted only because the listener is on this machine (loopback)")]
-    : unknown(tx("This server does not report it")), "--cert");
-  add(tx("Plain HTTP on remote listeners"), "insecure_http_allowed" in srv
-    ? srv.insecure_http_allowed ? [ui.status("bad", tx("Allowed")), tx("--allow-insecure-http is set")] : [ui.status("ok", tx("Refused")), tx("A listener that other machines can reach must use HTTPS")]
-    : unknown(tx("This server does not report it")), "--allow-insecure-http");
+  if (!("tls" in srv)) unknown("tls", tx("Encryption in transit (TLS)"), tx("This server does not report it"));
+  else if (srv.tls) add("tls", tx("Encryption in transit (TLS)"), "ok", tx("On"), tx("HTTPS with the certificate given at startup (TLS 1.2 or newer)"));
+  else if (srv.insecure_http_allowed) {
+    add("tls", tx("Encryption in transit (TLS)"), "bad", tx("Off"), tx("Plain HTTP on a listener other clients can reach: tokens and records cross the network readable"),
+      { title: tx("Serve over HTTPS"), text: tx("Start the server with --cert and remove --allow-insecure-http."), action: { label: tx("Startup options"), run: () => { chooseTab(SEC_TABS, "startup"); renderAdmin(true); } } });
+  } else add("tls", tx("Encryption in transit (TLS)"), "info", tx("Off"), tx("Plain HTTP, accepted only because the listener is on this machine (loopback)"));
   // Identity.
   const active = (tokens || []).filter((t) => t.state === "active");
-  add(tx("Token authentication"), [ui.status("ok", tx("Always on")), tokens
+  add("auth", tx("Token authentication"), "ok", tx("Always on"), tokens
     ? tx("{n} active tokens; managed tokens are stored only as SHA-256 hashes", { n: num(active.length) })
-    : tx("Every request needs a bearer token; managed tokens are stored only as SHA-256 hashes")], tx("Access"));
+    : tx("Every request needs a bearer token; managed tokens are stored only as SHA-256 hashes"));
+  if (!tokens) unknown("expiry", tx("Administrator tokens expire"), tx("The token list could not be read"));
+  else {
+    const forever = active.filter((t) => t.source === "managed" && !t.expires && t.scopes?.includes("admin"));
+    if (forever.length) {
+      add("expiry", tx("Administrator tokens expire"), "warn", txn("{n} never expires", "{n} never expire", forever.length, { n: num(forever.length) }), fewNames(forever.map((t) => t.id)),
+        { title: tx("Replace them with tokens that expire"), text: tx("Create a replacement with an expiry, move its clients, then revoke the old token."), action: { label: tx("Open Access"), section: "access" } });
+    } else add("expiry", tx("Administrator tokens expire"), "ok", tx("Yes"), tx("Every managed administrator token has an expiry"));
+  }
   // Audit.
-  if (audit) {
-    const bad = (audit.dropped || 0) > 0 || (audit.tampered || 0) > 0;
-    add(tx("Audit log"), [bad ? ui.status("bad", tx("Attention")) : ui.status("ok", tx("On")),
-      [tx("Each entry carries a checksum; entries that no longer match it are reported as tampered."),
-        tx("Dropped events: {n}", { n: num(audit.dropped || 0) }),
-        "tampered" in audit ? tx("Mismatching entries in the newest file read: {n}", { n: num(audit.tampered || 0) }) : null].filter(Boolean).join(" ")], tx("Data directory"));
-  } else add(tx("Audit log"), unknown(tx("The audit log could not be read")), tx("Data directory"));
+  const auditAction = auditKey ? { label: tx("Open the audit log"), section: auditKey } : null;
+  if (!audit) unknown("audit", tx("Audit log"), tx("The audit log could not be read"));
+  else if (audit.tampered > 0 || audit.dropped > 0) {
+    const tampered = audit.tampered > 0;
+    add("audit", tx("Audit log"), tampered ? "bad" : "warn", tx("Attention"),
+      [tx("Dropped events: {n}", { n: num(audit.dropped || 0) }), "tampered" in audit ? tx("Mismatching entries in the newest file read: {n}", { n: num(audit.tampered || 0) }) : null].filter(Boolean).join(" · "),
+      tampered ? { title: tx("Audit entries do not match their checksum"), text: tx("Someone or something changed the audit files. Keep a copy and investigate."), action: auditAction }
+        : { title: tx("Audit events were dropped"), text: tx("The audit log could not keep up or could not be written. Check the free disk of the data directory."), action: auditAction });
+  } else add("audit", tx("Audit log"), "ok", tx("On"), tx("Each entry carries a checksum; entries that no longer match it are reported as tampered."));
   // Data at rest.
-  add(tx("Backup and archive encryption"), f.encrypted_backups
-    ? [ui.status("ok", tx("On")), `XChaCha20-Poly1305${enc?.key_id ? " · " + tx("key {id}", { id: enc.key_id }) : ""}${enc?.keys > 1 ? " · " + txn("{n} older key for reading", "{n} older keys for reading", enc.keys - 1) : ""}`]
-    : [ui.status("warn", tx("Off")), f.backups ? tx("Backups and archives are written unencrypted") : tx("No backups are configured either")], "--encryption-key-file");
-  add(tx("Encryption of live data"), [ui.health("unimplemented", tx("Not encrypted")), tx("Segments and indexes in the data directory are stored unencrypted: protect them with disk encryption and file permissions.")], tx("Operating system"));
-  add(tx("Copy off this machine"), f.remote_backups
-    ? [ui.status("ok", tx("On")), o?.storage?.remote?.target ? h("span", { class: "mono", text: o.storage.remote.target }) : tx("S3-compatible storage")]
-    : [ui.status("warn", tx("Off")), tx("A disk or machine loss also loses the backups")], "--remote-backup");
-  add(tx("Only namespaces created by an administrator"), settings
-    ? settings.require_explicit_namespaces ? [ui.status("ok", tx("On")), tx("Records for unknown namespaces are refused")] : [ui.status("info", tx("Off")), tx("Any token with ingest on * creates a namespace by sending to it")]
-    : unknown(tx("The settings could not be read")), tx("Settings below"));
-  add(tx("Anonymous metrics (/metrics)"), unknown(tx("The server does not report whether --metrics-anonymous is set")), "--metrics-anonymous");
-
-  return { rows, recs: recommendations({ srv, f, audit, settings, tokens: active }) };
+  const backupsKey = sectionOf("backups");
+  if (f.backups) add("backups", tx("Backups"), "ok", tx("On"), backupsKey ? ui.link(backupsKey, "", tx("Backup and recovery")) : null);
+  else add("backups", tx("Backups"), "warn", tx("Off"), tx("Not configured"), { title: tx("Configure backups"), text: tx("Without --backup-dir, a lost disk loses the data.") });
+  if (f.encrypted_backups) {
+    add("encryption", tx("Backup and archive encryption"), "ok", tx("On"),
+      `XChaCha20-Poly1305${enc?.key_id ? " · " + tx("key {id}", { id: enc.key_id }) : ""}${enc?.keys > 1 ? " · " + txn("{n} older key for reading", "{n} older keys for reading", enc.keys - 1) : ""}`);
+  } else if (!f.backups) add("encryption", tx("Backup and archive encryption"), "off", tx("Off"), tx("No backups are configured either"));
+  else {
+    add("encryption", tx("Backup and archive encryption"), "warn", tx("Off"), tx("Backups and archives are written unencrypted"),
+      { title: tx("Encrypt backups and archives"), text: tx("Create a key with latticelog-server keygen and start with --encryption-key-file.") });
+  }
+  add("live", tx("Encryption of live data"), "info", ui.health("unimplemented", tx("Not encrypted")), tx("Live data is not encrypted by LatticeLog."),
+    { title: tx("Encrypt the disk of the data directory"), text: tx("Segments and indexes in the data directory are stored unencrypted: protect them with disk encryption and file permissions.") });
+  if (f.remote_backups) add("remote", tx("Copy off this machine"), "ok", tx("On"), o?.storage?.remote?.target ? h("span", { class: "mono", text: o.storage.remote.target }) : tx("S3-compatible storage"));
+  else if (!f.backups) add("remote", tx("Copy off this machine"), "off", tx("Off"), tx("No backups are configured either"));
+  else {
+    add("remote", tx("Copy off this machine"), "warn", tx("Off"), tx("A disk or machine loss also loses the backups"),
+      { title: tx("Keep a copy off this machine"), text: tx("Start the server with --remote-backup to upload every verified backup.") });
+  }
+  // Namespaces.
+  if (!settings) unknown("explicit", tx("Only namespaces created by an administrator"), tx("The settings could not be read"));
+  else if (settings.require_explicit_namespaces) add("explicit", tx("Only namespaces created by an administrator"), "ok", tx("On"), tx("Records for unknown namespaces are refused"));
+  else {
+    add("explicit", tx("Only namespaces created by an administrator"), "info", tx("Off"), tx("Any token with ingest on * creates a namespace by sending to it"),
+      { title: tx("Consider accepting records only for namespaces created here"), text: tx("A misconfigured producer otherwise creates namespaces by mistake."),
+        action: adm.me.global ? { label: tx("Open the settings"), run: () => { chooseTab(SEC_TABS, "settings"); renderAdmin(true); } } : null });
+  }
+  unknown("metrics", tx("Anonymous metrics (/metrics)"), tx("The server does not report whether --metrics-anonymous is set"));
+  const RANK = { bad: 0, warn: 1, info: 2, unknown: 3, off: 4, ok: 5 };
+  return list.sort((a, b) => RANK[a.tone] - RANK[b.tone]);
 }
 
-function recommendations({ srv, f, audit, settings, tokens }) {
-  const recs = [];
-  const add = (sev, msg, why) => recs.push({ sev, msg, why });
-  if (srv.tls === false && srv.insecure_http_allowed) add("critical", tx("Serve over HTTPS"), tx("Tokens and records travel readable on the network. Start the server with --cert and remove --allow-insecure-http."));
-  if (audit?.tampered > 0) add("critical", tx("Audit entries do not match their checksum"), tx("Someone or something changed the audit files. Keep a copy and investigate."));
-  if (audit?.dropped > 0) add("warning", tx("Audit events were dropped"), tx("The audit log could not keep up or could not be written. Check the free disk of the data directory."));
-  if (!f.backups) add("warning", tx("Configure backups"), tx("Without --backup-dir, a lost disk loses the data."));
-  else if (!f.encrypted_backups) add("warning", tx("Encrypt backups and archives"), tx("Create a key with latticelog-server keygen and start with --encryption-key-file."));
-  if (f.backups && !f.remote_backups) add("info", tx("Keep a copy off this machine"), tx("Start the server with --remote-backup to upload every verified backup."));
-  const forever = tokens.filter((t) => t.source === "managed" && !t.expires && t.scopes?.includes("admin"));
-  if (forever.length) add("warning", txn("{n} administrator token never expires", "{n} administrator tokens never expire", forever.length), tx("Rotate them into tokens with an expiry; a leaked secret otherwise works forever."));
-  if (settings && !settings.require_explicit_namespaces) add("info", tx("Consider accepting records only for namespaces created here"), tx("A misconfigured producer otherwise creates namespaces by mistake."));
-  add("info", tx("Encrypt the disk of the data directory"), tx("Live data is not encrypted by LatticeLog."));
-  return recs;
+/** A control's fix: what to do, why, and the one action that leads there. */
+function fixCell(c) {
+  if (!c.fix) return h("span", { class: "muted", text: "–" });
+  const a = c.fix.action;
+  return h("div", {}, h("strong", { text: c.fix.title }), h("span", { class: "sub", text: c.fix.text }),
+    a ? (a.section ? ui.link(a.section, a.arg || "", a.label) : h("button", { type: "button", class: "small", onclick: a.run }, a.label)) : null);
+}
+
+function controlsTable(rows, withFix) {
+  return h("div", { class: "adm-scroll" }, h("table", { class: "adm-grid-table adm-matrix" },
+    h("caption", { class: "sr-only", text: tx("Protection controls") }),
+    h("thead", {}, h("tr", {}, ...[tx("Control"), tx("State"), withFix ? tx("What to do") : null].filter(Boolean).map((t) => h("th", { scope: "col", text: t })))),
+    h("tbody", {}, ...rows.map((c) => h("tr", {}, h("td", { text: c.label }),
+      h("td", { class: "wrap" }, c.chip, c.detail ? h("span", { class: "sub" }, c.detail instanceof Node ? c.detail : String(c.detail)) : null),
+      withFix ? h("td", { class: "wrap" }, fixCell(c)) : null)))));
+}
+
+/** The menu badge: controls in a bad state (whole server only), refreshed at most once a minute. */
+function securityBadge() {
+  if (!adm.me?.global) return null;
+  if (!PROT.secBusy && Date.now() - PROT.secAt > BADGE_MS && adm.section !== "security") {
+    PROT.secBusy = true;
+    Promise.allSettled([adminApi("GET", "/v1/admin/overview"), adminApi("GET", "/v1/admin/audit", { limit: 1 })]).then(([ov, au]) => {
+      if (ov.status === "fulfilled") PROT.secBad = securityControls(ov.value, null, au.status === "fulfilled" ? au.value : null, null).filter((c) => c.tone === "bad").length;
+    }).finally(() => { PROT.secAt = Date.now(); PROT.secBusy = false; drawNav(); });
+  }
+  const n = PROT.secBad;
+  return n ? { n, tone: "bad", title: txn("{n} security control is in a bad state", "{n} security controls are in a bad state", n, { n: num(n) }) } : null;
 }
 
 const STARTUP_ONLY = [
@@ -1053,27 +1195,30 @@ async function renderSecurity() {
     adminApi("GET", "/v1/admin/audit", { limit: 1 }), adminApi("GET", "/v1/admin/tokens")]);
   const val = (r) => (r.status === "fulfilled" ? r.value : null);
   const o = val(ov); const settings = val(st); const audit = val(au); const tokens = val(tk)?.tokens || null;
-  const { rows, recs } = securityMatrix(o, settings, audit, tokens);
+  const controls = securityControls(o, settings, audit, tokens);
+  const bad = controls.filter((c) => c.tone === "bad");
+  const warn = controls.filter((c) => c.tone === "warn");
+  if (adm.me.global && o) { PROT.secBad = bad.length; PROT.secAt = Date.now(); }
+  const open = controls.filter((c) => c.tone !== "ok");
+  const fine = controls.filter((c) => c.tone === "ok");
+  const strip = ui.attention([...bad, ...warn].map((c) => ({ tone: c.tone, title: c.label, text: c.fix?.title, action: c.fix?.action || null })),
+    { ok: tx("Transport, tokens, audit log, backups and their encryption were checked.") });
   const auditKey = sectionOf("activity", "audit");
-  const matrix = h("div", { class: "adm-scroll" }, h("table", { class: "adm-grid-table adm-matrix" },
-    h("caption", { class: "sr-only", text: tx("Protection controls") }),
-    h("thead", {}, h("tr", {}, ...[tx("Control"), tx("State"), tx("Detail"), tx("Set with")].map((t) => h("th", { scope: "col", text: t })))),
-    h("tbody", {}, ...rows.map((r) => h("tr", {}, h("td", { text: r.control }), h("td", {}, r.state), h("td", { class: "wrap" }, r.detail instanceof Node ? r.detail : String(r.detail ?? "")),
-      h("td", { class: r.where.startsWith("--") ? "mono" : "" }, r.where))))));
-  const SEV_ICON = { critical: "bad", warning: "warn", info: "info" };
-  const recList = h("div", { class: "adm-alerts", role: "list" }, ...recs.map((r) => h("div", { class: `adm-alert sev-${r.sev}`, role: "listitem" },
-    icon(SEV_ICON[r.sev], r.sev === "critical" ? tx("Critical") : r.sev === "warning" ? tx("Warning") : tx("Information")),
-    h("span", { class: "msg", text: r.msg }), h("span", {}), h("p", { class: "why", text: r.why }))));
   return ui.page({ title: tx("Security"), scope: adm.me.global ? "server" : "mine",
-    intro: tx("Which protections this server has on, computed from what it reports. Startup options change only with a restart.") },
-  ui.panel(tx("Protection controls"), { actions: auditKey ? [ui.link(auditKey, "", tx("Open the audit log"))] : [] }, matrix),
-  ui.panel(tx("Recommendations"), { note: tx("From the state above; nothing else is assumed") }, recList),
-  settingsPanel(settings),
-  ui.panel(tx("Set only at startup"), { note: tx("Not editable here: change the command line or environment and restart") },
-    ui.kv(STARTUP_ONLY.map(([flag, what]) => [what, codeText(flag)]))));
+    intro: tx("Which protections this server has on, computed from what it reports."),
+    more: tx("Startup options change only with a restart.") },
+  strip,
+  ui.tabs({ id: SEC_TABS, tabs: [
+    { key: "controls", label: tx("Controls"), count: bad.length + warn.length, tone: bad.length ? "bad" : "warn", render: () => ui.panel("", { actions: auditKey ? [ui.link(auditKey, "", tx("Open the audit log"))] : [] },
+      open.length ? controlsTable(open, true) : null,
+      fine.length ? ui.fold(txn("{n} control in order", "{n} controls in order", fine.length, { n: num(fine.length) }), controlsTable(fine, false)) : null) },
+    { key: "settings", label: tx("Settings"), render: () => settingsPanel(settings) },
+    { key: "startup", label: tx("Startup options"), render: () => ui.panel(tx("Set only at startup"), { note: tx("Not editable here: change the command line or environment and restart") },
+      ui.kv(STARTUP_ONLY.map(([flag, what]) => [what, codeText(flag)]))) },
+  ] }));
 }
 
-ADMIN.section({ key: "security", group: "protection", label: tx("Security"), icon: "lock", hotkey: "y", render: renderSecurity });
+ADMIN.section({ key: "security", group: "protection", label: tx("Security"), icon: "lock", hotkey: "y", render: renderSecurity, badge: securityBadge });
 
 // ------------------------------------------------------------------ access
 
@@ -1129,10 +1274,13 @@ function chipInput({ values, suggestions = [], validate, placeholder, label, onc
   return wrap;
 }
 
-function createTokenDrawer(namespaces) {
+/** The create form; `from` (a token) fills it with that token's access, to replace it with a new token that expires. */
+function createTokenDrawer(namespaces, from = null) {
   const me = adm.me;
   const anyProducer = (me.producers || ["*"]).includes("*");
-  const st = { profile: "ingest", scopes: new Set(["ingest"]), expiry: "90d" };
+  const st = from
+    ? { profile: "custom", scopes: new Set((from.scopes || []).filter((s) => s !== "replicate" && me.scopes.includes(s))), expiry: "90d" }
+    : { profile: "ingest", scopes: new Set(["ingest"]), expiry: "90d" };
   const scopeBoxes = ["read", "ingest", "admin"].map((s) => {
     const c = ui.check(s, st.scopes.has(s), { disabled: !me.scopes.includes(s) });
     c.input.addEventListener("change", () => { if (c.input.checked) st.scopes.add(s); else st.scopes.delete(s); st.profile = "custom"; profiles.forEach((p) => { p.input.checked = p.input.value === "custom"; }); preview(); });
@@ -1147,18 +1295,19 @@ function createTokenDrawer(namespaces) {
   }));
   const nsSuggest = me.global ? [...namespaces, "*"] : me.namespaces.filter((n) => n !== "*");
   const nsErr = h("span", { class: "field-error", role: "alert" });
-  const nsChips = chipInput({ values: !me.global && me.namespaces.length === 1 ? [me.namespaces[0]] : [], suggestions: nsSuggest, label: tx("Add a namespace"), placeholder: "acme/web/prod",
+  const nsStart = from ? (from.namespaces || []).filter((n) => me.global || (n !== "*" && me.namespaces.includes(n))) : !me.global && me.namespaces.length === 1 ? [me.namespaces[0]] : [];
+  const nsChips = chipInput({ values: nsStart, suggestions: nsSuggest, label: tx("Add a namespace"), placeholder: "acme/web/prod",
     validate: (v) => (v === "*" ? (me.global ? "" : tx("Only an administrator of every namespace can grant *"))
       : !validNs(v) ? tx("Not a valid namespace name") : !me.global && !me.namespaces.includes(v) ? tx("Your token cannot grant {ns}", { ns: v }) : ""),
     onchange: () => preview() });
   nsChips.onerror = (e) => { nsErr.textContent = e; };
   const starWarn = ui.notice("warn", tx("Every namespace"), tx("* reaches every namespace, including ones created later, and with admin it can manage the whole server. Prefer listing namespaces."));
   const prodErr = h("span", { class: "field-error", role: "alert" });
-  const prodChips = chipInput({ values: [], suggestions: anyProducer ? [] : me.producers, label: tx("Add a producer"), placeholder: "web-01",
+  const prodChips = chipInput({ values: from ? (from.producers || []).filter((p) => p !== "*") : [], suggestions: anyProducer ? [] : me.producers, label: tx("Add a producer"), placeholder: "web-01",
     validate: (v) => (v.length > 128 ? tx("At most 128 characters") : !anyProducer && !me.producers.some((p) => p.toLowerCase() === v.toLowerCase()) ? tx("Your token cannot grant this producer") : ""),
     onchange: () => preview() });
   prodChips.onerror = (e) => { prodErr.textContent = e; };
-  const rate = ui.input({ type: "number", min: "0", step: "any", placeholder: tx("unlimited") });
+  const rate = ui.input({ type: "number", min: "0", step: "any", placeholder: tx("unlimited"), value: from?.records_per_second > 0 ? String(from.records_per_second) : "" });
   const rateField = ui.field(tx("Records per second"), rate, { hint: tx("Empty or 0: no limit. A rate-limited token can only grant a lower, non-zero rate.") });
   rate.addEventListener("input", () => preview());
   // A token that expires cannot grant a longer lifetime than its own.
@@ -1167,7 +1316,7 @@ function createTokenDrawer(namespaces) {
   if (!expiries.some(([v]) => v === st.expiry)) st.expiry = expiries[0]?.[0] || "";
   const neverWarn = ui.notice("warn", tx("This token never expires"), tx("A leaked secret keeps working until someone revokes it. Prefer an expiry and rotate before it."));
   const expiry = ui.segmented(expiries, st.expiry, (v) => { st.expiry = v; preview(); }, tx("Expires"));
-  const descr = ui.input({ maxlength: "200", placeholder: tx("What uses it, e.g. checkout service in production") });
+  const descr = ui.input({ maxlength: "200", placeholder: tx("What uses it, e.g. checkout service in production"), value: from?.description || "" });
   const descrField = ui.field(tx("Description"), descr, { hint: tx("Up to 200 characters. Shown in this list and the audit log.") });
   descr.addEventListener("input", () => preview());
   const sentence = h("p", { "aria-live": "polite" });
@@ -1190,7 +1339,8 @@ function createTokenDrawer(namespaces) {
   }
 
   const create = h("button", { type: "button", class: "primary" }, tx("Create token"));
-  const d = ui.drawer(tx("Create a token"), h("div", { class: "adm-form" },
+  const d = ui.drawer(from ? tx("Replace {id}", { id: from.id }) : tx("Create a token"), h("div", { class: "adm-form" },
+    from ? ui.notice("info", tx("Same access as {id}", { id: from.id }), tx("Give the new token an expiry, move the clients of {id} to it, then revoke {id}.", { id: from.id })) : null,
     fieldset(tx("Profile"), ...profiles),
     fieldset(tx("Scopes"), h("div", { class: "adm-chips" }, ...scopeBoxes)),
     fieldset(tx("Namespaces"), nsChips, nsErr, starWarn,
@@ -1322,6 +1472,13 @@ const tokenState = (t) => ui.status(STATE_TONE[t.state] || "unknown", t.state ==
 const lastUsedCell = (t, since) => (t.last_used ? ui.time(t.last_used)
   : h("span", { class: "muted", title: since ? tx("Use is tracked in memory since the server started ({when})", { when: fmtFull(toMs(since)) }) : null, text: tx("not since start") }));
 
+/** What a token reaches in a few words: "read · ingest on 2 namespaces". */
+function accessText(t) {
+  const ns = t.namespaces || [];
+  const where = ns.includes("*") ? tx("every namespace") : ns.length === 1 ? ns[0] : txn("{n} namespace", "{n} namespaces", ns.length, { n: num(ns.length) });
+  return tx("{scopes} on {where}", { scopes: (t.scopes || []).join(" · "), where });
+}
+
 async function renderAccess() {
   const [tkRes, nsRes] = await Promise.allSettled([adminApi("GET", "/v1/admin/tokens"), adminApi("GET", "/v1/admin/namespaces")]);
   if (tkRes.status === "rejected") throw tkRes.reason;
@@ -1331,51 +1488,76 @@ async function renderAccess() {
   const hasLastUsed = tokens.some((t) => "last_used" in t);
   const active = tokens.filter((t) => t.state === "active");
   const soon = tokens.filter(expiresSoon);
-  const forever = active.filter((t) => t.source === "managed" && !t.expires);
-  const fileN = tokens.filter((t) => t.source === "file").length;
-  const createBtn = h("button", { type: "button", class: "primary", onclick: () => createTokenDrawer(namespaces) }, icon("plus"), " ", tx("Create token"));
+  const forever = active.filter((t) => t.source === "managed" && !t.expires && t.scopes?.includes("admin"));
+  const unused = hasLastUsed ? active.filter((t) => !t.last_used) : [];
+  const replace = (t) => ({ label: tx("Create a replacement…"), run: () => createTokenDrawer(namespaces, t) });
+  const sinceText = since ? fmtFull(toMs(since)) : "";
+
+  // The status strip: tokens about to stop, administrator tokens that never stop, tokens nobody used.
+  const items = [];
+  if (soon.length <= 3) {
+    for (const t of soon) items.push({ tone: "warn", title: tx("{id} expires {when}", { id: t.id, when: ui.time(t.expires).textContent }),
+      text: tx("Rotation keeps the expiry: create a replacement and move its clients."), action: replace(t) });
+  } else {
+    items.push({ tone: "warn", title: txn("{n} token expires within 7 days", "{n} tokens expire within 7 days", soon.length, { n: num(soon.length) }), text: fewNames(soon.map((t) => t.id)) });
+  }
+  if (forever.length <= 3) {
+    for (const t of forever) items.push({ tone: "warn", title: tx("{id} administers and never expires", { id: t.id }),
+      text: tx("Create a replacement with an expiry, move its clients, then revoke the old token."), action: replace(t) });
+  } else {
+    items.push({ tone: "warn", title: txn("{n} administrator token never expires", "{n} administrator tokens never expire", forever.length, { n: num(forever.length) }),
+      text: `${fewNames(forever.map((t) => t.id))} · ${tx("Create a replacement with an expiry, move its clients, then revoke the old token.")}` });
+  }
+  if (unused.length) {
+    items.push({ tone: "info", title: txn("{n} token not used since the server started", "{n} tokens not used since the server started", unused.length, { n: num(unused.length) }),
+      text: fewNames(unused.map((t) => t.id)) });
+  }
 
   const columns = [
     { key: "id", label: tx("Token"), cls: "mono", render: (t) => t.id },
-    { key: "description", label: tx("Description"), cls: "wrap", render: (t) => (t.source === "file" ? h("span", { class: "muted", text: tx("Defined in the tokens file; change it there.") }) : t.description ? h("span", { class: "truncate", title: t.description, text: t.description }) : "–") },
-    { key: "scopes", label: tx("Scopes"), sort: (t) => (t.scopes || []).join(","), render: (t) => (t.scopes || []).join(", ") },
-    { key: "namespaces", label: tx("Namespaces"), cls: "mono", sort: (t) => (t.namespaces || []).join(","), render: (t) => { const s = (t.namespaces || []).join(", "); return h("span", { class: "truncate", title: s, text: s }); } },
-    { key: "producers", label: tx("Producers"), cls: "mono", optional: true, sort: (t) => (t.producers || []).join(","), render: (t) => { const s = (t.producers || []).join(", "); return h("span", { class: "truncate", title: s, text: s }); } },
-    { key: "rate", label: tx("Rate"), num: true, optional: true, sort: (t) => t.records_per_second || Infinity, render: (t) => (t.records_per_second > 0 ? num(t.records_per_second) : tx("unlimited")) },
+    { key: "description", label: tx("Description"), render: (t) => (t.source === "file"
+      ? h("span", { class: "muted", title: tx("Defined in the tokens file; change it there."), text: tx("tokens file") })
+      : t.description ? h("span", { class: "truncate", title: t.description, text: t.description }) : "–") },
+    { key: "access", label: tx("Access"), sort: (t) => accessText(t), render: (t) => h("span", { class: "truncate", title: `${(t.scopes || []).join(", ")} · ${(t.namespaces || []).join(", ")}`, text: accessText(t) }) },
     { key: "state", label: tx("State"), render: tokenState },
-    { key: "source", label: tx("Source"), optional: true, render: (t) => (t.source === "file" ? tx("tokens file") : tx("managed")) },
-    { key: "created", label: tx("Created"), optional: true, sort: (t) => t.created || "", render: (t) => ui.time(t.created) },
     { key: "expires", label: tx("Expires"), sort: (t) => (t.expires ? toMs(t.expires) : Infinity), render: (t) => (t.source === "file" ? "–" : !t.expires ? tx("never")
-      : expiresSoon(t) ? h("span", {}, ui.status("warn", tx("soon")), " ", ui.time(t.expires)) : ui.time(t.expires)) },
+      : expiresSoon(t) ? ui.status("warn", ui.time(t.expires).textContent, { title: fmtFull(toMs(t.expires)) }) : ui.time(t.expires)) },
     hasLastUsed ? { key: "last_used", label: tx("Last used"), sort: (t) => t.last_used || "", render: (t) => lastUsedCell(t, since) } : null,
+    { key: "producers", label: tx("Producers"), cls: "mono", optional: true, hidden: true, sort: (t) => (t.producers || []).join(","), render: (t) => { const s = (t.producers || []).join(", "); return h("span", { class: "truncate", title: s, text: s }); } },
+    { key: "rate", label: tx("Rate"), num: true, optional: true, hidden: true, sort: (t) => t.records_per_second || Infinity, render: (t) => (t.records_per_second > 0 ? num(t.records_per_second) : tx("unlimited")) },
+    { key: "source", label: tx("Source"), optional: true, hidden: true, render: (t) => (t.source === "file" ? tx("tokens file") : tx("managed")) },
+    { key: "created", label: tx("Created"), optional: true, hidden: true, sort: (t) => t.created || "", render: (t) => ui.time(t.created) },
     { key: "created_by", label: tx("Created by"), cls: "mono", optional: true, hidden: true, render: (t) => t.created_by || "–" },
     { key: "rotated_from", label: tx("Rotated from"), cls: "mono", optional: true, hidden: true, render: (t) => t.rotated_from || "–" },
-    { key: "actions", label: "", sort: false, cls: "actions", render: (t) => (t.source === "file"
-      ? h("span", { class: "muted small", title: tx("Change it in the tokens file and restart"), text: tx("read only") })
-      : t.state === "active" ? [h("button", { type: "button", class: "small", onclick: () => rotateDialog(t) }, tx("Rotate…")),
-        h("button", { type: "button", class: "small danger", onclick: () => revokeToken(t) }, tx("Revoke…"))] : "") },
+    { key: "actions", label: "", sort: false, cls: "actions", render: (t) => {
+      const managedActive = t.source !== "file" && t.state === "active";
+      return [managedActive ? h("button", { type: "button", class: "small", onclick: () => rotateDialog(t) }, tx("Rotate…")) : null,
+        ui.menu([
+          managedActive ? { label: tx("Revoke…"), danger: true, run: () => revokeToken(t) }
+            : t.source === "file" ? { label: tx("Revoke…"), danger: true, disabled: tx("Change it in the tokens file and restart"), run: () => {} } : null,
+          { label: tx("Details"), run: () => tokenDrawer(t, since) },
+        ])].filter(Boolean);
+    } },
   ].filter(Boolean);
 
+  const createBtn = h("button", { type: "button", class: "primary", onclick: () => createTokenDrawer(namespaces) }, icon("plus"), " ", tx("Create token"));
   return ui.page({ title: tx("Access"), scope: adm.me.global ? "server" : "mine", actions: [createBtn],
-    intro: tx("Managed tokens are stored as SHA-256 hashes; the secret is shown only when it is issued or rotated. A token never grants more than the token that created it.") },
-  ui.stats(
-    ui.stat(tx("Active tokens"), num(active.length), { sub: txn("{n} with admin", "{n} with admin", active.filter((t) => t.scopes?.includes("admin")).length) }),
-    ui.stat(tx("Expire within 7 days"), num(soon.length), { tone: soon.length ? "warn" : undefined, sub: tx("rotate them before they stop") }),
-    ui.stat(tx("Never expire"), num(forever.length), { tone: forever.length ? "warn" : undefined, sub: tx("managed, active") }),
-    adm.me.global ? ui.stat(tx("From the tokens file"), num(fileN), { sub: tx("read only here") }) : null,
-    ui.stat(tx("Your token"), h("span", { class: "mono", text: adm.me.id }), { sub: `${adm.me.scopes.join(", ")} · ${adm.me.global ? tx("every namespace") : adm.me.namespaces.join(", ")}` })),
-  ui.panel(tx("Tokens"), { note: hasLastUsed && since ? tx("Last use is tracked in memory since {when}", { when: fmtFull(toMs(since)) }) : null },
-    ui.table({
-      id: "prot-tokens", rows: tokens, columns, pageSize: 25, caption: tx("Tokens"),
-      search: (t) => [t.id, t.description, t.note, ...(t.namespaces || []), ...(t.producers || []), t.created_by].filter(Boolean).join(" "),
-      rowLabel: (t) => tx("Token {id}", { id: t.id }), onRow: (t) => tokenDrawer(t, since),
-      empty: { kind: "none", title: tx("No tokens you can see"), text: tx("Create one with Create token.") },
-      filters: [
-        { key: "state", label: tx("State"), options: [["active", tx("active")], ["expired", tx("expired")], ["revoked", tx("revoked")]], test: (t, v) => t.state === v },
-        { key: "source", label: tx("Source"), options: [["managed", tx("managed")], ["file", tx("tokens file")]], test: (t, v) => t.source === v },
-        { key: "scope", label: tx("Scope"), options: [["read", "read"], ["ingest", "ingest"], ["admin", "admin"], ["replicate", "replicate"]], test: (t, v) => (t.scopes || []).includes(v) },
-      ],
-    })));
+    intro: tx("Tokens grant read, ingest or admin on namespaces; a token never grants more than the token that created it."),
+    more: [tx("Managed tokens are stored as SHA-256 hashes; the secret is shown only when it is issued or rotated."),
+      hasLastUsed && since ? tx("Last use is tracked in memory since {when}", { when: sinceText }) : null,
+      tx("Your token: {id} ({scopes}) on {where}", { id: adm.me.id, scopes: adm.me.scopes.join(", "), where: adm.me.global ? tx("every namespace") : adm.me.namespaces.join(", ") })].filter(Boolean) },
+  ui.attention(items, { ok: tx("No token expires within 7 days and every administrator token expires.") }),
+  ui.table({
+    id: "prot-tokens", rows: tokens, columns, pageSize: 25, caption: tx("Tokens"),
+    search: (t) => [t.id, t.description, t.note, ...(t.scopes || []), ...(t.namespaces || []), ...(t.producers || []), t.created_by].filter(Boolean).join(" "),
+    rowLabel: (t) => tx("Token {id}", { id: t.id }), onRow: (t) => tokenDrawer(t, since),
+    empty: { kind: "none", title: tx("No tokens you can see"), text: tx("Create one with Create token.") },
+    filters: [
+      { key: "state", label: tx("State"), options: [["active", tx("active")], ["expired", tx("expired")], ["revoked", tx("revoked")]], test: (t, v) => t.state === v },
+      { key: "source", label: tx("Source"), options: [["managed", tx("managed")], ["file", tx("tokens file")]], test: (t, v) => t.source === v },
+      { key: "scope", label: tx("Scope"), options: [["read", "read"], ["ingest", "ingest"], ["admin", "admin"], ["replicate", "replicate"]], test: (t, v) => (t.scopes || []).includes(v) },
+    ],
+  }));
 }
 
 ADMIN.section({ key: "access", group: "protection", label: tx("Access"), icon: "key", hotkey: "a", render: renderAccess, badge: accessBadge });

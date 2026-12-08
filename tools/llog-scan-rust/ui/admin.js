@@ -11,7 +11,13 @@
 // - Secrets are shown once and never stored (no storage, no URL, no log).
 //
 // Component contract (used by the section modules):
-//   ui.page({ title, scope, intro, actions }, ...children)        page header with breadcrumb and scope
+//   ui.page({ title, scope, intro, more, actions }, ...children)  page header; intro is ONE sentence, more = longer help folded
+//   ui.attention(items, { ok })                                    the page's status strip, first thing under the header:
+//       items [{ tone: bad|warn|info, title, text?, action?: { label, section, arg } | { label, run } }]; none -> "All in order"
+//   ui.tabs({ id, tabs: [{ key, label, count?, tone?, render: () => node|Promise<node> }] })  tabs, selection kept per page
+//   ui.menu(items, label?)  "⋯" menu for a row's secondary actions: [{ label, run, danger?, hint?, disabled?: reason }]
+//   ui.term(text, explanation)  a technical word with its explanation on hover and focus
+//   ui.fold(summary, ...children)  folded block (for what is fine, or rarely needed)
 //   ui.panel(title, { actions, note, id }, ...children)            a titled block of a page
 //   ui.stats(...ui.stat(label, value, { sub, tone, hint, onclick })) compact figures; tone ok|warn|bad|info|off
 //   ui.status(kind, text, { title })                               state chip with icon and word (not colour only)
@@ -53,6 +59,11 @@ I18N.add({
   "This node": "Este nodo",
   "Applies to this server process only": "Se aplica solo a este proceso del servidor",
   "Working…": "Trabajando…",
+  "What is this?": "¿Qué es esto?",
+  "All in order": "Todo en orden",
+  "{n} thing needs your attention": "{n} cosa necesita tu atención",
+  "{n} things need your attention": "{n} cosas necesitan tu atención",
+  "More actions": "Más acciones",
   "to confirm": "para confirmar",
   "Resource": "Recurso",
   "What happens": "Qué ocurre",
@@ -271,7 +282,7 @@ const STATUS_ICON = { ok: "ok", warn: "warn", bad: "bad", info: "info", live: "a
 /** A state chip: icon plus word, so it never relies on colour alone. */
 ui.status = (kind, text, opts = {}) => h("span", { class: `st st-${kind}`, title: opts.title || null }, icon(STATUS_ICON[kind] || "unknown"), h("span", { text }));
 
-ui.page = ({ title, scope, intro, actions = [], crumbs = [] }, ...children) => {
+ui.page = ({ title, scope, intro, more, actions = [], crumbs = [] }, ...children) => {
   const sec = ADMIN.sections.get(adm.section);
   const group = sec ? ADMIN.groups.find((g) => g.key === sec.group) : null;
   const trail = [tx("Administration"), group?.label, ...(crumbs.length ? [h("a", { href: `#admin/${adm.section}`, text: sec?.label })] : []), ...crumbs].filter(Boolean);
@@ -286,9 +297,103 @@ ui.page = ({ title, scope, intro, actions = [], crumbs = [] }, ...children) => {
       updated,
       h("button", { type: "button", class: "ghost icon-btn", title: tx("Refresh"), "aria-label": tx("Refresh"), onclick: () => renderAdmin(true) }, icon("refresh")),
       ...actions),
-    intro ? h("p", { class: "adm-intro", text: intro }) : null);
+    intro || more ? h("div", { class: "adm-intro-row" },
+      intro ? h("p", { class: "adm-intro", text: intro }) : null,
+      more ? h("details", { class: "adm-more" }, h("summary", { text: tx("What is this?") }),
+        ...(Array.isArray(more) ? more : [more]).map((m) => (m instanceof Node ? m : h("p", { text: m })))) : null) : null);
   return h("div", { class: "adm-page" }, head, ...children);
 };
+
+/** The page's status strip: what needs the reader now and the one action that fixes each thing; one quiet line when nothing does. */
+ui.attention = (items = [], opts = {}) => {
+  const list = items.filter(Boolean).sort((a, b) => ({ bad: 0, warn: 1, info: 2 }[a.tone] ?? 3) - ({ bad: 0, warn: 1, info: 2 }[b.tone] ?? 3));
+  if (!list.length) {
+    return h("div", { class: "adm-attn ok", role: "status" }, icon("ok"), h("strong", { text: tx("All in order") }), opts.ok ? h("span", { class: "muted", text: opts.ok }) : null);
+  }
+  const worst = list[0].tone === "bad" ? "bad" : list[0].tone === "warn" ? "warn" : "info";
+  return h("section", { class: `adm-attn ${worst}`, "aria-label": txn("{n} thing needs your attention", "{n} things need your attention", list.length, { n: num(list.length) }) },
+    h("div", { class: "adm-attn-head" }, icon(worst === "info" ? "info" : worst),
+      h("strong", { text: txn("{n} thing needs your attention", "{n} things need your attention", list.length, { n: num(list.length) }) })),
+    h("ul", {}, ...list.map((it) => {
+      const a = it.action;
+      const btn = !a ? null : h("button", { type: "button", class: "small", text: a.label, onclick: a.section ? () => go(a.section, a.arg || "") : a.run });
+      return h("li", { class: `t-${it.tone || "info"}` }, icon(it.tone === "bad" ? "bad" : it.tone === "warn" ? "warn" : "info"),
+        h("div", { class: "what" }, h("span", { class: "ttl", text: it.title }), it.text ? h("span", { class: "muted small", text: it.text }) : null),
+        btn);
+    })));
+};
+
+/** Tabs that split a long page; the chosen tab is kept while the console stays on that page (refreshes included). */
+const TAB_CHOICE = new Map();
+ui.tabs = ({ id, tabs }) => {
+  const list = tabs.filter(Boolean);
+  let current = list.find((t) => t.key === TAB_CHOICE.get(id)) ? TAB_CHOICE.get(id) : list[0]?.key;
+  const panel = h("div", { class: "adm-tabpanel", role: "tabpanel", id: `tp-${id}`, tabindex: "0" });
+  const buttons = list.map((t) => h("button", { type: "button", role: "tab", id: `tb-${id}-${t.key}`, "aria-controls": `tp-${id}`,
+    onclick: () => select(t.key), onkeydown: (ev) => {
+      const i = list.indexOf(t);
+      const next = ev.key === "ArrowRight" ? list[(i + 1) % list.length] : ev.key === "ArrowLeft" ? list[(i - 1 + list.length) % list.length] : null;
+      if (next) { ev.preventDefault(); select(next.key); bar.querySelector(`#tb-${CSS.escape(id)}-${CSS.escape(next.key)}`)?.focus(); }
+    } }, t.label, t.count ? h("span", { class: `cnt ${t.tone || ""}`, text: String(t.count) }) : null));
+  const bar = h("div", { class: "adm-tabs", role: "tablist" }, ...buttons);
+  const select = async (key) => {
+    current = key; TAB_CHOICE.set(id, key);
+    buttons.forEach((b, i) => { const on = list[i].key === key; b.setAttribute("aria-selected", String(on)); b.tabIndex = on ? 0 : -1; });
+    panel.setAttribute("aria-labelledby", `tb-${id}-${key}`);
+    const t = list.find((x) => x.key === key);
+    panel.replaceChildren(h("div", { class: "adm-loading", role: "status" }, h("span", { class: "spinner" }), tx("Loading…")));
+    try {
+      const node = await t.render();
+      if (current === key) panel.replaceChildren(...(Array.isArray(node) ? node : [node]));
+    } catch (err) {
+      if (current === key) panel.replaceChildren(ui.empty({ kind: err.status === 403 ? "forbidden" : "error", text: err.message }));
+    }
+  };
+  if (current) select(current);
+  return h("div", { class: "adm-tabset" }, bar, panel);
+};
+
+/** A row's secondary actions behind one "⋯" button; a disabled item says why. */
+ui.menu = (items, label) => {
+  const list = items.filter(Boolean);
+  if (!list.length) return null;
+  const wrap = h("span", { class: "adm-menu" });
+  const pop = h("div", { class: "adm-menu-pop", role: "menu", hidden: true });
+  const btn = h("button", { type: "button", class: "ghost icon-btn small", "aria-haspopup": "menu", "aria-expanded": "false", "aria-label": label || tx("More actions"), title: label || tx("More actions"), text: "⋯" });
+  const close = () => { pop.hidden = true; btn.setAttribute("aria-expanded", "false"); document.removeEventListener("click", outside, true); };
+  const outside = (ev) => { if (!wrap.contains(ev.target)) close(); };
+  const entries = list.map((it) => h("button", { type: "button", role: "menuitem", class: it.danger ? "danger-text" : "",
+    "aria-disabled": it.disabled ? "true" : null, title: it.disabled || it.hint || null,
+    onclick: (ev) => { ev.stopPropagation(); if (it.disabled) { toast(it.disabled); return; } close(); it.run(); } }, it.label));
+  pop.append(...entries);
+  btn.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    if (!pop.hidden) { close(); return; }
+    pop.hidden = false; btn.setAttribute("aria-expanded", "true");
+    // fixed to the viewport so a scrolling table does not clip it; it closes when the page scrolls
+    const r = btn.getBoundingClientRect();
+    const below = window.innerHeight - r.bottom > pop.offsetHeight + 8;
+    pop.style.top = `${below ? r.bottom + 4 : Math.max(8, r.top - pop.offsetHeight - 4)}px`;
+    pop.style.left = `${Math.max(8, r.right - pop.offsetWidth)}px`;
+    entries[0]?.focus();
+    document.addEventListener("click", outside, true);
+    window.addEventListener("scroll", close, { once: true, capture: true });
+  });
+  pop.addEventListener("keydown", (ev) => {
+    const i = entries.indexOf(document.activeElement);
+    if (ev.key === "Escape") { ev.preventDefault(); close(); btn.focus(); }
+    else if (ev.key === "ArrowDown") { ev.preventDefault(); entries[(i + 1) % entries.length].focus(); }
+    else if (ev.key === "ArrowUp") { ev.preventDefault(); entries[(i - 1 + entries.length) % entries.length].focus(); }
+  });
+  wrap.append(btn, pop);
+  return wrap;
+};
+
+/** A technical word with its plain explanation, readable with the mouse and with the keyboard. */
+ui.term = (text, explanation) => h("span", { class: "adm-term", tabindex: "0", "data-tip": explanation, "aria-label": `${text}: ${explanation}` }, text);
+
+/** A folded block: what is fine, or what is rarely needed. */
+ui.fold = (summary, ...children) => h("details", { class: "adm-fold" }, h("summary", {}, summary), h("div", { class: "adm-fold-body" }, ...children));
 
 /** What a page's settings apply to: the whole server, this node, one namespace, or the caller's namespaces. */
 function scopeChip(scope) {

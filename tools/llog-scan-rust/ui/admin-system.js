@@ -15,14 +15,12 @@ I18N.add({
   "address set with --replicate-to": "dirección fijada con --replicate-to",
   "Administrative actions": "Acciones administrativas",
   "After the first start, data/ha.json decides the role, not the flags.": "Tras el primer arranque, data/ha.json decide el rol, no las opciones.",
-  "Alerts are live, not a ticket queue": "Las alertas son en vivo, no una cola de incidencias",
   "All alerts ({n})": "Todas las alertas ({n})",
   "and": "y",
   "Apply filters": "Aplicar filtros",
   "Apply retention, delete old data, or raise the storage quota on the namespace page.": "Aplica la retención, borra datos antiguos o sube la cuota de almacenamiento en la página del namespace.",
   "Asynchronous: lag is the number of records not yet on the replica": "Asíncrona: el retraso es el número de registros que aún no están en la réplica",
   "At 100 % of its quota the namespace refuses new records.": "Al 100 % de su cuota el namespace rechaza registros nuevos.",
-  "Attention needed": "Requiere atención",
   "Audit events dropped": "Eventos de auditoría perdidos",
   "audit log": "log de auditoría",
   "average over the last minute": "media del último minuto",
@@ -42,7 +40,6 @@ I18N.add({
   "control plane revision {revision} applied": "revisión {revision} del plano de control aplicada",
   "Copy the command": "Copiar el comando",
   "Damaged audit line": "Línea de auditoría dañada",
-  "Data disk": "Disco de datos",
   "data disk": "disco de datos",
   "Enable backups": "Activar los backups",
   "epoch {epoch}": "epoch {epoch}",
@@ -53,10 +50,8 @@ I18N.add({
   "fenced: a newer primary replaced this server": "aislado: un primario más nuevo reemplazó a este servidor",
   "File": "Archivo",
   "Files": "Archivos",
-  "Filtered in the browser": "Filtrado en el navegador",
   "Filters": "Filtros",
   "Fix in {section}": "Resolver en {section}",
-  "free space not reported": "espacio libre no informado",
   "Free space: apply retention, move backups and archives off the data disk, or add capacity.": "Libera espacio: aplica la retención, saca los backups y archivos del disco de datos o añade capacidad.",
   "Getting started": "Primeros pasos",
   "Health": "Salud",
@@ -89,7 +84,6 @@ I18N.add({
   "Method": "Método",
   "Monitored now: failed namespaces, storage quotas, legal holds, free space on the data disk, failed jobs, tokens expiring within 7 days, fencing, replication of data and of the control plane, and dropped audit events.": "Se vigila ahora: namespaces fallidos, cuotas de almacenamiento, retenciones legales, espacio libre en el disco de datos, jobs fallidos, tokens que caducan en 7 días, aislamiento, replicación de datos y del plano de control, y eventos de auditoría perdidos.",
   "Namespace failed": "Namespace fallido",
-  "Namespaces replicated": "Namespaces replicados",
   "Namespaces, tokens, settings and jobs changed here do not reach the replica; a promotion would lose them.": "Los namespaces, tokens, ajustes y jobs cambiados aquí no llegan a la réplica; una promoción los perdería.",
   "Newer primary": "Primario más nuevo",
   "No active alerts": "No hay alertas activas",
@@ -102,7 +96,6 @@ I18N.add({
   "No replica is configured, so if this server or its disk is lost, data since the last backup is lost too.": "No hay réplica configurada: si se pierde este servidor o su disco, se pierden también los datos desde el último backup.",
   "No replication reported": "No se informa de replicación",
   "no request refused": "ninguna petición rechazada",
-  "none failing": "ninguno con fallos",
   "Not enough points yet": "Todavía no hay puntos suficientes",
   "not measured yet": "aún sin medir",
   "not measured yet (needs a minute of samples)": "aún sin medir (necesita un minuto de muestras)",
@@ -110,7 +103,6 @@ I18N.add({
   "not measured: the scheduler is off on this server": "sin medir: el planificador está apagado en este servidor",
   "not sent yet": "aún no enviado",
   "Nothing if the hold is intended. Lift it when it ends, and watch the quota and the disk meanwhile.": "Nada si la retención es intencionada. Levántala cuando termine y vigila mientras tanto la cuota y el disco.",
-  "Nothing needs attention right now.": "Ahora mismo nada requiere atención.",
   "Nothing replicated yet": "Todavía no se ha replicado nada",
   "Nothing was recorded for these filters.": "No hay nada registrado con estos filtros.",
   "off: this server runs without a persistent control plane, so jobs and the metrics history do not run": "apagado: este servidor funciona sin plano de control persistente, así que no se ejecutan jobs ni el historial de métricas",
@@ -190,14 +182,12 @@ I18N.add({
   "this server (epoch {from} → {to})": "este servidor (epoch {from} → {to})",
   "This server becomes the primary with the next epoch and starts accepting producers and administrative changes.": "Este servidor pasa a ser el primario con el siguiente epoch y empieza a aceptar productores y cambios administrativos.",
   "This server is fenced": "Este servidor está aislado",
-  "This server runs alone": "Este servidor funciona solo",
   "This server version does not filter the audit log: the newest 500 entries were read and filtered here, and older ones cannot be loaded.": "Esta versión del servidor no filtra el log de auditoría: se leyeron las 500 entradas más recientes y se filtraron aquí; las anteriores no se pueden cargar.",
   "this server version does not report the scheduler": "esta versión del servidor no informa del planificador",
   "This server version keeps no metrics history.": "Esta versión del servidor no guarda historial de métricas.",
   "This server · {role}": "Este servidor · {role}",
   "to do": "pendiente",
   "Token expiring": "Token a punto de caducar",
-  "token id": "id del token",
   "Tokens": "Tokens",
   "Topology": "Topología",
   "Until": "Hasta",
@@ -212,9 +202,7 @@ I18N.add({
   "Why it matters": "Por qué importa",
   "Your local time": "Tu hora local",
   "{critical} critical, {warning} warnings": "{critical} críticas, {warning} avisos",
-  "{free} free of {total}": "{free} libres de {total}",
   "{free} free of {total} on the data disk": "{free} libres de {total} en el disco de datos",
-  "{free} free · alert below {min}": "{free} libres · alerta por debajo de {min}",
   "{n} at or near its quota": "{n} en su cuota o cerca",
   "{n} at or near their quota": "{n} en su cuota o cerca",
   "{n} audit event was dropped": "Se perdió {n} evento de auditoría",
@@ -237,14 +225,28 @@ I18N.add({
   "{n} record": "{n} registro",
   "{n} records": "{n} registros",
   "{n} request refused": "{n} petición rechazada",
-  "{n} request refused since start": "{n} petición rechazada desde el inicio",
   "{n} requests refused": "{n} peticiones rechazadas",
-  "{n} requests refused since start": "{n} peticiones rechazadas desde el inicio",
   "{n} scheduled backup job": "{n} job de backup programado",
   "{n} scheduled backup jobs": "{n} jobs de backup programados",
-  "{pct} of the data disk used": "{pct} del disco de datos en uso",
   "{rate} records/s": "{rate} registros/s",
   "{rate} records/s over the last minute": "{rate} registros/s en el último minuto",
+  "A number raised by each promotion. A primary with an older epoch is refused, so two primaries never write at once.": "Un número que sube con cada promoción. Un primario con un epoch anterior es rechazado, así que nunca escriben dos primarios a la vez.",
+  "All activity": "Toda la actividad",
+  "Checked: fencing and the replication of data and of the control plane.": "Revisado: el aislamiento y la replicación de los datos y del plano de control.",
+  "Checked: the alerts, the health of every component and every section.": "Revisado: las alertas, la salud de cada componente y cada sección.",
+  "Checked: the checksums of the loaded entries and dropped events.": "Revisado: los checksums de las entradas cargadas y los eventos perdidos.",
+  "More filters": "Más filtros",
+  "One primary copies every namespace and its configuration to one replica; promotion is manual.": "Un primario copia cada namespace y su configuración a una réplica; la promoción es manual.",
+  "Open {name}": "Abrir {name}",
+  "Producers that send this header wait until the replica has their records, up to the timeout.": "Los productores que envían esta cabecera esperan a que la réplica tenga sus registros, hasta el tiempo límite.",
+  "Schedule a backup": "Programar un backup",
+  "Stopped by a newer primary: it refuses ingestion and administrative changes until it rejoins as a replica.": "Detenido por un primario más nuevo: rechaza la ingesta y los cambios administrativos hasta que vuelva como réplica.",
+  "The audit log: who changed what, and every request to the API.": "El log de auditoría: quién cambió qué, y cada petición a la API.",
+  "This server runs alone: how to add a replica": "Este servidor funciona solo: cómo añadir una réplica",
+  "{n} component in order": "{n} componente en orden",
+  "{n} components in order": "{n} componentes en orden",
+  "{n} more alert": "{n} alerta más",
+  "{n} more alerts": "{n} alertas más",
 });
 
 // Everything below is private to this file (sibling section files may use the same helper names).
@@ -255,6 +257,8 @@ I18N.add({
 const SYS = {
   overview: null,          // the last /v1/admin/overview answer (also feeds the alerts badge)
   overviewAt: 0,
+  ha: null,                // the last /v1/admin/ha answer (feeds the high availability badge)
+  haAt: 0,
   badgeTried: 0,
   range: "1h",             // the metrics history range chosen on the overview
   historyMissing: false,   // the server has no /v1/admin/metrics/history (an older version)
@@ -269,18 +273,52 @@ const soft = (promise) => promise.catch((error) => ({ error }));
 
 /** A link to a section when the console has it; plain text otherwise (a section may be hidden for this token). */
 function sectionLink(keys, text, arg = "") {
-  const key = [].concat(keys).find((k) => ADMIN.sections.has(k) && (!ADMIN.sections.get(k).visible || ADMIN.sections.get(k).visible()));
+  const key = sectionKey(keys);
   return key ? ui.link(key, arg, text) : h("span", { class: "muted", text });
+}
+
+/** The first section among keys that this token can open, or null. */
+function sectionKey(keys) {
+  return [].concat(keys).find((k) => ADMIN.sections.has(k) && (!ADMIN.sections.get(k).visible || ADMIN.sections.get(k).visible())) || null;
 }
 
 const rate = (v) => (v < 10 ? v.toFixed(1) : num(Math.round(v)));
 
-/** Remembers an overview answer and redraws the menu when the alerts badge changes. */
+/** Records new data and redraws the menu when a badge of this file changes. */
+function noteBadges(change) {
+  const before = JSON.stringify([alertBadge(true), haBadge()]);
+  change();
+  if (JSON.stringify([alertBadge(true), haBadge()]) !== before) drawNav();
+}
+
+/** Remembers an overview answer (it feeds the alerts and high availability badges). */
 function noteOverview(o) {
-  const before = JSON.stringify(alertBadge(true));
-  SYS.overview = o;
-  SYS.overviewAt = Date.now();
-  if (JSON.stringify(alertBadge(true)) !== before) drawNav();
+  noteBadges(() => { SYS.overview = o; SYS.overviewAt = Date.now(); });
+}
+
+/** Remembers a /v1/admin/ha answer (it feeds the high availability badge). */
+function noteHa(ha) {
+  noteBadges(() => { SYS.ha = ha; SYS.haAt = Date.now(); });
+}
+
+/** Fenced or failing replication, from the newest of the cached ha and overview answers; no request of its own. */
+function haBadge() {
+  if (!adm.me?.global) return null;
+  let fenced; let failing;
+  if (SYS.ha && SYS.haAt >= SYS.overviewAt) {
+    fenced = SYS.ha.role === "fenced";
+    failing = Object.values(SYS.ha.replication || {}).filter((r) => r.state === "Failed").length + (SYS.ha.control?.state === "Failed" ? 1 : 0);
+  } else if (SYS.overview) {
+    const alerts = SYS.overview.alerts || [];
+    fenced = alerts.some((a) => a.kind === "fenced");
+    failing = alerts.filter((a) => a.kind === "replication_failed" || a.kind === "control_replication_failed").length;
+  } else {
+    fenced = adm.me.features?.ha_role === "fenced";
+    failing = 0;
+  }
+  if (fenced) return { n: 1, tone: "bad", title: tx("This server is fenced") };
+  if (failing) return { n: failing, tone: "bad", title: tx("Replication failing") };
+  return null;
 }
 
 /** Critical and warning alerts of the last overview; fetched in the background when older than a minute. */
@@ -366,7 +404,7 @@ function alertResource(a) {
 /** One alert as a row of an adm-alerts list. */
 function alertItem(a, { full = true } = {}) {
   const k = alertKind(a.kind);
-  const section = a.section || k.section;
+  const fix = alertAction(a);
   return h("div", { class: `adm-alert sev-${a.level}`, role: "listitem" },
     icon(a.level === "critical" ? "bad" : a.level === "warning" ? "warn" : "info"),
     h("div", {},
@@ -374,7 +412,7 @@ function alertItem(a, { full = true } = {}) {
       h("div", { class: "meta" }, severity(a.level), h("span", { text: k.label }),
         h("span", {}, tx("Resource"), " ", h("code", { text: alertResource(a) })),
         a.since ? h("span", {}, tx("Since"), " ", ui.time(a.since)) : null)),
-    ADMIN.sections.has(section) ? sectionLink(section, tx("Fix in {section}", { section: ADMIN.sections.get(section).label }), nsKind(a.kind) ? a.target || "" : "") : h("span", {}),
+    fix ? ui.link(fix.section, fix.arg || "", fix.label) : h("span", {}),
     full && k.why ? h("p", { class: "why" }, h("strong", { text: tx("Why it matters") + ": " }), k.why) : null,
     full && k.todo ? h("p", { class: "why" }, h("strong", { text: tx("What to do") + ": " }), k.todo) : null);
 }
@@ -396,7 +434,7 @@ function healthRows(o, extra) {
 
   const failedNs = of("namespace_failed").length;
   const srv = o.server || {};
-  rows.push({ label: tx("Server"), section: ["security", "settings"],
+  rows.push({ label: tx("Server"), section: ["security", "settings"], kinds: ["fenced", "namespace_failed"],
     health: srv.status === "ok" ? (of("fenced").length ? "critical" : "healthy") : "degraded",
     reason: [tx("version {version}", { version: srv.version }),
       srv.uptime_seconds !== undefined ? tx("up {duration}", { duration: ui.duration(srv.uptime_seconds) }) : null,
@@ -405,25 +443,23 @@ function healthRows(o, extra) {
       srv.tls === false && srv.insecure_http_allowed ? tx("plain HTTP allowed (no TLS)") : null].filter(Boolean).join(" · ") });
 
   const rps = o.ingest?.records_per_second;
-  const rejected = o.ingest?.rejected ? Object.values(o.ingest.rejected).reduce((s, v) => s + (Number(v) || 0), 0) : null;
-  rows.push({ label: tx("Ingestion"), section: "namespaces",
+  rows.push({ label: tx("Ingestion"), section: "namespaces", kinds: ["quota_exceeded", "namespace_failed"],
     health: srv.scheduler === "off" || rps === null || rps === undefined ? "unknown" : of("quota_exceeded", "namespace_failed").length ? "degraded" : "healthy",
     reason: srv.scheduler === "off" ? tx("not measured: the scheduler is off on this server")
       : rps === null || rps === undefined ? tx("not measured yet (needs a minute of samples)")
       : [tx("{rate} records/s over the last minute", { rate: rate(rps) }),
-        rejected ? txn("{n} request refused since start", "{n} requests refused since start", rejected, { n: num(rejected) }) : null,
         of("quota_exceeded").length ? tx("some namespaces refuse records (quota)") : null].filter(Boolean).join(" · ") });
 
   const hot = o.storage?.hot || {};
   const disk = of("disk_low")[0];
-  rows.push({ label: tx("Storage"), section: "storage",
+  rows.push({ label: tx("Storage"), section: "storage", kinds: ["disk_low"],
     health: hot.disk_free === null || hot.disk_free === undefined ? "unknown" : disk ? (disk.level === "critical" ? "critical" : "degraded") : "healthy",
     reason: hot.disk_free === null || hot.disk_free === undefined ? tx("the server could not read the free space of the data disk")
       : disk ? disk.message : tx("{free} free of {total} on the data disk", { free: bytes(hot.disk_free), total: bytes(hot.disk_total) }) });
 
   const count = o.namespaces?.count ?? 0;
   const quota = of("quota_exceeded", "quota_near");
-  rows.push({ label: tx("Namespaces"), section: "namespaces",
+  rows.push({ label: tx("Namespaces"), section: "namespaces", kinds: ["namespace_failed", "quota_exceeded", "quota_near"],
     health: !count ? "unconfigured" : failedNs || of("quota_exceeded").length ? "critical" : quota.length ? "degraded" : "healthy",
     reason: !count ? tx("no namespace yet")
       : [byState(o.namespaces.by_state),
@@ -433,7 +469,7 @@ function healthRows(o, extra) {
   const backupJobs = (extra.jobs?.jobs || []).filter((j) => j.kind === "backup");
   const failedBackup = backupJobs.filter((j) => ["failed", "interrupted"].includes(j.status?.last_outcome));
   const upload = o.storage?.remote?.last_upload;
-  rows.push({ label: tx("Backups"), section: "backups",
+  rows.push({ label: tx("Backups"), section: "backups", kinds: ["job_failed"], fix: backupJobs.length ? null : { label: tx("Schedule a backup"), section: ["operations", "jobs"] },
     health: !o.storage?.backups ? "unconfigured" : extra.jobs?.error ? "unknown" : failedBackup.length || upload?.ok === false ? "degraded" : backupJobs.length ? "protected" : "unprotected",
     reason: !o.storage?.backups ? tx("no backup directory: the server was started without --backup-dir")
       : extra.jobs?.error ? tx("jobs could not be read: {error}", { error: extra.jobs.error.message })
@@ -446,7 +482,7 @@ function healthRows(o, extra) {
     const repl = Object.values(o.replication || {});
     const failing = repl.filter((r) => r.state === "Failed").length;
     const role = ha && !ha.error ? ha.role : adm.me.features?.ha_role;
-    rows.push({ label: tx("Replication"), section: "availability",
+    rows.push({ label: tx("Replication"), section: "availability", kinds: ["fenced", "control_replication_failed", "replication_failed"], fine: role === "standalone",
       health: role === "fenced" ? "critical" : failing || of("control_replication_failed").length ? "degraded" : role === "standalone" ? "unconfigured" : role ? "healthy" : "unknown",
       reason: role === "standalone" ? tx("standalone: no replica configured")
         : role === "fenced" ? tx("fenced: a newer primary replaced this server")
@@ -458,18 +494,70 @@ function healthRows(o, extra) {
 
   const jobFailed = of("job_failed").length;
   const running = o.operations?.running?.length || 0;
-  rows.push({ label: tx("Job scheduler"), section: "operations",
+  rows.push({ label: tx("Job scheduler"), section: "operations", kinds: ["job_failed"],
     health: srv.scheduler === "off" ? "unavailable" : srv.scheduler === undefined ? "unknown" : jobFailed ? "degraded" : "healthy",
     reason: srv.scheduler === "off" ? tx("off: this server runs without a persistent control plane, so jobs and the metrics history do not run")
       : srv.scheduler === undefined ? tx("this server version does not report the scheduler")
       : [running ? txn("{n} job running", "{n} jobs running", running, { n: num(running) }) : tx("no job running"),
         jobFailed ? txn("{n} job last failed", "{n} jobs last failed", jobFailed, { n: num(jobFailed) }) : null].filter(Boolean).join(" · ") });
+  for (const r of rows) r.fine = r.fine || ["healthy", "protected"].includes(r.health);
   return rows;
 }
 
 function byState(map = {}) {
   const words = { active: tx("Active"), disabled: tx("Disabled"), deleting: tx("Being deleted"), deleted: tx("In the trash") };
   return Object.entries(map).map(([s, n]) => `${words[s] || s}: ${num(n)}`).join(" · ");
+}
+
+/** The one action that fixes an alert: its namespace page when it is about one, else the section that handles it. */
+function alertAction(a) {
+  const key = sectionKey(a.section || alertKind(a.kind).section);
+  if (!key) return null;
+  if (nsKind(a.kind) && a.target) return { label: tx("Open {name}", { name: a.target }), section: key, arg: a.target };
+  return { label: tx("Fix in {section}", { section: ADMIN.sections.get(key).label }), section: key };
+}
+
+/** The overview's status strip: critical and warning alerts, then failing components no alert already names. */
+function overviewAttention(alerts, rows) {
+  const items = [];
+  const acting = alerts.filter((a) => a.level === "critical" || a.level === "warning");
+  for (const a of acting.slice(0, 5)) {
+    items.push({ tone: a.level === "critical" ? "bad" : "warn", title: a.message, text: alertKind(a.kind).todo, action: alertAction(a) });
+  }
+  if (acting.length > 5) {
+    const key = sectionKey("alerts");
+    items.push({ tone: acting.slice(5).some((a) => a.level === "critical") ? "bad" : "warn",
+      title: txn("{n} more alert", "{n} more alerts", acting.length - 5, { n: num(acting.length - 5) }),
+      action: key ? { label: tx("All alerts ({n})", { n: num(alerts.length) }), section: key } : null });
+  }
+  const present = new Set(acting.map((a) => a.kind));
+  for (const r of rows) {
+    if (r.fine || !["critical", "degraded", "unprotected", "unavailable"].includes(r.health)) continue;
+    if ((r.kinds || []).some((k) => present.has(k))) continue;
+    // "unavailable" is a startup choice (the scheduler is off): nothing in the console changes it
+    const key = r.health === "unavailable" ? null : sectionKey(r.fix?.section || r.section);
+    items.push({ tone: r.health === "critical" ? "bad" : "warn", title: r.label, text: r.reason,
+      action: !key ? null : r.fix ? { label: r.fix.label, section: key } : { label: tx("Fix in {section}", { section: ADMIN.sections.get(key).label }), section: key } });
+  }
+  // what the other sections flag in the menu (security controls, unprotected namespaces…), so the overview never says
+  // "all in order" while the menu shows a problem
+  const covered = new Set(items.map((i) => i.action?.section).filter(Boolean));
+  for (const sec of ADMIN.sections.values()) {
+    if (["overview", "alerts", "activity"].includes(sec.key) || covered.has(sec.key) || !sec.badge || (sec.visible && !sec.visible())) continue;
+    const b = sec.badge();
+    if (!b || !["bad", "warn"].includes(b.tone)) continue;
+    items.push({ tone: b.tone, title: sec.label, text: b.title || null, action: { label: tx("Open"), section: sec.key } });
+  }
+  return ui.attention(items, { ok: tx("Checked: the alerts, the health of every component and every section.") });
+}
+
+/** Components with a problem stay visible; the healthy ones are folded. */
+function healthBlock(rows) {
+  const bad = rows.filter((r) => !r.fine);
+  const fine = rows.filter((r) => r.fine);
+  return ui.panel(tx("Health"), { note: tx("Refreshed every 15 s") },
+    bad.length ? healthTable(bad) : null,
+    fine.length ? ui.fold(txn("{n} component in order", "{n} components in order", fine.length, { n: num(fine.length) }), healthTable(fine)) : null);
 }
 
 function healthTable(rows) {
@@ -485,20 +573,14 @@ function healthTable(rows) {
   });
 }
 
-/** Figures with their context. */
-function figures(o, extra) {
+/** Up to four figures that the health block does not already say. */
+function figures(o) {
   const srv = o.server || {};
   const ing = o.ingest || {};
   const hot = o.storage?.hot || {};
   const ops = o.operations || {};
   const rejected = ing.rejected ? Object.entries(ing.rejected).filter(([, v]) => Number(v) > 0) : null;
   const rejectedTotal = rejected ? rejected.reduce((s, [, v]) => s + Number(v), 0) : null;
-  const used = hot.disk_total ? 1 - hot.disk_free / hot.disk_total : null;
-  const minFree = extra.settings && !extra.settings.error && extra.settings.min_free_mb ? extra.settings.min_free_mb * 1048576 : null;
-  const disk = (o.alerts || []).find((a) => a.kind === "disk_low");
-  const tone = hot.disk_free === null || hot.disk_free === undefined ? "" : minFree !== null
-    ? hot.disk_free < minFree ? "bad" : hot.disk_free < 2 * minFree || (used !== null && used > 0.9) ? "warn" : "ok"
-    : disk ? (disk.level === "critical" ? "bad" : "warn") : "ok";
   const rps = ing.records_per_second;
   return ui.stats(
     ui.stat(tx("Ingestion"), srv.scheduler === "off" || rps === null || rps === undefined ? "–" : tx("{rate} records/s", { rate: rate(rps) }), {
@@ -508,12 +590,7 @@ function figures(o, extra) {
       sub: rejectedTotal ? txn("{n} request refused", "{n} requests refused", rejectedTotal, { n: num(rejectedTotal) }) : tx("no request refused"),
       tone: rejectedTotal ? "warn" : "",
       hint: rejected?.length ? rejected.map(([k, v]) => `${k}: ${num(v)}`).join(", ") : null }) : null,
-    ui.stat(tx("Namespaces"), num(o.namespaces?.count ?? 0), { sub: byState(o.namespaces?.by_state) || tx("none yet"), onclick: () => ui.go("namespaces") }),
     ui.stat(tx("Hot storage"), bytes(hot.bytes ?? o.namespaces?.bytes ?? 0), { sub: txn("{n} record", "{n} records", o.namespaces?.records ?? 0, { n: num(o.namespaces?.records ?? 0) }) }),
-    ui.stat(tx("Data disk"), used === null ? "–" : ui.meter(used, { tone, label: tx("{pct} of the data disk used", { pct: pct(used) }) }), {
-      sub: hot.disk_free === null || hot.disk_free === undefined ? tx("free space not reported") : minFree !== null
-        ? tx("{free} free · alert below {min}", { free: bytes(hot.disk_free), min: bytes(minFree) }) : tx("{free} free of {total}", { free: bytes(hot.disk_free), total: bytes(hot.disk_total) }),
-      tone: tone === "ok" ? "" : tone }),
     ui.stat(tx("Jobs since start"), num(ops.succeeded ?? 0), {
       sub: tx("succeeded · {failed} failed · {interrupted} interrupted", { failed: num(ops.failed ?? 0), interrupted: num(ops.interrupted ?? 0) }),
       tone: ops.failed ? "warn" : "" }));
@@ -552,17 +629,17 @@ function recentActivity(o, extra) {
     const word = { succeeded: tx("succeeded"), failed: tx("failed"), interrupted: tx("interrupted"), cancelled: tx("cancelled") }[r.state] || r.state;
     items.push({ t: toMs(r.time), time: r.time, ic: st === "ok" ? "ok" : st === "bad" ? "bad" : st === "warn" ? "warn" : "clock",
       body: h("div", {}, ui.status(st, word), " ", h("span", { text: r.kind }), " ", h("code", { text: r.job }), r.namespace ? h("span", { class: "muted", text: ` · ${r.namespace}` }) : null,
-        r.error?.message ? h("div", { class: "small muted", text: r.error.message }) : null, " ", sectionLink("operations", tx("Runs"))) });
+        r.error?.message ? h("div", { class: "small muted", text: r.error.message }) : null) });
   }
-  const audit = extra.audit && !extra.audit.error ? (extra.audit.entries || []).filter((e) => e.action).slice(0, 8) : [];
+  const audit = extra.audit && !extra.audit.error ? (extra.audit.entries || []).filter((e) => e.action).slice(0, 5) : [];
   for (const e of audit) {
     items.push({ t: toMs(e.time), time: e.time, ic: "activity",
       body: h("div", {}, h("code", { text: e.action }), " ", h("span", { class: "muted", text: tx("by {actor}", { actor: e.actor || "–" }) }),
-        e.target ? h("span", {}, " → ", h("code", { text: e.target })) : null, " ", sectionLink("activity", tx("Details"))) });
+        e.target ? h("span", {}, " → ", h("code", { text: e.target })) : null) });
   }
   items.sort((a, b) => b.t - a.t);
   if (!items.length) return ui.empty({ kind: "none", title: tx("No activity yet"), text: tx("Job runs and administrative actions appear here.") });
-  return h("ul", { class: "adm-timeline" }, ...items.slice(0, 14).map((i) => h("li", {}, h("span", { class: "t" }, ui.time(i.time)), icon(i.ic), i.body)));
+  return h("ul", { class: "adm-timeline" }, ...items.slice(0, 5).map((i) => h("li", {}, h("span", { class: "t" }, ui.time(i.time)), icon(i.ic), i.body)));
 }
 
 /** First steps, computed from the server's real state; shown only while the server looks new. */
@@ -588,31 +665,29 @@ function onboarding(o, extra) {
 
 async function renderOverview() {
   const g = adm.me.global;
-  const [o, ha, settings, tokens, jobs, audit] = await Promise.all([
+  const [o, ha, tokens, jobs, audit] = await Promise.all([
     adminApi("GET", "/v1/admin/overview"),
     g ? soft(adminApi("GET", "/v1/admin/ha")) : null,
-    g ? soft(adminApi("GET", "/v1/admin/settings")) : null,
     soft(adminApi("GET", "/v1/admin/tokens")),
     soft(adminApi("GET", "/v1/admin/jobs")),
-    g ? soft(adminApi("GET", "/v1/admin/audit", { limit: 60, kind: "action" })) : null,
+    g ? soft(adminApi("GET", "/v1/admin/audit", { limit: 10, kind: "action" })) : null,
   ]);
   noteOverview(o);
-  const extra = { ha, settings, tokens, jobs, audit };
+  if (ha && !ha.error) noteHa(ha);
+  const extra = { ha, tokens, jobs, audit };
   const alerts = sortAlerts(o.alerts || []);
-  const attention = alerts.slice(0, 5);
+  const rows = healthRows(o, extra);
   pollPage(15000);
   return ui.page({ title: tx("Overview"), scope: g ? "server" : "mine",
     intro: g ? tx("The state of this server now: what works, what needs attention and what happened last.") : tx("The state of your namespaces now: what works, what needs attention and what happened last.") },
+    overviewAttention(alerts, rows),
     onboarding(o, extra),
-    ui.panel(tx("Health"), { note: tx("Refreshed every 15 s") }, healthTable(healthRows(o, extra))),
-    figures(o, extra),
+    healthBlock(rows),
+    figures(o),
     g && !SYS.historyMissing ? historyPanel(o) : null,
     g && SYS.historyMissing ? h("p", { class: "muted small", text: tx("This server version keeps no metrics history.") }) : null,
-    h("div", { class: "adm-cols-2" },
-      ui.panel(tx("Attention needed"), { actions: [sectionLink("alerts", alerts.length ? tx("All alerts ({n})", { n: num(alerts.length) }) : tx("Alerts"))] },
-        attention.length ? h("div", { class: "adm-alerts", role: "list" }, ...attention.map((a) => alertItem(a, { full: false })))
-          : ui.empty({ kind: "none", title: tx("No active alerts"), text: tx("Nothing needs attention right now.") })),
-      ui.panel(tx("Recent activity"), { note: g ? tx("Job runs and administrative actions") : tx("Job runs") }, recentActivity(o, extra))));
+    ui.panel(tx("Recent activity"), { note: g ? tx("Job runs and administrative actions") : tx("Job runs"),
+      actions: [g ? sectionLink("activity", tx("All activity")) : sectionLink(["operations", "jobs"], tx("Runs"))] }, recentActivity(o, extra)));
 }
 
 // ------------------------------------------------------------------ alerts
@@ -651,15 +726,9 @@ async function renderAlerts() {
   kind.addEventListener("change", () => { f.kind = kind.value; draw(); });
   ns.addEventListener("change", () => { f.ns = ns.value; draw(); });
   draw();
-  const count = (level) => all.filter((a) => a.level === level).length;
   return ui.page({ title: tx("Alerts"), scope: g ? "server" : "mine",
-    intro: tx("Conditions that need an administrator, computed from the server's current state.") },
-    ui.notice("info", tx("Alerts are live, not a ticket queue"),
-      tx("The server computes them each time it is asked. There is no acknowledge, silence or history: an alert disappears when its cause is fixed. \"Since\" is when this server process first saw it and starts again on restart.")),
-    ui.stats(
-      ui.stat(tx("Critical"), num(count("critical")), { tone: count("critical") ? "bad" : "" }),
-      ui.stat(tx("Warnings"), num(count("warning")), { tone: count("warning") ? "warn" : "" }),
-      ui.stat(tx("Information"), num(count("info")))),
+    intro: tx("Conditions that need an administrator, computed from the server's current state."),
+    more: tx("The server computes them each time it is asked. There is no acknowledge, silence or history: an alert disappears when its cause is fixed. \"Since\" is when this server process first saw it and starts again on restart.") },
     all.length ? h("div", { class: "adm-table-bar" }, sev, kind, ns) : null,
     list);
 }
@@ -729,7 +798,7 @@ function auditTable(entries) {
         : e.action ? h("code", { text: e.action }) : h("span", { class: "mono truncate", title: `${e.method} ${e.path}`, text: `${e.method} ${e.path}` })) },
       { key: "actor", label: tx("Actor"), render: (e) => (e.actor ? h("code", { text: e.actor }) : "") },
       { key: "target", label: tx("Target"), optional: true, render: (e) => (e.target ? h("span", { class: "mono truncate", title: e.target, text: e.target }) : "") },
-      { key: "namespace", label: tx("Namespace"), optional: true, render: (e) => (e.namespace ? h("code", { text: e.namespace }) : "") },
+      { key: "namespace", label: tx("Namespace"), optional: true, hidden: true, render: (e) => (e.namespace ? h("code", { text: e.namespace }) : "") },
       { key: "status", label: tx("Status"), num: true, optional: true, render: (e) => (e.status === undefined ? "" : h("span", { class: e.status >= 400 ? "st st-warn" : "", text: String(e.status) })) },
       { key: "remote", label: tx("Client address"), optional: true, hidden: true, render: (e) => (e.remote ? h("code", { text: e.remote }) : "") },
     ],
@@ -745,27 +814,34 @@ async function renderActivity() {
   if (!adm.me.global) return globalOnly(tx("Activity"));
   const A = SYS.audit;
   const q = A.q;
+  const strip = h("div", {});
   const results = h("div", { class: "adm-form", "aria-live": "polite" });
   let rows = [];
   let next = null;
   const drawResults = (r) => {
-    const tampered = typeof r.tampered === "number" ? r.tampered : rows.filter((e) => e.tampered).length;
-    const files = [...new Set(rows.filter((e) => e.tampered && e.file).map((e) => e.file))];
+    const tamperedRows = rows.filter((e) => e.tampered);
+    const tampered = typeof r.tampered === "number" ? r.tampered : tamperedRows.length;
+    const files = [...new Set(tamperedRows.filter((e) => e.file).map((e) => e.file))];
+    const fix = sectionKey(alertKind("audit_dropped").section);
+    strip.replaceChildren(ui.attention([
+      tampered ? { tone: "bad", title: txn("{n} audit line failed its checksum", "{n} audit lines failed their checksum", tampered, { n: num(tampered) }),
+        text: tx("They were changed or damaged after being written. Keep a copy of the audit files (data/audit/ on the server) before anything else, and find out who had access to them.")
+          + (files.length ? ` ${tx("Files")}: ${files.join(", ")}` : ""),
+        action: tamperedRows.length ? { label: tx("Open"), run: () => auditDetail(tamperedRows[0]) } : null } : null,
+      r.dropped ? { tone: "warn", title: txn("{n} audit event was dropped", "{n} audit events were dropped", r.dropped, { n: num(r.dropped) }),
+        text: tx("They could not be written, so the trail has gaps since the server started. Check free space and write errors on the data disk."),
+        action: fix ? { label: tx("Fix in {section}", { section: ADMIN.sections.get(fix).label }), section: fix } : null } : null,
+    ], { ok: tx("Checked: the checksums of the loaded entries and dropped events.") }));
     const more = next ? h("button", { type: "button" }, tx("Load older")) : null;
     more?.addEventListener("click", ui.once(more, async () => {
       try { const r2 = await fetchAudit(next); rows = rows.concat(r2.entries || []); next = r2.next_before || null; drawResults(r2); } catch (err) { toast(err.message); }
     }));
-    results.replaceChildren(...[
-      tampered ? ui.notice("bad", txn("{n} audit line failed its checksum", "{n} audit lines failed their checksum", tampered, { n: num(tampered) }),
-        tx("They were changed or damaged after being written. Keep a copy of the audit files (data/audit/ on the server) before anything else, and find out who had access to them."),
-        files.length ? h("p", { class: "small" }, tx("Files"), ": ", ...files.map((f) => h("code", { text: f + " " }))) : null) : null,
-      r.dropped ? ui.notice("warn", txn("{n} audit event was dropped", "{n} audit events were dropped", r.dropped, { n: num(r.dropped) }),
-        tx("They could not be written, so the trail has gaps since the server started. Check free space and write errors on the data disk.")) : null,
-      A.legacy ? ui.notice("info", tx("Filtered in the browser"), tx("This server version does not filter the audit log: the newest 500 entries were read and filtered here, and older ones cannot be loaded.")) : null,
+    results.replaceChildren(
       auditTable(rows),
       h("div", { class: "row-end" },
         h("span", { class: "muted small", text: txn("{n} entry loaded", "{n} entries loaded", rows.length, { n: num(rows.length) }) }),
-        h("span", { class: "spacer" }), more)].filter(Boolean));
+        h("span", { class: "spacer" }), more),
+      A.legacy ? h("p", { class: "muted small", text: tx("This server version does not filter the audit log: the newest 500 entries were read and filtered here, and older ones cannot be loaded.") }) : null);
   };
   const load = async () => {
     const r = await fetchAudit(undefined);
@@ -773,14 +849,14 @@ async function renderActivity() {
     drawResults(r);
   };
 
-  const kind = ui.select([["", tx("Actions and requests")], ["action", tx("Administrative actions")], ["request", tx("Requests")]], q.kind);
-  const action = ui.input({ value: q.action, placeholder: "token.", list: "sys-audit-actions" });
+  const kind = ui.select([["", tx("Actions and requests")], ["action", tx("Administrative actions")], ["request", tx("Requests")]], q.kind, { "aria-label": tx("Kind") });
+  const action = ui.input({ value: q.action, placeholder: `${tx("Action")} (token.)`, list: "sys-audit-actions", "aria-label": tx("Action"), title: tx("Exact action, or a prefix ending with a dot (token.)") });
   const actions = h("datalist", { id: "sys-audit-actions" }, ...AUDIT_ACTIONS.map((a) => h("option", { value: a })));
-  const actor = ui.input({ value: q.actor, placeholder: tx("token id") });
-  const ns = ui.input({ value: q.namespace, placeholder: "acme/web/prod" });
+  const actor = ui.input({ value: q.actor, placeholder: tx("Actor"), "aria-label": tx("Actor"), title: tx("The token id that acted") });
+  const ns = ui.input({ value: q.namespace, placeholder: tx("Namespace"), "aria-label": tx("Namespace") });
   const since = ui.input({ type: "datetime-local", value: q.since });
   const until = ui.input({ type: "datetime-local", value: q.until });
-  const apply = h("button", { type: "button", class: "primary" }, tx("Apply filters"));
+  const apply = h("button", { type: "submit" }, tx("Apply filters"));
   const clear = h("button", { type: "button", class: "ghost" }, tx("Clear filters"));
   const read = () => { q.kind = kind.value; q.action = action.value; q.actor = actor.value; q.namespace = ns.value; q.since = since.value; q.until = until.value; };
   const run = async () => { read(); try { await load(); } catch (err) { results.replaceChildren(ui.empty({ kind: "error", text: err.message })); } };
@@ -789,20 +865,19 @@ async function renderActivity() {
     for (const el of [kind, action, actor, ns, since, until]) el.value = "";
     await run();
   }));
-  const form = h("form", { class: "adm-form", onsubmit: (ev) => { ev.preventDefault(); apply.click(); } },
-    h("div", { class: "adm-form-grid" },
-      ui.field(tx("Kind"), kind),
-      ui.field(tx("Action"), action, { hint: tx("Exact action, or a prefix ending with a dot (token.)") }),
-      ui.field(tx("Actor"), actor, { hint: tx("The token id that acted") }),
-      ui.field(tx("Namespace"), ns),
-      ui.field(tx("From"), since, { hint: tx("Your local time") }),
-      ui.field(tx("Until"), until, { hint: tx("Your local time") })),
-    actions,
-    h("div", { class: "row-end" }, clear, apply));
+  const time = ui.fold(tx("More filters"), h("div", { class: "adm-form-grid" },
+    ui.field(tx("From"), since, { hint: tx("Your local time") }),
+    ui.field(tx("Until"), until, { hint: tx("Your local time") })));
+  if (q.since || q.until) time.open = true;
+  const form = h("form", { class: "adm-form", "aria-label": tx("Filters"), onsubmit: (ev) => ev.preventDefault() },
+    h("div", { class: "adm-table-bar" }, kind, action, actor, ns, h("span", { class: "spacer" }), clear, apply),
+    time, actions);
   await load();
   return ui.page({ title: tx("Activity"), scope: "server",
-    intro: tx("The audit log: administrative actions (who changed what) and requests to the API. Entries are checksummed; secrets are never recorded.") },
-    ui.panel(tx("Filters"), {}, form),
+    intro: tx("The audit log: who changed what, and every request to the API."),
+    more: tx("The audit log: administrative actions (who changed what) and requests to the API. Entries are checksummed; secrets are never recorded.") },
+    strip,
+    form,
     results);
 }
 
@@ -840,16 +915,39 @@ function promoteButton(ha) {
   return b;
 }
 
+/** Plain explanations of the replication words, shown where they first appear. */
+const TERMS = {
+  epoch: () => tx("A number raised by each promotion. A primary with an older epoch is refused, so two primaries never write at once."),
+  fenced: () => tx("Stopped by a newer primary: it refuses ingestion and administrative changes until it rejoins as a replica."),
+  ack: () => tx("Producers that send this header wait until the replica has their records, up to the timeout."),
+};
+
 async function renderAvailability() {
   if (!adm.me.global) return globalOnly(tx("High availability"));
   const ha = await adminApi("GET", "/v1/admin/ha");
+  noteHa(ha);
   pollPage(15000);
   const repl = Object.entries(ha.replication || {});
-  const failing = repl.filter(([, r]) => r.state === "Failed").length;
+  const failingNs = repl.filter(([, r]) => r.state === "Failed");
+  const failing = failingNs.length;
   const control = ha.control && Object.keys(ha.control).length ? ha.control : null;
   const linkState = failing || control?.state === "Failed" ? "down" : repl.length || control ? "on" : "none";
   const linkLabel = linkState === "down" ? tx("Replication failing") : linkState === "on" ? tx("Replication running") : tx("No replication reported");
-  const self = (lines) => node(tx("This server · {role}", { role: roleWord(ha.role) }), [tx("epoch {epoch}", { epoch: ha.epoch }), ...lines], "self");
+  const epochLine = h("span", { class: "small muted" }, ui.term(tx("Epoch"), TERMS.epoch()), " ", String(ha.epoch ?? "–"));
+  const self = (lines) => node(tx("This server · {role}", { role: roleWord(ha.role) }), [epochLine, ...lines], "self");
+  const scrollTo = (id) => () => { const el = document.getElementById(id); el?.scrollIntoView({ block: "start" }); el?.querySelector("a, button, [tabindex]")?.focus(); };
+
+  const attention = ui.attention([
+    ha.role === "fenced" ? { tone: "bad", title: tx("This server is fenced"),
+      text: tx("A replica was promoted with epoch {epoch}, so this server refuses ingestion and administrative changes to avoid two primaries. It stays fenced across restarts.", { epoch: ha.fenced_by_epoch ?? "–" }),
+      action: { label: tx("Copy the command"), run: async () => { try { await navigator.clipboard.writeText(REJOIN); toast(tx("Copied")); } catch (err) { toast(err.message); } } } } : null,
+    control?.state === "Failed" ? { tone: "bad", title: tx("Control plane not replicated"),
+      text: control.last_error || alertKind("control_replication_failed").why, action: { label: tx("Details"), run: scrollTo("sys-ha-topology") } } : null,
+    failing ? { tone: "bad", title: `${tx("Replication failing")}: ${txn("{n} namespace failed", "{n} namespaces failed", failing, { n: num(failing) })}`,
+      text: failingNs.slice(0, 3).map(([ns, r]) => (r.last_error ? `${ns}: ${r.last_error}` : ns)).join(" · "),
+      action: { label: tx("Details"), run: scrollTo("sys-ha-replication") } } : null,
+  ], { ok: tx("Checked: fencing and the replication of data and of the control plane.") });
+
   let topo; let explain;
   if (ha.role === "primary") {
     topo = h("div", { class: "adm-topo pair" },
@@ -859,9 +957,9 @@ async function renderAvailability() {
     explain = ui.kv([
       [tx("Link"), linkState === "down" ? ui.status("bad", linkLabel) : linkState === "on" ? ui.status("ok", linkLabel) : ui.status("off", linkLabel)],
       [tx("Control plane"), control ? h("span", {}, control.state === "Running" ? ui.status("ok", tx("Replicating")) : ui.status("bad", tx("Failed")),
-        control.revision !== null && control.revision !== undefined ? h("span", { class: "muted small", text: tx("revision {revision}", { revision: control.revision }) }) : null,
-        control.last_error ? h("span", { class: "small", text: control.last_error }) : null) : h("span", { class: "muted", text: tx("not sent yet") })],
-      [tx("Replicated acknowledgement"), tx("LatticeLog-Ack: replicated waits up to {seconds} s for the replica", { seconds: ha.replicated_ack_timeout_seconds })],
+        control.revision !== null && control.revision !== undefined ? h("span", { class: "muted small", text: tx("revision {revision}", { revision: control.revision }) }) : null) : h("span", { class: "muted", text: tx("not sent yet") })],
+      [tx("Replicated acknowledgement"), h("span", {}, ui.term("LatticeLog-Ack: replicated", TERMS.ack()), " ",
+        h("span", { class: "muted", text: tx("waits up to {seconds} s", { seconds: ha.replicated_ack_timeout_seconds }) }))],
     ]);
   } else if (ha.role === "replica") {
     topo = h("div", { class: "adm-topo pair" },
@@ -874,16 +972,17 @@ async function renderAvailability() {
     ]);
   } else if (ha.role === "fenced") {
     topo = h("div", { class: "adm-topo pair" },
-      self([ha.fenced_at ? h("span", { class: "small muted" }, tx("fenced"), " ", ui.time(ha.fenced_at)) : null]),
+      self([ha.fenced_at ? h("span", { class: "small muted" }, ui.term(tx("fenced"), TERMS.fenced()), " ", ui.time(ha.fenced_at)) : ui.term(tx("fenced"), TERMS.fenced())]),
       link("down", tx("Replaced by a newer primary")),
       node(tx("Newer primary"), [tx("epoch {epoch}", { epoch: ha.fenced_by_epoch ?? "–" }), tx("its address is not known here")], "missing"));
     explain = h("div", { class: "adm-form" },
-      ui.notice("bad", tx("This server is fenced"), tx("A replica was promoted with epoch {epoch}, so this server refuses ingestion and administrative changes to avoid two primaries. It stays fenced across restarts.", { epoch: ha.fenced_by_epoch ?? "–" })),
       h("p", { text: tx("Send producers to the new primary. To reuse this server, stop it and turn it into an empty replica with the command line (not available from the console):") }),
       h("div", { class: "row-end" }, h("code", { class: "mono", text: REJOIN }), ui.copy(REJOIN, tx("Copy the command"))));
+  } else {
+    topo = h("div", { class: "adm-topo" }, self([tx("standalone: no replica configured")]));
   }
 
-  const replTable = repl.length || ha.role === "primary" ? ui.panel(tx("Replication by namespace"), { note: tx("Asynchronous: lag is the number of records not yet on the replica") }, ui.table({
+  const replTable = repl.length || ha.role === "primary" ? ui.panel(tx("Replication by namespace"), { id: "sys-ha-replication", note: tx("Asynchronous: lag is the number of records not yet on the replica") }, ui.table({
     id: "sys-replication", caption: tx("Replication by namespace"),
     rows: repl.map(([ns, r]) => ({ ns, ...r })),
     search: (r) => `${r.ns} ${r.last_error || ""}`,
@@ -893,13 +992,13 @@ async function renderAvailability() {
       { key: "ns", label: tx("Namespace"), render: (r) => h("code", { text: r.ns }) },
       { key: "state", label: tx("State"), render: (r) => (r.state === "Running" ? ui.status("ok", tx("Replicating")) : ui.status("bad", tx("Failed"))) },
       { key: "lag_records", label: tx("Lag (records)"), num: true, render: (r) => h("span", { class: r.lag_records > 0 ? "st st-warn" : "", text: num(r.lag_records) }) },
-      { key: "replicated_through", label: tx("Replicated through"), num: true, sort: (r) => Number(r.replicated_through), render: (r) => h("code", { text: r.replicated_through }) },
+      { key: "replicated_through", label: tx("Replicated through"), num: true, optional: true, sort: (r) => Number(r.replicated_through), render: (r) => h("code", { text: r.replicated_through }) },
       { key: "last_error", label: tx("Last error"), cls: "wrap", render: (r) => r.last_error || "" },
     ],
   })) : null;
 
-  const standalone = ha.role === "standalone" ? h("div", { class: "adm-form" },
-    ui.notice("info", tx("This server runs alone"), tx("No replica is configured, so if this server or its disk is lost, data since the last backup is lost too.")),
+  const standalone = ha.role === "standalone" ? ui.fold(tx("This server runs alone: how to add a replica"),
+    h("p", { text: tx("No replica is configured, so if this server or its disk is lost, data since the last backup is lost too.") }),
     h("div", { class: "adm-cols-2" },
       ui.panel(tx("What replication gives"), {}, h("ul", {},
         h("li", { text: tx("One replica receives every namespace and the control plane (namespaces, tokens, settings, jobs) asynchronously.") }),
@@ -913,20 +1012,16 @@ async function renderAvailability() {
         h("li", { text: tx("After the first start, data/ha.json decides the role, not the flags.") }))))) : null;
 
   return ui.page({ title: tx("High availability"), scope: "node",
-    intro: tx("One primary replicates every namespace and its configuration to one replica. Promotion is manual; epochs keep an old primary from writing once a replica has been promoted."),
+    intro: tx("One primary copies every namespace and its configuration to one replica; promotion is manual."),
+    more: [tx("One primary replicates every namespace and its configuration to one replica. Promotion is manual; epochs keep an old primary from writing once a replica has been promoted."),
+      tx("Not implemented: promotion is a manual decision, and there is one replica. An old primary that cannot reach the promoted server keeps acknowledging writes sent with the default acknowledgement until it does; writes sent with LatticeLog-Ack: replicated are never confirmed by it. See docs/operations/replication.md.")],
     actions: ha.role === "replica" ? [promoteButton(ha)] : [] },
-    ui.stats(
-      ui.stat(tx("Role"), roleWord(ha.role), { tone: ha.role === "fenced" ? "bad" : ha.role === "standalone" ? "off" : "" }),
-      ui.stat(tx("Epoch"), String(ha.epoch ?? "–"), { sub: ha.promoted_at ? h("span", {}, tx("promoted"), " ", ui.time(ha.promoted_at)) : tx("raised by each promotion") }),
-      ha.role === "primary" ? ui.stat(tx("Namespaces replicated"), num(repl.length), { sub: failing ? txn("{n} failing", "{n} failing", failing, { n: num(failing) }) : tx("none failing"), tone: failing ? "bad" : "" }) : null,
-      ui.stat(tx("Replicated acknowledgement"), ha.role === "primary" && repl.length ? tx("Available") : tx("Off"), { sub: tx("waits up to {seconds} s", { seconds: ha.replicated_ack_timeout_seconds }), tone: ha.role === "primary" && repl.length ? "" : "off" })),
-    topo ? ui.panel(tx("Topology"), {}, topo, explain) : null,
+    attention,
+    ui.panel(tx("Topology"), { id: "sys-ha-topology" }, topo, explain),
     ha.role === "replica" ? ui.notice("warn", tx("Promote only when the primary is lost"),
       tx("Promotion makes this server accept writes. If the old primary still runs, stop it or cut it off from producers first: until it reaches this server it keeps accepting writes, which this server never sees.")) : null,
     standalone,
-    replTable,
-    ui.empty({ kind: "unimplemented", title: tx("Automatic failover and quorum writes"),
-      text: tx("Not implemented: promotion is a manual decision, and there is one replica. An old primary that cannot reach the promoted server keeps acknowledging writes sent with the default acknowledgement until it does; writes sent with LatticeLog-Ack: replicated are never confirmed by it. See docs/operations/replication.md.") }));
+    replTable);
 }
 
 // ------------------------------------------------------------------ registration
@@ -934,6 +1029,6 @@ async function renderAvailability() {
 ADMIN.section({ key: "overview", group: "system", label: tx("Overview"), icon: "server", hotkey: "i", render: renderOverview });
 ADMIN.section({ key: "alerts", group: "system", label: tx("Alerts"), icon: "bell", hotkey: "l", render: renderAlerts, badge: () => alertBadge() });
 ADMIN.section({ key: "activity", group: "system", label: tx("Activity"), icon: "activity", hotkey: "c", render: renderActivity, visible: () => !!adm.me?.global });
-ADMIN.section({ key: "availability", group: "system", label: tx("High availability"), icon: "nodes", hotkey: "h", render: renderAvailability, visible: () => !!adm.me?.global });
+ADMIN.section({ key: "availability", group: "system", label: tx("High availability"), icon: "nodes", hotkey: "h", render: renderAvailability, badge: haBadge, visible: () => !!adm.me?.global });
 
 })();

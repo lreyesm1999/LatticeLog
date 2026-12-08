@@ -399,7 +399,6 @@ const I18N = (() => {
     "Restore…": "Restaurar…",
     "Backup taken": "Backup hecho",
     "Back up now": "Hacer backup ahora",
-    "Backups copy every segment and verify it by reading it back; segments already in the previous backup are shared, not copied again. Each backup is complete on its own.": "Los backups copian cada segmento y lo verifican leyéndolo de nuevo; los segmentos que ya estaban en el backup anterior se comparten, no se vuelven a copiar. Cada backup está completo por sí solo.",
     "Restore from": "Restaurar desde",
     "Local copy": "Copia local",
     "Restore": "Restaurar",
@@ -460,12 +459,8 @@ const I18N = (() => {
     "Primary": "Primario",
     "Replica": "Réplica",
     "Fenced": "Aislado",
-    "Role": "Rol",
     "Epoch": "Epoch",
-    "raised by each promotion": "sube con cada promoción",
     "Replicated acknowledgement": "Confirmación replicada",
-    "Available": "Disponible",
-    "LatticeLog-Ack: replicated waits up to {seconds} s for the replica": "LatticeLog-Ack: replicated espera hasta {seconds} s a la réplica",
     "Promote to primary": "Promover a primario",
     "Promote": "Promover",
     "Promoted": "Promovido",
@@ -473,7 +468,6 @@ const I18N = (() => {
     "One primary replicates every namespace and its configuration to one replica. Promotion is manual; epochs keep an old primary from writing once a replica has been promoted.": "Un primario replica cada namespace y su configuración a una réplica. La promoción es manual; los epochs impiden que un primario antiguo escriba una vez promovida la réplica.",
     "Replicated through": "Replicado hasta",
     "Lag (records)": "Retraso (registros)",
-    "Automatic failover and quorum writes": "Conmutación automática y escrituras con quórum",
     "Not implemented: promotion is a manual decision, and there is one replica. An old primary that cannot reach the promoted server keeps acknowledging writes sent with the default acknowledgement until it does; writes sent with LatticeLog-Ack: replicated are never confirmed by it. See docs/operations/replication.md.": "No implementado: la promoción es una decisión manual y hay una sola réplica. Un primario antiguo que no llega al servidor promovido sigue confirmando las escrituras enviadas con la confirmación por defecto hasta que llega; las enviadas con LatticeLog-Ack: replicated nunca las confirma. Ver docs/operations/replication.md.",
 
     // ---------------------------------------------------------------- admin.js: security
@@ -484,13 +478,9 @@ const I18N = (() => {
     "Jobs at the same time": "Jobs a la vez",
     "Save settings": "Guardar ajustes",
     "Settings saved": "Ajustes guardados",
-    "Active tokens": "Tokens activos",
-    "{n} with admin": "{n} con admin",
-    "Your token": "Tu token",
     "every namespace": "todos los namespaces",
     "Backup and archive encryption": "Cifrado de backups y archivos",
     "On": "Activado",
-    "start the server with --encryption-key-file": "arranca el servidor con --encryption-key-file",
     "Encryption of live data": "Cifrado de los datos vivos",
 
     // ---------------------------------------------------------------- index.html
