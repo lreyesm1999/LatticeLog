@@ -384,12 +384,13 @@ async function renderBackups() {
     holder.replaceChildren(h("div", { class: "loading" }, h("span", { class: "spinner" }), "Loading…"));
     const ns = pick.value;
     const { backups } = await adminApi("GET", "/v1/admin/backups", { ns });
-    holder.replaceChildren(table(["Backup", "Created", "#Records", "#Size", "#Reused", ""], backups.map((b) => h("tr", {},
+    holder.replaceChildren(table(["Backup", "Created", "Encrypted", "#Records", "#Size", "#Reused", ""], backups.map((b) => h("tr", {},
       h("td", { class: "mono small", text: b.backup }), h("td", { class: "small", text: when(b.created) }),
+      h("td", { class: "small" }, b.key_id ? h("span", { class: "mono", title: "Key ID", text: b.key_id }) : badge("no", "warn")),
       h("td", { class: "num", text: b.records === null || b.records === undefined ? "" : num(b.records) }), h("td", { class: "num", text: bytes(b.bytes) }),
       h("td", { class: "num", text: b.reused_bytes ? bytes(b.reused_bytes) : "" }),
       h("td", { class: "row-end" },
-        h("button", { type: "button", class: "small", onclick: async () => { try { const r = await adminApi("POST", "/v1/admin/backups/verify", { ns, backup: b.backup }); toast(r.ok ? `Verified: ${num(r.records)} records` : `Verification failed: ${r.issues.length} issue(s)`); } catch (err) { toast(err.message); } } }, "Verify"),
+        h("button", { type: "button", class: "small", onclick: async () => { try { const r = await adminApi("POST", "/v1/admin/backups/verify", { ns, backup: b.backup }); toast(!r.ok ? `Verification failed: ${r.issues.length} issue(s)` : r.encrypted && !r.contents_checked ? "Hashes match; the key for this backup is not loaded, so its contents were not checked" : `Verified: ${num(r.records)} records`); } catch (err) { toast(err.message); } } }, "Verify"),
         h("button", { type: "button", class: "small", onclick: () => restoreDialog(ns, b.backup) }, "Restore…")))), "No backups of this namespace yet."));
   };
   pick.addEventListener("change", () => load().catch((err) => toast(err.message)));
@@ -484,7 +485,8 @@ async function renderAvailability() {
 }
 
 async function renderSecurity() {
-  const [settings, { tokens }] = await Promise.all([adminApi("GET", "/v1/admin/settings"), adminApi("GET", "/v1/admin/tokens")]);
+  const [settings, { tokens }, o] = await Promise.all([adminApi("GET", "/v1/admin/settings"), adminApi("GET", "/v1/admin/tokens"), adminApi("GET", "/v1/admin/overview")]);
+  const enc = o.storage.encryption || {};
   const active = tokens.filter((t) => t.state === "active");
   const explicit = h("input", { type: "checkbox" }); explicit.checked = settings.require_explicit_namespaces;
   const trash = input({ type: "number", min: "0", max: "3650", value: settings.trash_days });
@@ -498,8 +500,11 @@ async function renderSecurity() {
     h("div", { class: "cards" },
       statCard("Active tokens", num(active.length), `${active.filter((t) => t.scopes.includes("admin")).length} with admin`),
       statCard("Expiring tokens", num(active.filter((t) => t.expires).length), "have an expiry date"),
-      statCard("Your token", adm.me.id, `${adm.me.scopes.join(", ")} · ${adm.me.global ? "every namespace" : adm.me.namespaces.join(", ")}`)),
-    notAvailable("Encryption at rest", "Not implemented. Records, indexes and backups are stored unencrypted: protect the data, backup and archive directories with disk encryption and file permissions. The design (AES-256-GCM per block, envelope keys, key providers) is in docs/enterprise."),
+      statCard("Your token", adm.me.id, `${adm.me.scopes.join(", ")} · ${adm.me.global ? "every namespace" : adm.me.namespaces.join(", ")}`),
+      statCard("Backup and archive encryption", enc.backups_and_archives ? "On" : "Off",
+        enc.backups_and_archives ? `XChaCha20-Poly1305 · key ${enc.key_id}${enc.keys > 1 ? ` · ${enc.keys - 1} older key(s) for reading` : ""}` : "start the server with --encryption-key-file",
+        enc.backups_and_archives ? "" : "warn")),
+    notAvailable("Encryption of live data", "Not implemented. Segments and indexes in the data directory are stored unencrypted: protect it with disk encryption and file permissions. Backups and retention archives are encrypted when the server has a key file. The design for live data is in ADR-0015."),
     form_);
 }
 

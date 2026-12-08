@@ -15,6 +15,8 @@ This guide covers namespaces, tokens, retention, backups and scheduled jobs. The
 | `data/audit/` | administrative audit log, CRC per line | on every administrative action |
 | `--backup-dir` | one directory per backup, `BACKUP.json` manifest | backups |
 | `--archive-dir` | segments archived by retention, `ARCHIVE.jsonl` | retention with `archive` |
+| `--encryption-key-file` | keys that encrypt backups and archives (optional) | `latticelog-server keygen` |
+| `data/ops/work` | scratch space for verification and the active segment's copy | backups, verification |
 
 If `control.json` does not parse, the server refuses to start rather than run with an empty configuration. Restore it
 from a copy (include it in your host backups) or move it away deliberately.
@@ -101,9 +103,36 @@ latticelog-server admin backups restore shop/prod/orders-restored <backup> --fro
 - `BACKUP.json` records size, records and SHA-256 per file. `verify` recomputes all of it.
 - Restore never overwrites: it restores into a namespace that does not exist. Offline, with the server stopped:
   `latticelog-server verify-backup <dir>` and `latticelog-server restore --backup <dir> --data <data> --ns <ns>`.
-- **Not available**: remote destinations (S3), encryption of backups, and bandwidth limits. Copy the backup
-  directory off the machine with your own tools (`rsync`, `rclone`) and encrypt the volume; a hard-linked file copied
-  elsewhere becomes an ordinary file, which is fine.
+- **Not available**: remote destinations (S3) and bandwidth limits. Copy the backup directory off the machine with
+  your own tools (`rsync`, `rclone`); a hard-linked file copied elsewhere becomes an ordinary file, which is fine.
+
+### Encrypted backups and archives
+
+Builds with the cargo feature `encryption` (the container image and CI builds have it) encrypt backups and retention
+archives when the server has a key file (ADR-0015).
+
+```sh
+latticelog-server keygen /etc/latticelog/backup.key            # prints the key ID; chmod 600 is set for you
+latticelog-server serve --data /var/lib/latticelog --tokens tokens.json --backup-dir /backups \
+    --archive-dir /archive --encryption-key-file /etc/latticelog/backup.key
+```
+
+- Every file of a backup except `BACKUP.json` is stored as `<name>.enc` (XChaCha20-Poly1305, STREAM, 64 KiB chunks);
+  so are archived segments and their `STORE.json`. `BACKUP.json` keeps names, counts, sizes and hashes, and the key ID.
+- **Keep a copy of the key file away from the backups.** Without it, encrypted backups and archives cannot be read by
+  anyone, including you.
+- `verify` without the key checks sizes and SHA-256 only (`contents_checked: false`); with it, every file is
+  decrypted (any change fails authentication) and every segment is read back.
+- Offline: `verify-backup <dir> --key-file <file>`, `restore … --key-file <file>`, and
+  `latticelog-server decrypt --key-file <file> <in.enc> <out>` for a single file (for example an archived segment, which
+  `latticelog verify` or `latticelog read` can then open).
+- **Rotation**: `latticelog-server keygen <file> --rotate` puts a new key first and keeps the old ones for reading;
+  restart the server. New backups use the new key and copy every segment again; older backups stay readable while the
+  old key stays in the file. Remove an old key only once no kept backup or archive uses it (`key_id` in `BACKUP.json`
+  and `ARCHIVE.jsonl`).
+- On Unix the key file must be readable by its owner only, or the server refuses to start.
+- **Not encrypted**: the data directory itself (segments, indexes, `control.json`). Use disk encryption (LUKS,
+  BitLocker, encrypted cloud volumes) for it.
 
 ### RPO and RTO, honestly
 - **RPO** without a replica: the time since the last backup, minus what producers still hold in their spools. With a
@@ -138,5 +167,5 @@ latticelog-server admin jobs runs --limit 20
 outcome). Lines whose checksum does not match are shown as tampered. The audit records who did what, never secrets.
 
 ## Not available (see `docs/enterprise/README.md`)
-Encryption at rest (ADR-0015; use disk encryption), object storage and tiers (ADR-0016), automatic failover and a
-replicated control plane (ADR-0017), selective retention, CPU/IO throttling of jobs.
+Encryption of live data (ADR-0015; use disk encryption), object storage and tiers (ADR-0016), automatic failover and
+a replicated control plane (ADR-0017), selective retention, CPU/IO throttling of jobs, a KMS or HSM for keys.

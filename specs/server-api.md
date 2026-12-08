@@ -140,8 +140,17 @@ replication status are for administrators of `*` only.
 | `PATCH`/`DELETE /v1/admin/jobs/{id}` | `{enabled?, every?, cron?, max_retries?, options?}` | changes / removes a job (409 while it runs) |
 | `POST /v1/admin/jobs/{id}/run`, `/cancel` | — | runs now; cancel stops a running job before its next namespace, or drops a pending retry |
 | `GET /v1/admin/runs` | `job`, `limit` | run history (`ops/runs.jsonl`): started, succeeded, failed, cancelled, interrupted |
-| `GET /v1/admin/backups` | `ns` | backups of a namespace with their manifests |
-| `POST /v1/admin/backups/verify` | `ns`, `backup` | checks sizes, SHA-256 of every segment against `BACKUP.json`, readability and record count |
+| `GET /v1/admin/backups` | `ns` | backups of a namespace with their manifests (`key_id` when encrypted) |
+| `POST /v1/admin/backups/verify` | `ns`, `backup` | checks sizes, SHA-256 of every segment against `BACKUP.json`, readability and record count; for an encrypted backup also `encrypted`, `key_id` and `contents_checked` (false when the server lacks that key: only sizes and hashes were checked) |
+
+**Encrypted backups and archives** (cargo feature `encryption`, server option `--encryption-key-file` /
+`LATTICELOG_ENCRYPTION_KEY_FILE`; ADR-0015). Every backup file except `BACKUP.json` is written as `<name>.enc`
+(XChaCha20-Poly1305 in STREAM, 64 KiB chunks), and `BACKUP.json` gains `encryption: {algorithm, key_id}` and, per
+segment, `plain_bytes`, `plain_sha256` and `footer_crc`. Archived segments and the archive's `STORE.json` are
+encrypted the same way, and their `ARCHIVE.jsonl` lines carry `key_id` and `plain_sha256`. Restoring an encrypted
+backup without its key is refused with 409 `encryption_key_missing`. `whoami.features.encrypted_backups` and
+`overview.storage.encryption` (`backups_and_archives`, `key_id`, `keys`, `live_data: false`) report the state. Live
+data is not encrypted.
 
 Ingestion checks, in this order and only when configured: the namespace state, `require_explicit_namespaces` (404
 `namespace_not_found`), the namespace rate quota (429 `namespace_rate_limited`), and the storage quota (507
@@ -177,6 +186,6 @@ retention, erasure, deletion or purge is refused with 409 `legal_hold` while the
 ## 7. Not yet
 
 - gRPC read API; query snapshots pinned across requests; per-tenant byte quotas for reads.
-- Cluster: sharding, routing, consensus and automatic failover (P19); object storage tiers (P20); encryption at rest.
+- Cluster: sharding, routing, consensus and automatic failover (P19); object storage tiers (P20); encryption of live data (backups and archives are covered).
 - Retention by severity, service or attribute (needs segments split by those values first).
 - An `admin` token cannot run reads outside its namespaces unless they include `*`.

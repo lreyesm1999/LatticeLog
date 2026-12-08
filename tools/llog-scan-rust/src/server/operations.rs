@@ -623,8 +623,14 @@ pub fn retention(
                 .map(|(segment, _)| segment.clone())
                 .collect();
             archived = Some(
-                backups::archive_segments(&archive, ns, &server.store_path(ns), &segments)
-                    .map_err(ApiError::storage)?,
+                backups::archive_segments(
+                    &archive,
+                    ns,
+                    &server.store_path(ns),
+                    &segments,
+                    server.keys.as_deref(),
+                )
+                .map_err(ApiError::storage)?,
             );
         }
         let mut result = namespace
@@ -667,7 +673,8 @@ fn verify_backups(server: &Server, ns: &str) -> ApiResult<Value> {
     let mut checked = Vec::new();
     let mut bad = 0;
     for (name, path, _) in backups::list(&root, ns).map_err(ApiError::storage)? {
-        let result = backups::verify(&path).map_err(ApiError::storage)?;
+        let result = backups::verify(&path, server.keys.as_deref(), &server.work_dir())
+            .map_err(ApiError::storage)?;
         bad += usize::from(!result["ok"].as_bool().unwrap_or(false));
         checked.push(json!({"backup": name, "ok": result["ok"], "records": result["records"], "issues": result["issues"]}));
     }

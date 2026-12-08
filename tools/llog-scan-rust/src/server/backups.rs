@@ -4,7 +4,10 @@
 //! `INGEST-CHECKPOINT.json`, `segments/`) and a manifest, `BACKUP.json`, with the SHA-256 of every segment. Sealed
 //! segments already present in the previous backup are hard links, so every backup is complete by itself: removing
 //! one never makes another unrecoverable.
-use super::{ApiError, ApiResult, Server, hex, new_key, now_nanos, store, time_text};
+//!
+//! With an encryption key (`--encryption-key-file`), every file except `BACKUP.json` is stored encrypted as
+//! `<name>.enc` (`crypt`), and so are the segments archived by retention.
+use super::{ApiError, ApiResult, Server, crypt, hex, new_key, now_nanos, store, time_text};
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use std::{
@@ -27,6 +30,11 @@ fn not_configured() -> ApiError {
     )
 }
 
+/// True for a complete backup directory, plain or encrypted.
+pub fn is_backup(path: &Path) -> bool {
+    path.join("STORE.json").is_file() || path.join(format!("STORE.json{}", crypt::SUFFIX)).is_file()
+}
+
 pub fn root(server: &Server) -> ApiResult<PathBuf> {
     server.backup_dir.clone().ok_or_else(not_configured)
 }
@@ -44,7 +52,7 @@ pub fn list(root: &Path, ns: &str) -> std::io::Result<Vec<(String, PathBuf, Valu
     for entry in entries {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().into_owned();
-        if name.starts_with('.') || !entry.path().join("STORE.json").is_file() {
+        if name.starts_with('.') || !is_backup(&entry.path()) {
             continue;
         }
         let manifest = fs::read(entry.path().join(MANIFEST))
@@ -74,12 +82,16 @@ pub fn create(server: &Server, ns: &str, keep: Option<usize>) -> ApiResult<Value
             let _ = fs::remove_dir_all(entry.path());
         }
     }
+    let keys = server.keys.as_deref();
     let previous = list(&root, ns)
         .map_err(ApiError::storage)?
         .into_iter()
         .rev()
-        .find(|(_, _, manifest)| manifest["store_id"] == namespace.store_id.as_str())
-        .map(|(_, path, _)| path);
+        .find(|(_, _, manifest)| {
+            manifest["store_id"] == namespace.store_id.as_str()
+                && manifest["encryption"].is_object() == keys.is_some()
+        })
+        .map(|(_, path, manifest)| (path, manifest));
     // Read before the snapshot: sealing a segment saves the cursors, and cursors newer than the copied records
     // would make the restored store acknowledge records it does not hold.
     let store_dir = server.store_path(ns);
@@ -93,16 +105,30 @@ pub fn create(server: &Server, ns: &str, keep: Option<usize>) -> ApiResult<Value
     let manifest = json!({
         "format": "latticelog.backup.v1", "namespace": ns, "store_id": namespace.store_id,
         "created": time_text(created), "last_sequence": snapshot.last.to_string(),
-        "previous": previous.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()),
+        "previous": previous.as_ref().and_then(|(p, _)| p.file_name()).map(|n| n.to_string_lossy().into_owned()),
     });
-    let copy = store::copy_backup_reusing(
-        &store_dir,
-        &target.join(&name),
-        &snapshot,
-        checkpoint.as_deref(),
-        previous.as_deref(),
-        &manifest,
-    )
+    let copy = match keys {
+        Some(keys) => store::copy_backup_encrypted(
+            &store_dir,
+            &target.join(&name),
+            &snapshot,
+            checkpoint.as_deref(),
+            previous
+                .as_ref()
+                .map(|(path, manifest)| (path.as_path(), manifest)),
+            &manifest,
+            keys,
+            &server.work_dir(),
+        ),
+        None => store::copy_backup_reusing(
+            &store_dir,
+            &target.join(&name),
+            &snapshot,
+            checkpoint.as_deref(),
+            previous.as_ref().map(|(path, _)| path.as_path()),
+            &manifest,
+        ),
+    }
     .map_err(ApiError::storage)?;
     let mut removed = Vec::new();
     if let Some(keep) = keep.filter(|keep| *keep > 0) {
@@ -123,17 +149,25 @@ pub fn create(server: &Server, ns: &str, keep: Option<usize>) -> ApiResult<Value
         "namespace": ns, "backup": name, "segments": snapshot.segments.len(), "records": copy.records,
         "bytes": copy.bytes, "reused_bytes": copy.reused_bytes, "written_bytes": copy.bytes - copy.reused_bytes,
         "verified": true, "issues": [], "removed": removed, "seconds": started.elapsed().as_secs_f64(),
+        "encrypted": keys.is_some(), "key_id": keys.map(crypt::Keyring::active_id),
     }))
 }
 
 /// Checks a backup: every file of the manifest exists with its size and SHA-256, every segment reads back, and the
 /// record count matches.
-pub fn verify(path: &Path) -> std::io::Result<Value> {
+///
+/// An encrypted backup is checked against its manifest without the key. With a key that can read it, every file is
+/// also decrypted (authenticating it) and every segment is decrypted into `work`, read back block by block and
+/// removed; without one the result says `contents_checked: false`.
+pub fn verify(path: &Path, keys: Option<&crypt::Keyring>, work: &Path) -> std::io::Result<Value> {
     let manifest: Value = match fs::read(path.join(MANIFEST)) {
         Ok(bytes) => serde_json::from_slice(&bytes)?,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Value::Null,
         Err(error) => return Err(error),
     };
+    if manifest["encryption"].is_object() {
+        return verify_encrypted(path, &manifest, keys, work);
+    }
     let mut issues = Vec::new();
     let segments = path.join("segments");
     if let Some(files) = manifest["segments"].as_array() {
@@ -173,10 +207,106 @@ pub fn verify(path: &Path) -> std::io::Result<Value> {
             json!({"message": format!("{records} records read, the manifest says {expected}")}),
         );
     }
-    Ok(json!({"ok": issues.is_empty(), "records": records, "issues": issues}))
+    Ok(json!({"ok": issues.is_empty(), "records": records, "issues": issues, "encrypted": false}))
 }
 
-fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+fn verify_encrypted(
+    path: &Path,
+    manifest: &Value,
+    keys: Option<&crypt::Keyring>,
+    work: &Path,
+) -> std::io::Result<Value> {
+    let key_id = manifest["encryption"]["key_id"]
+        .as_str()
+        .unwrap_or_default();
+    let keys = keys.filter(|keys| keys.has(key_id));
+    let mut issues = Vec::new();
+    let segments = path.join("segments");
+    let files = manifest["segments"].as_array().cloned().unwrap_or_default();
+    let scratch = work.join(format!("verify-{}", hex(&new_key()?[..8])));
+    if keys.is_some() {
+        fs::create_dir_all(work)?;
+    }
+    let mut records = 0;
+    for file in &files {
+        let name = file["file"].as_str().unwrap_or_default();
+        let item = segments.join(format!("{name}{}", crypt::SUFFIX));
+        match fs::metadata(&item) {
+            Ok(meta) if Some(meta.len()) != file["bytes"].as_u64() => {
+                issues.push(json!({"file": name, "message": "size differs from the manifest"}));
+                continue;
+            }
+            Ok(_) => {
+                if store::sha256_file(&item)? != file["sha256"].as_str().unwrap_or_default() {
+                    issues.push(
+                        json!({"file": name, "message": "SHA-256 differs from the manifest"}),
+                    );
+                    continue;
+                }
+            }
+            Err(_) => {
+                issues.push(json!({"file": name, "message": "missing"}));
+                continue;
+            }
+        }
+        let Some(keys) = keys else {
+            records += file["records"].as_u64().unwrap_or_default();
+            continue;
+        };
+        let decrypted = keys.decrypt_file(&item, &scratch);
+        match decrypted {
+            Ok(digest) if file["plain_sha256"] != digest.sha256.as_str() => issues.push(
+                json!({"file": name, "message": "decrypted SHA-256 differs from the manifest"}),
+            ),
+            Ok(_) => {
+                let (_, read, problems) = store::verify_file(&scratch);
+                records += read;
+                issues.extend(
+                    problems
+                        .into_iter()
+                        .map(|problem| json!({"file": name, "message": problem})),
+                );
+            }
+            Err(error) => issues.push(json!({"file": name, "message": error.to_string()})),
+        }
+        let _ = fs::remove_file(&scratch);
+    }
+    let present = fs::read_dir(&segments)?.count();
+    if present != files.len() {
+        issues.push(json!({"message": format!("{present} segment files, the manifest lists {}", files.len())}));
+    }
+    if let Some(keys) = keys {
+        for name in ["STORE.json", "INGEST-CHECKPOINT.json"] {
+            let item = path.join(format!("{name}{}", crypt::SUFFIX));
+            if item.exists()
+                && let Err(error) = keys.check_file(&item)
+            {
+                issues.push(json!({"file": name, "message": error.to_string()}));
+            }
+        }
+    }
+    if let Some(expected) = manifest["records"].as_u64()
+        && expected != records
+        && issues.is_empty()
+    {
+        issues.push(
+            json!({"message": format!("{records} records read, the manifest says {expected}")}),
+        );
+    }
+    let mut result = json!({
+        "ok": issues.is_empty(), "records": records, "issues": issues, "encrypted": true, "key_id": key_id,
+        "contents_checked": keys.is_some(),
+    });
+    if keys.is_none() {
+        result["note"] = json!(
+            "the key that encrypted this backup is not loaded: sizes and SHA-256 were checked, the contents were not decrypted"
+        );
+    }
+    Ok(result)
+}
+
+/// Copies a backup directory, decrypting `*.enc` files with `keys`, leaving out the manifest.
+fn copy_tree(from: &Path, to: &Path, keys: Option<&crypt::Keyring>) -> std::io::Result<()> {
     fs::create_dir(to)?;
     for entry in fs::read_dir(from)? {
         let entry = entry?;
@@ -184,21 +314,46 @@ fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
         if name == MANIFEST {
             continue;
         }
-        let target = to.join(&name);
         if entry.file_type()?.is_dir() {
-            copy_tree(&entry.path(), &target)?;
-        } else {
-            fs::copy(entry.path(), &target)?;
-            fs::File::open(&target)?.sync_all()?;
+            copy_tree(&entry.path(), &to.join(&name), keys)?;
+            continue;
+        }
+        let text = name.to_string_lossy();
+        match (text.strip_suffix(crypt::SUFFIX), keys) {
+            (Some(plain), Some(keys)) => {
+                keys.decrypt_file(&entry.path(), &to.join(plain))?;
+            }
+            (Some(_), None) => {
+                return Err(std::io::Error::other(
+                    "the backup is encrypted and no key is loaded",
+                ));
+            }
+            (None, _) => {
+                let target = to.join(&name);
+                fs::copy(entry.path(), &target)?;
+                fs::File::open(&target)?.sync_all()?;
+            }
         }
     }
     store::sync_dir(to)
 }
 
 /// Copies a verified backup into `target` (which must not exist) through a staging directory, so a crash never
-/// leaves a half-restored store under the final name.
-pub fn restore_into(backup: &Path, target: &Path) -> ApiResult<Value> {
-    let check = verify(backup).map_err(ApiError::storage)?;
+/// leaves a half-restored store under the final name. An encrypted backup needs the key that encrypted it.
+pub fn restore_into(
+    backup: &Path,
+    target: &Path,
+    keys: Option<&crypt::Keyring>,
+    work: &Path,
+) -> ApiResult<Value> {
+    let check = verify(backup, keys, work).map_err(ApiError::storage)?;
+    if check["encrypted"] == true && check["contents_checked"] != true {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "encryption_key_missing",
+            "the backup is encrypted with a key that is not loaded (--encryption-key-file)",
+        ));
+    }
     if !check["ok"].as_bool().unwrap_or(false) {
         return Err(ApiError(
             StatusCode::CONFLICT,
@@ -218,7 +373,7 @@ pub fn restore_into(backup: &Path, target: &Path) -> ApiResult<Value> {
         ".restore-{}",
         hex(&new_key().map_err(ApiError::storage)?[..8])
     ));
-    let result = copy_tree(backup, &staging).and_then(|()| {
+    let result = copy_tree(backup, &staging, keys).and_then(|()| {
         fs::rename(&staging, target)?;
         store::sync_dir(parent)
     });
@@ -246,7 +401,7 @@ pub fn restore_test(server: &Server, ns: &str) -> ApiResult<Value> {
     let target = scratch.join("store");
     let started = Instant::now();
     let outcome = (|| {
-        restore_into(&path, &target)?;
+        restore_into(&path, &target, server.keys.as_deref(), &server.work_dir())?;
         let opened =
             store::Store::open(&target, server.storage_options).map_err(ApiError::storage)?;
         let snapshot = opened.catalog.read().expect("catalog lock").clone();
@@ -283,15 +438,22 @@ pub fn restore_test(server: &Server, ns: &str) -> ApiResult<Value> {
 
 /// Copies sealed segments to `<archive>/<namespace>/` before retention removes them, verified, with one line per
 /// segment in `ARCHIVE.jsonl`. Returns the IDs that are safely archived.
+///
+/// With `keys`, segments and `STORE.json` are stored encrypted (`<name>.enc`); a segment counts as archived once its
+/// encrypted copy decrypts to the SHA-256 of the segment in the store.
 pub fn archive_segments(
     archive: &Path,
     ns: &str,
     store_dir: &Path,
     segments: &[std::sync::Arc<store::Segment>],
+    keys: Option<&crypt::Keyring>,
 ) -> std::io::Result<std::collections::HashSet<u64>> {
     use std::io::Write;
     let dir = namespace_dir(archive, ns);
     fs::create_dir_all(dir.join("segments"))?;
+    if let Some(keys) = keys {
+        return archive_encrypted(&dir, store_dir, segments, keys);
+    }
     if !dir.join("STORE.json").exists() {
         fs::copy(store_dir.join("STORE.json"), dir.join("STORE.json"))?;
     }
@@ -325,5 +487,66 @@ pub fn archive_segments(
         done.insert(segment.id);
     }
     log.sync_all()?;
+    Ok(done)
+}
+
+fn archive_encrypted(
+    dir: &Path,
+    store_dir: &Path,
+    segments: &[std::sync::Arc<store::Segment>],
+    keys: &crypt::Keyring,
+) -> std::io::Result<std::collections::HashSet<u64>> {
+    use std::io::Write;
+    let metadata = dir.join(format!("STORE.json{}", crypt::SUFFIX));
+    if !metadata.exists() {
+        let staging = dir.join(".STORE.json.partial");
+        let _ = fs::remove_file(&staging);
+        keys.encrypt_file(&store_dir.join("STORE.json"), &staging)?;
+        fs::rename(&staging, &metadata)?;
+    }
+    let mut done = std::collections::HashSet::new();
+    let mut log = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("ARCHIVE.jsonl"))?;
+    for segment in segments.iter().filter(|segment| segment.sealed) {
+        let name = segment
+            .path
+            .file_name()
+            .expect("segment file name")
+            .to_string_lossy()
+            .into_owned();
+        let (_, records, issues) = store::verify_file(&segment.path);
+        if !issues.is_empty() || records != segment.records() {
+            return Err(std::io::Error::other(format!(
+                "segment {name} did not verify before archiving"
+            )));
+        }
+        let plain = store::sha256_file(&segment.path)?;
+        let target = dir
+            .join("segments")
+            .join(format!("{name}{}", crypt::SUFFIX));
+        if !target.exists() {
+            let staging = dir.join(format!(".{name}.partial"));
+            let _ = fs::remove_file(&staging);
+            keys.encrypt_file(&segment.path, &staging)?;
+            fs::rename(&staging, &target)?;
+            store::sync_dir(&dir.join("segments"))?;
+        }
+        if keys.check_file(&target)?.sha256 != plain {
+            return Err(std::io::Error::other(format!(
+                "archived copy of {name} did not verify"
+            )));
+        }
+        let line = json!({
+            "time": time_text(now_nanos()), "segment_id": segment.id.to_string(), "file": format!("{name}{}", crypt::SUFFIX),
+            "records": records, "sha256": store::sha256_file(&target)?, "plain_sha256": plain,
+            "key_id": crypt::file_key_id(&target)?,
+        });
+        writeln!(log, "{line}")?;
+        done.insert(segment.id);
+    }
+    log.sync_all()?;
+    store::sync_dir(dir)?;
     Ok(done)
 }

@@ -95,7 +95,8 @@ pub async fn whoami(State(server): Shared, headers: HeaderMap) -> ApiResult<Json
         "features": {
             "admin_api": true, "backups": server.backup_dir.is_some(), "archive": server.archive_dir.is_some(),
             "replication": !server.replication.json().is_empty(),
-            "encryption_at_rest": false, "object_storage": false, "cluster": false,
+            "encryption_at_rest": false, "encrypted_backups": server.keys.is_some(),
+            "object_storage": false, "cluster": false,
         },
     })))
 }
@@ -1216,6 +1217,12 @@ pub async fn overview(State(server): Shared, headers: HeaderMap) -> ApiResult<Js
             "storage": {
                 "hot": {"bytes": bytes, "disk_free": free, "disk_total": total},
                 "backups": server.backup_dir.is_some(), "archive": server.archive_dir.is_some(),
+                "encryption": {
+                    "backups_and_archives": server.keys.is_some(),
+                    "key_id": server.keys.as_ref().map(|keys| keys.active_id()),
+                    "keys": server.keys.as_ref().map_or(0, |keys| keys.ids().len()),
+                    "live_data": false,
+                },
                 "warm": {"available": false, "note": "object storage tiers are not implemented yet"},
             },
             "replication": if token.global() { Value::Object(replication) } else { Value::Null },
@@ -1586,7 +1593,7 @@ pub async fn list_backups(
                     "backup": name, "created": manifest["created"], "records": manifest["records"],
                     "bytes": manifest["bytes"], "reused_bytes": manifest["reused_bytes"],
                     "last_sequence": manifest["last_sequence"], "segments": manifest["segments"].as_array().map(Vec::len),
-                    "manifest": manifest.is_object(),
+                    "manifest": manifest.is_object(), "key_id": manifest["encryption"]["key_id"],
                 })
             })
             .collect();
@@ -1601,7 +1608,7 @@ fn backup_path(server: &Server, ns: &str, name: &str) -> ApiResult<PathBuf> {
         return Err(ApiError::invalid("invalid backup name"));
     }
     let path = backups::namespace_dir(&backups::root(server)?, ns).join(name);
-    if !path.join("STORE.json").is_file() {
+    if !backups::is_backup(&path) {
         return Err(not_found("backup_not_found", "backup not found"));
     }
     Ok(path)
@@ -1616,7 +1623,8 @@ pub async fn verify_backup(
     let name = q.backup.clone().unwrap_or_default();
     blocking(move || {
         let path = backup_path(&server, &ns, &name)?;
-        let mut result = backups::verify(&path).map_err(ApiError::storage)?;
+        let mut result = backups::verify(&path, server.keys.as_deref(), &server.work_dir())
+            .map_err(ApiError::storage)?;
         result["namespace"] = json!(ns);
         result["backup"] = json!(name);
         server.audit.action(
@@ -1648,7 +1656,12 @@ pub async fn restore_backup(
         if server.control.read().namespaces.get(&ns).is_some_and(|config| config.state != NamespaceState::Active) {
             return Err(conflict("invalid_state", "the namespace is deleted or disabled; purge or recover it first, or restore under another name"));
         }
-        let mut result = backups::restore_into(&path, &server.store_path(&ns))?;
+        let mut result = backups::restore_into(
+            &path,
+            &server.store_path(&ns),
+            server.keys.as_deref(),
+            &server.work_dir(),
+        )?;
         server.open(&ns, false)?;
         server.control.update(|state| {
             let config = state.namespaces.entry(ns.clone()).or_default();

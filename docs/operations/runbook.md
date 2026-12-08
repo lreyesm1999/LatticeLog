@@ -37,7 +37,8 @@ into its stores, so there are no feedback loops.
   last complete block. The copy is verified by reading it (`verified: true`). Whatever is written after the backup is
   not in it.
 - Also keep `server.key` (cursor signing; without it, issued cursors stop being valid, nothing more) and the tokens
-  file.
+  file. With encrypted backups, keep the **encryption key file** somewhere other than the backups: without it no
+  encrypted backup or archive can be restored.
 - **Managed backups** (`--backup-dir`, admin API, CLI, scheduled jobs, incremental, verified, restore into a new
   namespace, restore tests that measure RTO): `docs/operations/administration.md`.
 - **Restore by hand**: stop the server → copy the backup directory to `data/ns/<dir>` → start. Recovery seals the

@@ -475,9 +475,18 @@ fn api_error(error: super::ApiError) -> io::Error {
     ))
 }
 
-/// `latticelog-server verify-backup <dir>`.
-pub fn verify_backup(dir: &Path) -> io::Result<()> {
-    let result = super::backups::verify(dir)?;
+fn keyring(key_file: Option<&Path>) -> io::Result<Option<super::crypt::Keyring>> {
+    key_file.map(super::crypt::Keyring::load).transpose()
+}
+
+/// `latticelog-server verify-backup <dir> [--key-file <path>]`. Encrypted segments are decrypted one at a time into
+/// the system's temporary directory and removed.
+pub fn verify_backup(dir: &Path, key_file: Option<&Path>) -> io::Result<()> {
+    let keys = keyring(key_file)?;
+    let work = std::env::temp_dir().join(format!("latticelog-verify-{}", std::process::id()));
+    let result = super::backups::verify(dir, keys.as_ref(), &work);
+    let _ = std::fs::remove_dir_all(&work);
+    let result = result?;
     println!("{}", serde_json::to_string_pretty(&result)?);
     if result["ok"] == true {
         Ok(())
@@ -488,18 +497,45 @@ pub fn verify_backup(dir: &Path) -> io::Result<()> {
 
 /// `latticelog-server restore --backup <dir> --data <data> --ns <ns>`: copies a verified backup in as a new
 /// namespace. The target must not exist; start (or keep running) the server afterwards.
-pub fn restore(backup: &Path, data: &Path, ns: &str) -> io::Result<()> {
+pub fn restore(backup: &Path, data: &Path, ns: &str, key_file: Option<&Path>) -> io::Result<()> {
+    let keys = keyring(key_file)?;
     if !super::valid_namespace(ns) {
         return Err(io::Error::other("invalid namespace"));
     }
     let target = data.join("ns").join(ns.replace('/', "~"));
     std::fs::create_dir_all(data.join("ns"))?;
-    let result = super::backups::restore_into(backup, &target).map_err(api_error)?;
+    let work = data.join("ops").join("work");
+    let result =
+        super::backups::restore_into(backup, &target, keys.as_ref(), &work).map_err(api_error)?;
     println!(
         "{}",
         serde_json::to_string_pretty(
             &json!({"namespace": ns, "records": result["records"], "restored": true})
         )?
+    );
+    Ok(())
+}
+
+/// `latticelog-server keygen <path> [--rotate]`: creates a key file, or puts a new key first in one.
+pub fn keygen(path: &Path, rotate: bool) -> io::Result<()> {
+    let id = super::crypt::generate(path, rotate)?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&json!({"key_file": path, "key_id": id, "rotated": rotate}))?
+    );
+    eprintln!(
+        "keep a copy of this file somewhere else: without it, encrypted backups and archives cannot be read"
+    );
+    Ok(())
+}
+
+/// `latticelog-server decrypt --key-file <path> <in> <out>`: decrypts one file of an encrypted backup or archive.
+pub fn decrypt(key_file: &Path, input: &Path, output: &Path) -> io::Result<()> {
+    let keys = super::crypt::Keyring::load(key_file)?;
+    let digest = keys.decrypt_file(input, output)?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&json!({"bytes": digest.bytes, "sha256": digest.sha256}))?
     );
     Ok(())
 }

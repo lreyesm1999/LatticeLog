@@ -9,6 +9,7 @@ mod contextual;
 mod control;
 #[cfg(test)]
 mod crash_tests;
+mod crypt;
 mod evidence;
 mod exchange;
 mod formats;
@@ -161,6 +162,8 @@ struct Server {
     brake: ops::Brake,
     backup_dir: Option<PathBuf>,
     archive_dir: Option<PathBuf>,
+    /// Encrypts backups and archives when set (`--encryption-key-file`).
+    keys: Option<Arc<crypt::Keyring>>,
     replication: replica::Statuses,
     metrics_anonymous: bool,
     control: control::Control,
@@ -311,6 +314,11 @@ impl Server {
         Ok((permit, token_permit))
     }
 
+    /// Scratch space on the data volume for plaintext that must not land next to encrypted backups.
+    fn work_dir(&self) -> PathBuf {
+        self.data.join("ops").join("work")
+    }
+
     fn store_path(&self, namespace: &str) -> PathBuf {
         self.data.join("ns").join(namespace.replace('/', "~"))
     }
@@ -438,6 +446,8 @@ pub struct RunOptions {
     pub backup_dir: Option<PathBuf>,
     /// Where retention copies segments before removing them, for policies with `archive`.
     pub archive_dir: Option<PathBuf>,
+    /// Key file that encrypts backups and retention archives (`crypt`).
+    pub encryption_key_file: Option<PathBuf>,
     pub replica_target: Option<(String, String)>,
     pub certificate: Option<(PathBuf, String)>,
     pub allow_insecure_http: bool,
@@ -454,6 +464,7 @@ impl Default for RunOptions {
             stdin_shutdown: false,
             backup_dir: None,
             archive_dir: None,
+            encryption_key_file: None,
             replica_target: None,
             certificate: None,
             allow_insecure_http: false,
@@ -554,6 +565,15 @@ fn serve(
     control: control::Control,
 ) -> io::Result<()> {
     let readers = options.readers;
+    let keys = match &options.encryption_key_file {
+        Some(path) => Some(Arc::new(crypt::Keyring::load(path).map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                format!("encryption key file {}: {error}", path.display()),
+            )
+        })?)),
+        None => None,
+    };
     let scheduled = control.persistent();
     let operations = operations::Engine::new(scheduled.then_some(options.data.as_path()));
     let state = Arc::new(Server {
@@ -571,6 +591,7 @@ fn serve(
         brake: ops::Brake::default(),
         backup_dir: options.backup_dir,
         archive_dir: options.archive_dir,
+        keys,
         replication: replica::Statuses::default(),
         metrics_anonymous: options.metrics_anonymous,
         control,

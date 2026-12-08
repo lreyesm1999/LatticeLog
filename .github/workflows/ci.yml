@@ -28,7 +28,9 @@ jobs:
       - name: Code style (rustfmt)
         run: cargo fmt --check --manifest-path "$CRATE"
       - name: Lints (clippy, warnings are errors)
-        run: cargo clippy --locked --all-targets --features server-pilot --manifest-path "$CRATE" -- -D warnings
+        run: |
+          cargo clippy --locked --all-targets --features server-pilot --manifest-path "$CRATE" -- -D warnings
+          cargo clippy --locked --all-targets --features server-pilot,encryption --manifest-path "$CRATE" -- -D warnings
       - name: Fuzz targets on their seeds and damaged copies (QA-01)
         run: cargo test --locked --features fuzzing --lib --manifest-path "$CRATE" fuzz::tests
 
@@ -60,9 +62,9 @@ jobs:
       - name: Rust toolchain
         run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal && rustup default "$RUST_TOOLCHAIN"
       - name: Engine, CLI, MCP and service tests
-        run: cargo test --locked --release --features server-pilot --manifest-path "$CRATE"
+        run: cargo test --locked --release --features server-pilot,encryption --manifest-path "$CRATE"
       - name: Build the CLI and the server
-        run: cargo build --locked --release --features server-pilot --bins --manifest-path "$CRATE"
+        run: cargo build --locked --release --features server-pilot,encryption --bins --manifest-path "$CRATE"
       - name: Python SDK tests (local mode, structlog)
         run: python -m unittest discover -s sdks/python/tests
       - name: Independent reader on golden files (gate G4)

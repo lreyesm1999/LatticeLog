@@ -51,6 +51,10 @@ struct Server {
 
 impl Server {
     fn start(root: &Path) -> Self {
+        Self::start_with(root, &[])
+    }
+
+    fn start_with(root: &Path, extra: &[&std::ffi::OsStr]) -> Self {
         let tokens = root.join("tokens.json");
         if !tokens.exists() {
             let file = json!({"tokens": [
@@ -70,6 +74,7 @@ impl Server {
             .arg("--archive-dir")
             .arg(root.join("archive"))
             .args(["--listen", "http://127.0.0.1:0", "--stdin-shutdown"])
+            .args(extra)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -800,4 +805,234 @@ fn retention_policies_archive_before_deleting() {
     assert!(output.status.success(), "{output:?}");
     let shown: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(shown["legal_hold"], true);
+}
+
+/// Runs `latticelog-server` with `args`; returns whether it succeeded, its standard output as JSON and its stderr.
+#[cfg(feature = "encryption")]
+fn server_command(args: &[&std::ffi::OsStr]) -> (bool, Value, String) {
+    let output = Command::new(env!("CARGO_BIN_EXE_latticelog-server"))
+        .args(args)
+        .env_remove("LATTICELOG_ENCRYPTION_KEY_FILE")
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    (
+        output.status.success(),
+        serde_json::from_str(&text).unwrap_or(Value::Null),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    )
+}
+
+#[cfg(feature = "encryption")]
+#[test]
+fn backups_and_archives_are_encrypted_and_survive_key_rotation() {
+    use std::ffi::OsStr;
+    let dir = Dir::new("encrypted");
+    let key = dir.0.join("backup.key");
+    let (ok, created, _) = server_command(&[OsStr::new("keygen"), key.as_os_str()]);
+    assert!(ok, "{created}");
+    let first_key = created["key_id"].as_str().unwrap().to_owned();
+    let with_key = [OsStr::new("--encryption-key-file"), key.as_os_str()];
+    let server = Server::start_with(&dir.0, &with_key);
+    assert_eq!(
+        server.ok("GET", "/v1/admin/overview", None)["storage"]["encryption"]["key_id"],
+        first_key.as_str()
+    );
+    assert_eq!(server.ingest(ROOT, "shop", 1, 1, 50).0, 200);
+    let job = server.ok(
+        "POST",
+        "/v1/admin/jobs",
+        Some(json!({"kind": "backup", "namespace": "shop"})),
+    );
+    let job = job["id"].as_str().unwrap().to_owned();
+    assert_eq!(server.run_job(&job)["state"], "succeeded");
+    server.stop();
+    let server = Server::start_with(&dir.0, &with_key);
+    assert_eq!(server.ingest(ROOT, "shop", 1, 51, 50).0, 200);
+    assert_eq!(server.run_job(&job)["state"], "succeeded");
+    let run = server.run_job(&job);
+    let result = &run["result"]["namespaces"][0];
+    assert_eq!(result["encrypted"], true, "{run}");
+    assert_eq!(result["key_id"], first_key.as_str());
+    assert!(
+        result["reused_bytes"].as_u64().unwrap() > 0,
+        "sealed segments are reused: {run}"
+    );
+    let newest = result["backup"].as_str().unwrap().to_owned();
+    let backup = dir.0.join("backups/shop").join(&newest);
+
+    // Nothing but the manifest is readable: every other file is an encrypted LatticeLog file.
+    let mut files = vec![backup.join("STORE.json.enc")];
+    for entry in fs::read_dir(backup.join("segments")).unwrap() {
+        files.push(entry.unwrap().path());
+    }
+    assert!(!backup.join("STORE.json").exists());
+    for file in &files {
+        let name = file.file_name().unwrap().to_string_lossy();
+        assert!(name.ends_with(".enc"), "{name}");
+        assert_eq!(
+            &fs::read(file).unwrap()[..8],
+            b"LLENC\x00\x01\x00",
+            "{name}"
+        );
+    }
+    let manifest = fs::read_to_string(backup.join("BACKUP.json")).unwrap();
+    assert!(
+        !manifest.contains("order"),
+        "the manifest holds no log data"
+    );
+
+    // Verified by decrypting it; offline without the key only the hashes can be checked.
+    let checked = server.ok(
+        "POST",
+        &format!("/v1/admin/backups/verify?ns=shop&backup={newest}"),
+        None,
+    );
+    assert_eq!(checked["ok"], true, "{checked}");
+    assert_eq!(checked["contents_checked"], true);
+    assert_eq!(checked["records"], 100);
+    let (ok, offline, _) = server_command(&[OsStr::new("verify-backup"), backup.as_os_str()]);
+    assert!(ok, "{offline}");
+    assert_eq!(offline["contents_checked"], false);
+    let (ok, offline, _) = server_command(&[
+        OsStr::new("verify-backup"),
+        backup.as_os_str(),
+        OsStr::new("--key-file"),
+        key.as_os_str(),
+    ]);
+    assert!(ok && offline["contents_checked"] == true, "{offline}");
+
+    // Restores decrypt; without the key they are refused.
+    let restored = server.ok(
+        "POST",
+        &format!(
+            "/v1/admin/namespace/restore?ns=shop-copy&from=shop&backup={newest}&confirm=shop-copy"
+        ),
+        None,
+    );
+    assert_eq!(restored["records"], 100, "{restored}");
+    assert_eq!(server.records("shop-copy"), 100);
+    let offline_data = dir.0.join("offline");
+    let ns = OsStr::new("shop");
+    let restore = |key: Option<&Path>| {
+        let mut args = vec![
+            OsStr::new("restore"),
+            OsStr::new("--backup"),
+            backup.as_os_str(),
+            OsStr::new("--data"),
+            offline_data.as_os_str(),
+            OsStr::new("--ns"),
+            ns,
+        ];
+        if let Some(key) = key {
+            args.extend([OsStr::new("--key-file"), key.as_os_str()]);
+        }
+        server_command(&args)
+    };
+    let (ok, _, error) = restore(None);
+    assert!(!ok && error.contains("encryption_key_missing"), "{error}");
+    let (ok, done, error) = restore(Some(&key));
+    assert!(ok && done["records"] == 100, "{done} {error}");
+
+    // Rotation: new backups use the new key and copy everything again; older ones stay readable.
+    server.stop();
+    let (ok, rotated, _) = server_command(&[
+        OsStr::new("keygen"),
+        key.as_os_str(),
+        OsStr::new("--rotate"),
+    ]);
+    assert!(ok, "{rotated}");
+    let second_key = rotated["key_id"].as_str().unwrap().to_owned();
+    assert_ne!(second_key, first_key);
+    let server = Server::start_with(&dir.0, &with_key);
+    let run = server.run_job(&job);
+    let result = &run["result"]["namespaces"][0];
+    assert_eq!(result["key_id"], second_key.as_str(), "{run}");
+    assert_eq!(
+        result["reused_bytes"], 0,
+        "segments under the old key are not reused"
+    );
+    let old = server.ok(
+        "POST",
+        &format!("/v1/admin/backups/verify?ns=shop&backup={newest}"),
+        None,
+    );
+    assert!(
+        old["ok"] == true && old["contents_checked"] == true,
+        "{old}"
+    );
+
+    // Archives made by retention are encrypted too, and decrypt to a segment that reads back.
+    server.ok(
+        "PATCH",
+        "/v1/admin/namespace?ns=shop",
+        Some(json!({"retention": {"max_age": "30d", "archive": true}})),
+    );
+    let applied = server.ok("POST", "/v1/admin/retention?ns=shop", None);
+    assert!(applied["records"].as_u64().unwrap() > 0, "{applied}");
+    let archive = dir.0.join("archive/shop");
+    assert!(archive.join("STORE.json.enc").exists() && !archive.join("STORE.json").exists());
+    let log = fs::read_to_string(archive.join("ARCHIVE.jsonl")).unwrap();
+    let line: Value = serde_json::from_str(log.lines().next().unwrap()).unwrap();
+    assert_eq!(line["key_id"], second_key.as_str(), "{line}");
+    let sealed = archive
+        .join("segments")
+        .join(line["file"].as_str().unwrap());
+    let plain = dir.0.join("archived.llog");
+    let (ok, digest, error) = server_command(&[
+        OsStr::new("decrypt"),
+        OsStr::new("--key-file"),
+        key.as_os_str(),
+        sealed.as_os_str(),
+        plain.as_os_str(),
+    ]);
+    assert!(
+        ok && digest["sha256"] == line["plain_sha256"],
+        "{digest} {error}"
+    );
+    let verified = Command::new(env!("CARGO_BIN_EXE_latticelog"))
+        .arg("verify")
+        .arg(&plain)
+        .output()
+        .unwrap();
+    assert!(verified.status.success(), "{verified:?}");
+
+    // Tampering is detected even when the manifest is rewritten to match the damaged file.
+    let manifest_path = backup.join("BACKUP.json");
+    let mut manifest: Value =
+        serde_json::from_str(&fs::read_to_string(&manifest_path).unwrap()).unwrap();
+    let entry = manifest["segments"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|s| s["reused"] == false)
+        .unwrap();
+    let damaged = backup
+        .join("segments")
+        .join(format!("{}.enc", entry["file"].as_str().unwrap()));
+    let mut bytes = fs::read(&damaged).unwrap();
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 0x01;
+    fs::write(&damaged, &bytes).unwrap();
+    let hash = {
+        use sha2::{Digest, Sha256};
+        Sha256::digest(&bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    };
+    entry["sha256"] = json!(hash);
+    fs::write(&manifest_path, manifest.to_string()).unwrap();
+    let checked = server.ok(
+        "POST",
+        &format!("/v1/admin/backups/verify?ns=shop&backup={newest}"),
+        None,
+    );
+    assert_eq!(checked["ok"], false, "{checked}");
+    assert!(
+        checked["issues"]
+            .to_string()
+            .contains("authentication failed"),
+        "{checked}"
+    );
 }

@@ -169,6 +169,8 @@ pub fn copy_backup_reusing(
                 segment.length
             };
             let mut reused = false;
+            // A reused segment was read in full to compare its footer; that read is its verification.
+            let mut checked = None;
             if segment.sealed
                 && let Some(previous) = previous
             {
@@ -178,7 +180,8 @@ pub fn copy_backup_reusing(
                 {
                     match recover_segment(&path, false, &mut scanner, &mut HashMap::new(), None) {
                         Ok(linked) if linked.sealed && linked.footer_crc == segment.footer_crc => {
-                            reused = true
+                            reused = true;
+                            checked = Some(linked);
                         }
                         _ => fs::remove_file(&path)?,
                     }
@@ -198,7 +201,10 @@ pub fn copy_backup_reusing(
                     recover_segment(&path, true, &mut scanner, &mut HashMap::new(), None)?;
                 }
             }
-            let verified = recover_segment(&path, false, &mut scanner, &mut HashMap::new(), None)?;
+            let verified = match checked {
+                Some(linked) => linked,
+                None => recover_segment(&path, false, &mut scanner, &mut HashMap::new(), None)?,
+            };
             let bytes = fs::metadata(&path)?.len();
             copy.records += verified.records();
             copy.bytes += bytes;
@@ -233,6 +239,221 @@ pub fn copy_backup_reusing(
         sync_dir(parent)?;
         Ok(copy)
     })();
+    if result.is_err() {
+        let _ = fs::remove_dir_all(&staging);
+    }
+    result
+}
+
+/// Like [`copy_backup_reusing`], but every file of the backup is encrypted (`<name>.enc`, see `server::crypt`); only
+/// `BACKUP.json` (names, counts and hashes, no log data) stays readable.
+///
+/// Sealed segments are checked by reading them in the store and encrypted straight from it; the active segment is
+/// first copied to `work` (on the data volume), recovered to its last complete block and checked there. Every
+/// encrypted file is then decrypted again and must give the same SHA-256 as the plaintext that went in.
+///
+/// A sealed segment whose entry in `previous` (an earlier encrypted backup of the same store, and its manifest) was
+/// made with the active key from a segment of the same length and footer is hard-linked instead, after decrypting
+/// it to check that its plaintext SHA-256 is the recorded one.
+#[allow(clippy::too_many_arguments)] // independent inputs; a parameter struct would only repeat their names
+pub fn copy_backup_encrypted(
+    source: &Path,
+    destination: &Path,
+    snapshot: &Snapshot,
+    checkpoint: Option<&[u8]>,
+    previous: Option<(&Path, &Value)>,
+    manifest: &Value,
+    keys: &crate::server::crypt::Keyring,
+    work: &Path,
+) -> Result<BackupCopy> {
+    use crate::server::crypt::SUFFIX;
+    let destination = std::path::absolute(destination)?;
+    if destination.exists() {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "backup destination already exists",
+        ));
+    }
+    let parent = destination
+        .parent()
+        .ok_or_else(|| invalid("backup destination has no parent"))?;
+    let staging = parent.join(format!(
+        ".latticelog-backup-{}",
+        hex(&super::super::new_key()?[..8])
+    ));
+    fs::create_dir(&staging)?;
+    fs::create_dir_all(work)?;
+    let scratch = work.join(format!("backup-{}", hex(&super::super::new_key()?[..8])));
+    let key_id = keys.active_id();
+    let result = (|| {
+        let segments_dir = staging.join("segments");
+        fs::create_dir(&segments_dir)?;
+        let metadata = staging.join(format!("STORE.json{SUFFIX}"));
+        let plain = keys.encrypt_file(&source.join("STORE.json"), &metadata)?;
+        if keys.check_file(&metadata)? != plain {
+            return Err(invalid(
+                "encrypted STORE.json did not decrypt to its plaintext",
+            ));
+        }
+        if let Some(checkpoint) = checkpoint {
+            let path = staging.join(format!("INGEST-CHECKPOINT.json{SUFFIX}"));
+            let plain = keys.encrypt_bytes_to(checkpoint, &path)?;
+            if keys.check_file(&path)? != plain {
+                return Err(invalid(
+                    "encrypted checkpoint did not decrypt to its plaintext",
+                ));
+            }
+        }
+        let earlier: HashMap<String, &Value> = previous
+            .and_then(|(_, manifest)| manifest["segments"].as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| Some((entry["file"].as_str()?.to_owned(), entry)))
+            .collect();
+        let mut copy = BackupCopy {
+            records: 0,
+            bytes: 0,
+            reused_bytes: 0,
+            files: Vec::new(),
+        };
+        let mut scanner = Scanner::default();
+        for segment in &snapshot.segments {
+            let name = segment
+                .path
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            let path = segments_dir.join(format!("{name}{SUFFIX}"));
+            let length = if segment.sealed {
+                fs::metadata(&segment.path)?.len()
+            } else {
+                segment.length
+            };
+            let mut entry = None;
+            if segment.sealed
+                && let (Some((previous, _)), Some(old)) = (previous, earlier.get(&name))
+                && old["key_id"] == key_id.as_str()
+                && old["plain_bytes"].as_u64() == Some(length)
+                && old["footer_crc"].as_u64() == Some(u64::from(segment.footer_crc))
+                && old["records"].as_u64().is_some()
+                && fs::hard_link(
+                    previous.join("segments").join(format!("{name}{SUFFIX}")),
+                    &path,
+                )
+                .is_ok()
+            {
+                match keys.check_file(&path) {
+                    Ok(digest)
+                        if digest.bytes == length
+                            && old["plain_sha256"] == digest.sha256.as_str() =>
+                    {
+                        let mut reused = (*old).clone();
+                        reused["reused"] = json!(true);
+                        entry = Some(reused);
+                    }
+                    _ => fs::remove_file(&path)?,
+                }
+            }
+            let entry = match entry {
+                Some(entry) => entry,
+                None => {
+                    let (plain, records) = if segment.sealed {
+                        let checked = recover_segment(
+                            &segment.path,
+                            false,
+                            &mut scanner,
+                            &mut HashMap::new(),
+                            None,
+                        )?;
+                        let mut output = io::BufWriter::new(
+                            OpenOptions::new()
+                                .write(true)
+                                .create_new(true)
+                                .open(&path)?,
+                        );
+                        let digest = keys
+                            .encrypt(&mut File::open(&segment.path)?.take(length), &mut output)?;
+                        output
+                            .into_inner()
+                            .map_err(|error| error.into_error())?
+                            .sync_all()?;
+                        if digest.bytes != length {
+                            return Err(invalid(
+                                "backup source changed before encryption finished",
+                            ));
+                        }
+                        (digest, checked.records())
+                    } else {
+                        let mut output = OpenOptions::new()
+                            .create_new(true)
+                            .write(true)
+                            .open(&scratch)?;
+                        if io::copy(&mut File::open(&segment.path)?.take(length), &mut output)?
+                            != length
+                        {
+                            return Err(invalid("backup source changed before copy finished"));
+                        }
+                        output.sync_all()?;
+                        drop(output);
+                        recover_segment(&scratch, true, &mut scanner, &mut HashMap::new(), None)?;
+                        let checked = recover_segment(
+                            &scratch,
+                            false,
+                            &mut scanner,
+                            &mut HashMap::new(),
+                            None,
+                        )?;
+                        let digest = keys.encrypt_file(&scratch, &path)?;
+                        fs::remove_file(&scratch)?;
+                        (digest, checked.records())
+                    };
+                    if keys.check_file(&path)? != plain {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            format!("encrypted {name} did not decrypt to its plaintext"),
+                        ));
+                    }
+                    json!({
+                        "file": name, "bytes": fs::metadata(&path)?.len(), "sha256": sha256_file(&path)?,
+                        "records": records, "sealed": segment.sealed, "reused": false, "key_id": key_id,
+                        "plain_bytes": plain.bytes, "plain_sha256": plain.sha256,
+                        "footer_crc": if segment.sealed { json!(segment.footer_crc) } else { Value::Null },
+                    })
+                }
+            };
+            let bytes = entry["bytes"].as_u64().unwrap_or_default();
+            copy.records += entry["records"].as_u64().unwrap_or_default();
+            copy.bytes += bytes;
+            if entry["reused"] == true {
+                copy.reused_bytes += bytes;
+            }
+            copy.files.push(entry);
+        }
+        let mut document = manifest.clone();
+        document["records"] = json!(copy.records);
+        document["bytes"] = json!(copy.bytes);
+        document["reused_bytes"] = json!(copy.reused_bytes);
+        document["checkpoint"] = json!(checkpoint.is_some());
+        document["encryption"] =
+            json!({"algorithm": crate::server::crypt::ALGORITHM, "key_id": key_id});
+        document["segments"] = json!(copy.files);
+        let mut output = File::create(staging.join("BACKUP.json"))?;
+        output.write_all(&serde_json::to_vec_pretty(&document)?)?;
+        output.sync_all()?;
+        sync_dir(&segments_dir)?;
+        sync_dir(&staging)?;
+        if destination.exists() {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "backup destination already exists",
+            ));
+        }
+        fs::rename(&staging, &destination)?;
+        sync_dir(parent)?;
+        Ok(copy)
+    })();
+    let _ = fs::remove_file(&scratch);
     if result.is_err() {
         let _ = fs::remove_dir_all(&staging);
     }

@@ -3,7 +3,8 @@
 ## Unreleased
 
 Enterprise administration, phase 1 (`docs/enterprise/README.md`). Everything is optional: a server started as before
-behaves as before, and no new dependency was added.
+behaves as before. The only new dependencies are the optional `chacha20poly1305` and `aead-stream` (feature
+`encryption`).
 
 ### Server: control plane and namespaces
 
@@ -36,6 +37,18 @@ behaves as before, and no new dependency was added.
   `latticelog_operations_runs_total{outcome}`.
 - `latticelog-server admin …` command line (token from `LATTICELOG_ADMIN_TOKEN`).
 
+### Server: encrypted backups and archives
+
+- With the cargo feature `encryption` and `--encryption-key-file`, backups and retention archives are encrypted with
+  XChaCha20-Poly1305 in the STREAM construction (RustCrypto `chacha20poly1305` and `aead-stream`; ADR-0015). Every
+  encrypted file is decrypted again after writing and checked against the plaintext's SHA-256; backups stay
+  incremental under the same key.
+- `latticelog-server keygen [--rotate]` creates a key file or adds a new key in front of the old ones;
+  `latticelog-server decrypt` decrypts one file; `verify-backup` and `restore` take `--key-file`.
+- Verification without the key checks sizes and hashes (`contents_checked: false`); with it, every file is
+  authenticated and every segment read back. Restoring without the key is refused (`encryption_key_missing`).
+- The container image and CI builds include the feature; live data is not encrypted (use disk encryption).
+
 ### Console: Admin tab
 
 - Shown only to admin tokens: overview, namespaces, access (tokens and audit), storage, retention, backup and
@@ -43,7 +56,7 @@ behaves as before, and no new dependency was added.
 
 ### Not in this release
 
-- Encryption at rest, object storage and tiers, automatic failover, remote backup destinations, retention by
+- Encryption of live data, object storage and tiers, automatic failover, remote backup destinations, retention by
   severity or attribute, and job throttling: proposals in ADR-0015, ADR-0016 and ADR-0017.
 - Ingest overhead measured in `reports/enterprise-ingest-overhead.md`: no difference above the noise of the setup.
 

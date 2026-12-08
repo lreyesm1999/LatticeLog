@@ -7,7 +7,7 @@ use std::{
     path::PathBuf,
 };
 
-const USAGE: &str = "usage: latticelog-server [serve] --data <path> --tokens <path> [--listen <url>] [--cert <pfx>] [--backup-dir <path>] [--archive-dir <path>] [--metrics-anonymous] [--replicate-to <url>] [--allow-insecure-http] [--max-readers 8]\n       latticelog-server hash-token <secret>\n       latticelog-server admin <command> ...   (latticelog-server admin help)\n       latticelog-server verify-backup <backup-dir>\n       latticelog-server restore --backup <backup-dir> --data <data-dir> --ns <namespace>";
+const USAGE: &str = "usage: latticelog-server [serve] --data <path> --tokens <path> [--listen <url>] [--cert <pfx>] [--backup-dir <path>] [--archive-dir <path>] [--encryption-key-file <path>] [--metrics-anonymous] [--replicate-to <url>] [--allow-insecure-http] [--max-readers 8]\n       latticelog-server hash-token <secret>\n       latticelog-server admin <command> ...   (latticelog-server admin help)\n       latticelog-server verify-backup <backup-dir> [--key-file <path>]\n       latticelog-server restore --backup <backup-dir> --data <data-dir> --ns <namespace> [--key-file <path>]\n       latticelog-server keygen <key-file> [--rotate]\n       latticelog-server decrypt --key-file <path> <encrypted-file> <output-file>\n(key files can also be given in LATTICELOG_ENCRYPTION_KEY_FILE)";
 
 fn main() -> io::Result<()> {
     let mut args = env::args_os().skip(1).peekable();
@@ -29,14 +29,46 @@ fn main() -> io::Result<()> {
     }
     if args.peek().is_some_and(|arg| arg == "verify-backup") {
         args.next();
-        let dir = PathBuf::from(args.next().ok_or_else(input)?);
-        return server::admin_cli::verify_backup(&dir);
+        let (mut dir, mut key) = (None, key_file_env());
+        while let Some(arg) = args.next() {
+            match arg.to_str() {
+                Some("--key-file") => key = Some(PathBuf::from(args.next().ok_or_else(input)?)),
+                _ if dir.is_none() => dir = Some(PathBuf::from(arg)),
+                _ => return Err(input()),
+            }
+        }
+        return server::admin_cli::verify_backup(&dir.ok_or_else(input)?, key.as_deref());
+    }
+    if args.peek().is_some_and(|arg| arg == "keygen") {
+        args.next();
+        let (mut path, mut rotate) = (None, false);
+        for arg in args {
+            match arg.to_str() {
+                Some("--rotate") => rotate = true,
+                _ if path.is_none() => path = Some(PathBuf::from(arg)),
+                _ => return Err(input()),
+            }
+        }
+        return server::admin_cli::keygen(&path.ok_or_else(input)?, rotate);
+    }
+    if args.peek().is_some_and(|arg| arg == "decrypt") {
+        args.next();
+        let (mut key, mut files) = (key_file_env(), Vec::new());
+        while let Some(arg) = args.next() {
+            match arg.to_str() {
+                Some("--key-file") => key = Some(PathBuf::from(args.next().ok_or_else(input)?)),
+                _ => files.push(PathBuf::from(arg)),
+            }
+        }
+        let [from, to] = <[PathBuf; 2]>::try_from(files).map_err(|_| input())?;
+        return server::admin_cli::decrypt(&key.ok_or_else(input)?, &from, &to);
     }
     if args.peek().is_some_and(|arg| arg == "restore") {
         args.next();
-        let (mut backup, mut data, mut ns) = (None, None, None);
+        let (mut backup, mut data, mut ns, mut key) = (None, None, None, key_file_env());
         while let Some(arg) = args.next() {
             match arg.to_str() {
+                Some("--key-file") => key = Some(PathBuf::from(args.next().ok_or_else(input)?)),
                 Some("--backup") => backup = Some(PathBuf::from(args.next().ok_or_else(input)?)),
                 Some("--data") => data = Some(PathBuf::from(args.next().ok_or_else(input)?)),
                 Some("--ns") => ns = Some(string_arg(&mut args)?),
@@ -47,6 +79,7 @@ fn main() -> io::Result<()> {
             &backup.ok_or_else(input)?,
             &data.ok_or_else(input)?,
             &ns.ok_or_else(input)?,
+            key.as_deref(),
         );
     }
     if args.peek().is_some_and(|arg| arg == "serve") {
@@ -65,6 +98,7 @@ fn main() -> io::Result<()> {
     let mut cert = env::var_os("LATTICELOG_CERT").map(PathBuf::from);
     let mut backup = env::var_os("LATTICELOG_BACKUP_DIR").map(PathBuf::from);
     let mut archive = env::var_os("LATTICELOG_ARCHIVE_DIR").map(PathBuf::from);
+    let mut encryption_key = key_file_env();
     let mut replica = env::var("LATTICELOG_REPLICATE_TO").ok();
     let mut options = RunOptions {
         allow_insecure_http: env::var("LATTICELOG_ALLOW_INSECURE_HTTP").as_deref() == Ok("1"),
@@ -82,6 +116,9 @@ fn main() -> io::Result<()> {
             Some("--stdin-shutdown") => options.stdin_shutdown = true,
             Some("--backup-dir") => backup = Some(PathBuf::from(args.next().ok_or_else(input)?)),
             Some("--archive-dir") => archive = Some(PathBuf::from(args.next().ok_or_else(input)?)),
+            Some("--encryption-key-file") => {
+                encryption_key = Some(PathBuf::from(args.next().ok_or_else(input)?))
+            }
             Some("--replicate-to") => replica = Some(string_arg(&mut args)?),
             Some("--metrics-anonymous") => options.metrics_anonymous = true,
             Some("--allow-insecure-http") => options.allow_insecure_http = true,
@@ -98,6 +135,7 @@ fn main() -> io::Result<()> {
     options.listen = listen;
     options.backup_dir = backup;
     options.archive_dir = archive;
+    options.encryption_key_file = encryption_key;
     if tls {
         options.certificate = Some((
             cert.ok_or_else(|| io::Error::other("HTTPS requires --cert or LATTICELOG_CERT"))?,
@@ -112,6 +150,12 @@ fn main() -> io::Result<()> {
         options.replica_target = Some((target, token));
     }
     server::run_with_file(options)
+}
+
+fn key_file_env() -> Option<PathBuf> {
+    env::var_os("LATTICELOG_ENCRYPTION_KEY_FILE")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
 }
 
 fn address(value: &str) -> io::Result<(SocketAddr, bool)> {

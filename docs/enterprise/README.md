@@ -23,7 +23,7 @@ Revisado el código (`tools/llog-scan-rust/src/server`), no solo el README: `ROA
 | Backups | manuales, copia completa verificada; restauración solo a mano con el servidor parado | `store/backup.rs`, runbook |
 | Tareas programadas | **ninguna** | — |
 | Réplica | asíncrona primario → réplica, failover manual, sin fencing | `server/replica.rs`, `docs/operations/replication.md` |
-| Cifrado en reposo | **no existe** | threat model, P18 NOT PASSED |
+| Cifrado en reposo | **no existía** (2026-12-08: backups y archivos cifrados; datos vivos aún no) | threat model, P18 NOT PASSED |
 | Almacenamiento escalonado / S3 | **no existe** | P20 NOT STARTED |
 | Consola | lectura (fuentes, búsqueda, resumen, almacenamiento); nada administrativo | `ui/` |
 
@@ -67,9 +67,11 @@ Estados: **hecho** (integrado, probado, documentado) · **parcial** (lo que falt
 | 7 | Backups completos e incrementales (enlaces duros a segmentos sellados) | hecho | `store/backup.rs` `copy_backup_reusing` |
 | 7 | Programación, conservación (`keep`), manifiesto con SHA-256, verificación automática | hecho | job `backup`, `verify_backups` |
 | 7 | Restauración por namespace (API y fuera de línea), prueba periódica de restauración | hecho | `namespace/restore`, `latticelog-server restore`, job `restore_test` |
-| 7 | Destinos remotos / S3, cifrado de backups | no empezado (depende del proveedor de almacenamiento y del cifrado) | — |
+| 7 | Cifrado de backups y de archivos de retención (XChaCha20-Poly1305, STREAM; rotación de claves) | hecho (feature `encryption`) | `crypt.rs` (vectores de manipulación, truncado, rotación), `tests/admin.rs` (backup, verificación, restauración, archivo, rotación, manipulación con manifiesto reescrito) |
+| 7 | Destinos remotos / S3 | no empezado (depende del proveedor de almacenamiento) | — |
 | 8 | Almacenamiento escalonado, S3, catálogo remoto, caché, Range | diseño | ADR-0016 |
-| 9 | Cifrado en reposo y gestión de claves | diseño | ADR-0015 |
+| 9 | Cifrado en reposo de los datos vivos (segmentos, índices) | diseño; usar cifrado de disco | ADR-0015 |
+| 9 | Gestión de claves: fichero de claves, IDs, rotación | hecho (sin KMS/HSM) | ADR-0015 |
 | 10 | Alta disponibilidad, failover automático, quórum | diseño | ADR-0017 |
 | 11 | Consola: Infraestructura, Namespaces, Acceso, Retención, Backups, Operaciones, Almacenamiento, HA, Seguridad | hecho con datos reales; las secciones sin backend lo dicen ("not available") | `ui/admin.js` |
 | 12 | Rendimiento medido antes/después | parcial: ver §5 | — |
@@ -79,7 +81,7 @@ Estados: **hecho** (integrado, probado, documentado) · **parcial** (lo que falt
 - [ADR-0012](../decisions/ADR-0012.md) Plano de control en un fichero JSON con reemplazo atómico (sin base de datos).
 - [ADR-0013](../decisions/ADR-0013.md) Operations Engine dentro del servidor.
 - [ADR-0014](../decisions/ADR-0014.md) Backups incrementales por enlaces duros a segmentos sellados.
-- [ADR-0015](../decisions/ADR-0015.md) (propuesto) Cifrado en reposo.
+- [ADR-0015](../decisions/ADR-0015.md) (aceptado para backups y archivos; propuesto para datos vivos) Cifrado en reposo.
 - [ADR-0016](../decisions/ADR-0016.md) (propuesto) Almacenamiento escalonado y S3.
 - [ADR-0017](../decisions/ADR-0017.md) (propuesto) Alta disponibilidad.
 
@@ -93,17 +95,18 @@ paralelo (ramas distintas, ficheros distintos).
 | F0 | Auditoría, línea base, contratos (`specs/server-api.md` §5a, `control.json`) | hecha | este documento; 102/102 pruebas de base |
 | F1 | ∥ Namespaces y permisos · ∥ Operations Engine | hecha | `tests/admin.rs`: aislamiento, no escalamiento, revocación/rotación/expiración, ciclo de vida, reinicio durante un job |
 | F2 | Retención automática, backups programados, verificación, restauración | hecha (salvo destinos remotos) | `tests/admin.rs`: archivado antes de borrar, conservación legal, incremental, backup dañado detectado, restauración |
-| F2 | Cifrado en reposo | diseño (ADR-0015) | ver ADR: vectores de prueba, rotación sin reescritura, migración N-1 |
+| F2 | Cifrado de backups y archivos | hecha (2026-12-08, decisión del propietario: alcance y `chacha20poly1305`) | ver fila 7 de la matriz; medición en `reports/encrypted-backups.md` |
+| F2 | Cifrado de los datos vivos | diseño (ADR-0015) | nueva versión de `.llog` con AEAD por bloque, lectores N-1 |
 | F3 | ∥ Proveedor S3 (abstracción `ObjectStore`) · ∥ catálogo remoto · caché SingleFlight · consultas históricas | diseño (ADR-0016) | prueba de corte en cada fase del ciclo de vida del segmento contra MinIO |
 | F4 | Fencing por epoch, réplica síncrona/quórum, árbitro para 2 nodos, failover | diseño (ADR-0017) | pruebas de partición y de líder antiguo que reaparece, en contenedores |
 | F5 | Consola para F3/F4 | pendiente de F3/F4 | — |
 | F6 | Integración, benchmarks en hardware estable, revisión de seguridad, versión candidata | pendiente | — |
 
-**Por qué F2-cifrado, F3 y F4 no se implementaron en esta iteración.** Cada uno cambia garantías de durabilidad o el
-formato en disco, y el encargo pide no declarar hecho nada parcial ni introducir regresiones. Necesitan además
-decisiones del propietario: dependencias criptográficas nuevas (RustCrypto `aes-gcm`/`chacha20poly1305`), un cliente
-S3 (o una implementación propia de SigV4 sobre `ureq`), y si el consenso usa una biblioteca (`openraft`) o un árbitro
-externo. Los ADR 0015–0017 dejan el diseño listo para empezar.
+**Por qué el cifrado de los datos vivos, F3 y F4 siguen sin implementar.** Cada uno cambia garantías de durabilidad o
+el formato en disco, y el encargo pide no declarar hecho nada parcial ni introducir regresiones. El propietario eligió
+(2026-12-08) cifrar primero backups y archivos con `chacha20poly1305`; el cifrado de los segmentos vivos cambia el
+formato público `.llog` y todos sus lectores. F3 y F4 necesitan aún decisiones: un cliente S3 (o SigV4 sobre `ureq`), y
+si el consenso usa una biblioteca (`openraft`) o un árbitro externo. Los ADR 0015–0017 dejan el diseño listo.
 
 ## 5. Rendimiento
 
@@ -124,3 +127,9 @@ corren en hilos bloqueantes, uno a la vez por defecto. Medición: `reports/enter
 - Restaurar con otro nombre conserva el `store_id` original.
 - En Windows, borrar un namespace con un lector abierto puede fallar con 409 `namespace_busy` (reintentar).
 - La consola muestra los servicios solo de segmentos sellados con índice.
+- Cifrado (ADR-0015): perder el fichero de claves hace ilegibles los backups y archivos cifrados; las claves están en
+  claro en el fichero y en memoria (sin KMS/HSM ni borrado de memoria); tras una rotación el siguiente backup copia
+  todos los segmentos de nuevo; tamaños, número de ficheros y `BACKUP.json` quedan visibles; el directorio de datos no
+  se cifra.
+- La verificación sin conexión de un backup cifrado (`verify-backup --key-file`) descifra cada segmento, de uno en uno,
+  en el directorio temporal del sistema.
