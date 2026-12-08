@@ -73,6 +73,58 @@ pub fn copy_backup(
     snapshot: &Snapshot,
     checkpoint: Option<&[u8]>,
 ) -> Result<(u64, u64)> {
+    copy_backup_reusing(
+        source,
+        destination,
+        snapshot,
+        checkpoint,
+        None,
+        &Value::Null,
+    )
+    .map(|copy| (copy.records, copy.bytes))
+}
+
+/// What a backup copied: totals and one manifest entry per file.
+pub struct BackupCopy {
+    pub records: u64,
+    pub bytes: u64,
+    /// Bytes taken from the previous backup as hard links instead of being written again.
+    pub reused_bytes: u64,
+    pub files: Vec<Value>,
+}
+
+pub fn sha256_file(path: &Path) -> Result<String> {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    let mut input = File::open(path)?;
+    let mut buffer = vec![0; 1 << 16];
+    loop {
+        let read = input.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        hash.update(&buffer[..read]);
+    }
+    Ok(hex(&hash.finalize()))
+}
+
+/// Copies a store into `destination`, which must not exist, and verifies the copy by reading it back.
+///
+/// Sealed segments never change, so a sealed segment that `previous` (an earlier backup of the same store) already
+/// holds with the same length and footer is hard-linked instead of copied: each backup stays complete on its own, and
+/// deleting an older one never breaks a newer one. The linked file is still read and verified. When linking fails
+/// (another file system, no support), the segment is copied.
+///
+/// `manifest` (an object) is written as `BACKUP.json`, completed with the file list, before the directory appears
+/// under its final name.
+pub fn copy_backup_reusing(
+    source: &Path,
+    destination: &Path,
+    snapshot: &Snapshot,
+    checkpoint: Option<&[u8]>,
+    previous: Option<&Path>,
+    manifest: &Value,
+) -> Result<BackupCopy> {
     let destination = std::path::absolute(destination)?;
     if destination.exists() {
         return Err(io::Error::new(
@@ -100,32 +152,74 @@ pub fn copy_backup(
             output.write_all(checkpoint)?;
             output.sync_all()?;
         }
-        let mut bytes = 0u64;
-        let mut records = 0u64;
+        let mut copy = BackupCopy {
+            records: 0,
+            bytes: 0,
+            reused_bytes: 0,
+            files: Vec::new(),
+        };
         let mut scanner = Scanner::default();
         for segment in &snapshot.segments {
-            let path = segments_dir.join(segment.path.file_name().unwrap());
+            let name = segment.path.file_name().unwrap();
+            let path = segments_dir.join(name);
             let input = File::open(&segment.path)?;
             let length = if segment.sealed {
                 input.metadata()?.len()
             } else {
                 segment.length
             };
-            let mut output = OpenOptions::new()
-                .create_new(true)
-                .write(true)
-                .open(&path)?;
-            if io::copy(&mut input.take(length), &mut output)? != length {
-                return Err(invalid("backup source changed before copy finished"));
+            let mut reused = false;
+            if segment.sealed
+                && let Some(previous) = previous
+            {
+                let candidate = previous.join("segments").join(name);
+                if fs::metadata(&candidate).is_ok_and(|m| m.len() == length)
+                    && fs::hard_link(&candidate, &path).is_ok()
+                {
+                    match recover_segment(&path, false, &mut scanner, &mut HashMap::new(), None) {
+                        Ok(linked) if linked.sealed && linked.footer_crc == segment.footer_crc => {
+                            reused = true
+                        }
+                        _ => fs::remove_file(&path)?,
+                    }
+                }
             }
-            output.sync_all()?;
-            drop(output);
-            if !segment.sealed {
-                recover_segment(&path, true, &mut scanner, &mut HashMap::new(), None)?;
+            if !reused {
+                let mut output = OpenOptions::new()
+                    .create_new(true)
+                    .write(true)
+                    .open(&path)?;
+                if io::copy(&mut input.take(length), &mut output)? != length {
+                    return Err(invalid("backup source changed before copy finished"));
+                }
+                output.sync_all()?;
+                drop(output);
+                if !segment.sealed {
+                    recover_segment(&path, true, &mut scanner, &mut HashMap::new(), None)?;
+                }
             }
             let verified = recover_segment(&path, false, &mut scanner, &mut HashMap::new(), None)?;
-            records += verified.records();
-            bytes += fs::metadata(path)?.len();
+            let bytes = fs::metadata(&path)?.len();
+            copy.records += verified.records();
+            copy.bytes += bytes;
+            if reused {
+                copy.reused_bytes += bytes;
+            }
+            copy.files.push(json!({
+                "file": name.to_string_lossy(), "bytes": bytes, "records": verified.records(),
+                "sha256": sha256_file(&path)?, "sealed": segment.sealed, "reused": reused,
+            }));
+        }
+        if manifest.is_object() {
+            let mut document = manifest.clone();
+            document["records"] = json!(copy.records);
+            document["bytes"] = json!(copy.bytes);
+            document["reused_bytes"] = json!(copy.reused_bytes);
+            document["checkpoint"] = json!(checkpoint.is_some());
+            document["segments"] = json!(copy.files);
+            let mut output = File::create(staging.join("BACKUP.json"))?;
+            output.write_all(&serde_json::to_vec_pretty(&document)?)?;
+            output.sync_all()?;
         }
         sync_dir(&segments_dir)?;
         sync_dir(&staging)?;
@@ -137,12 +231,32 @@ pub fn copy_backup(
         }
         fs::rename(&staging, &destination)?;
         sync_dir(parent)?;
-        Ok((records, bytes))
+        Ok(copy)
     })();
     if result.is_err() {
         let _ = fs::remove_dir_all(&staging);
     }
     result
+}
+
+/// Records in a backup's segments, verified by reading every block. Used to check a backup and a restore.
+pub fn verify_segments_dir(dir: &Path) -> Result<(u64, Vec<Value>)> {
+    let mut scanner = Scanner::default();
+    let mut records = 0;
+    let mut issues = Vec::new();
+    let mut names: Vec<_> = fs::read_dir(dir)?
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .collect();
+    names.sort();
+    for path in names {
+        match recover_segment(&path, false, &mut scanner, &mut HashMap::new(), None) {
+            Ok(segment) => records += segment.records(),
+            Err(error) => issues.push(json!({
+                "file": path.file_name().map(|n| n.to_string_lossy().into_owned()), "message": error.to_string(),
+            })),
+        }
+    }
+    Ok((records, issues))
 }
 
 pub(super) fn verify_active(segment: &Segment, scanner: &mut Scanner) -> Result<u64> {

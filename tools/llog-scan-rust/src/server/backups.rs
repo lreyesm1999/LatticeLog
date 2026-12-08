@@ -1,0 +1,329 @@
+//! Backups of a namespace: incremental creation, a retention count, verification, restore and restore drills.
+//!
+//! A backup is a directory `<backup-dir>/<namespace>/<nanos>-<random>` holding a complete store (`STORE.json`,
+//! `INGEST-CHECKPOINT.json`, `segments/`) and a manifest, `BACKUP.json`, with the SHA-256 of every segment. Sealed
+//! segments already present in the previous backup are hard links, so every backup is complete by itself: removing
+//! one never makes another unrecoverable.
+use super::{ApiError, ApiResult, Server, hex, new_key, now_nanos, store, time_text};
+use axum::http::StatusCode;
+use serde_json::{Value, json};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    time::Instant,
+};
+
+pub const MANIFEST: &str = "BACKUP.json";
+
+pub fn namespace_dir(root: &Path, ns: &str) -> PathBuf {
+    root.join(ns.replace('/', "~"))
+}
+
+fn not_configured() -> ApiError {
+    ApiError::new(
+        StatusCode::CONFLICT,
+        "backup_not_configured",
+        "start the server with a backup directory",
+    )
+}
+
+pub fn root(server: &Server) -> ApiResult<PathBuf> {
+    server.backup_dir.clone().ok_or_else(not_configured)
+}
+
+/// Backups of a namespace, oldest first, as `(name, path, manifest)`. Backups made before manifests existed have
+/// `Value::Null` as their manifest.
+pub fn list(root: &Path, ns: &str) -> std::io::Result<Vec<(String, PathBuf, Value)>> {
+    let dir = namespace_dir(root, ns);
+    let entries = match fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    let mut out = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') || !entry.path().join("STORE.json").is_file() {
+            continue;
+        }
+        let manifest = fs::read(entry.path().join(MANIFEST))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or(Value::Null);
+        out.push((name, entry.path(), manifest));
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(out)
+}
+
+/// Backs up one namespace. Runs with the namespace's administrative lock held by the caller.
+pub fn create(server: &Server, ns: &str, keep: Option<usize>) -> ApiResult<Value> {
+    let root = root(server)?;
+    let started = Instant::now();
+    let namespace = server.open(ns, false)?;
+    let target = namespace_dir(&root, ns);
+    fs::create_dir_all(&target).map_err(ApiError::storage)?;
+    // A backup interrupted by a crash leaves its staging directory; nothing else writes here under this lock.
+    for entry in fs::read_dir(&target).map_err(ApiError::storage)?.flatten() {
+        if entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".latticelog-backup-")
+        {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+    let previous = list(&root, ns)
+        .map_err(ApiError::storage)?
+        .into_iter()
+        .rev()
+        .find(|(_, _, manifest)| manifest["store_id"] == namespace.store_id.as_str())
+        .map(|(_, path, _)| path);
+    // Read before the snapshot: sealing a segment saves the cursors, and cursors newer than the copied records
+    // would make the restored store acknowledge records it does not hold.
+    let store_dir = server.store_path(ns);
+    let checkpoint = store::checkpoint_file(&store_dir).map_err(ApiError::storage)?;
+    let snapshot = namespace.snapshot();
+    let created = now_nanos();
+    let name = format!(
+        "{created}-{}",
+        hex(&new_key().map_err(ApiError::storage)?[..8])
+    );
+    let manifest = json!({
+        "format": "latticelog.backup.v1", "namespace": ns, "store_id": namespace.store_id,
+        "created": time_text(created), "last_sequence": snapshot.last.to_string(),
+        "previous": previous.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()),
+    });
+    let copy = store::copy_backup_reusing(
+        &store_dir,
+        &target.join(&name),
+        &snapshot,
+        checkpoint.as_deref(),
+        previous.as_deref(),
+        &manifest,
+    )
+    .map_err(ApiError::storage)?;
+    let mut removed = Vec::new();
+    if let Some(keep) = keep.filter(|keep| *keep > 0) {
+        // Only after the new backup is complete and verified; each backup is self-contained (hard links), so
+        // removing older ones never affects the ones kept.
+        let all = list(&root, ns).map_err(ApiError::storage)?;
+        let excess = all.len().saturating_sub(keep);
+        for (old, path, _) in all
+            .into_iter()
+            .take(excess)
+            .filter(|(old, ..)| *old != name)
+        {
+            fs::remove_dir_all(&path).map_err(ApiError::storage)?;
+            removed.push(old);
+        }
+    }
+    Ok(json!({
+        "namespace": ns, "backup": name, "segments": snapshot.segments.len(), "records": copy.records,
+        "bytes": copy.bytes, "reused_bytes": copy.reused_bytes, "written_bytes": copy.bytes - copy.reused_bytes,
+        "verified": true, "issues": [], "removed": removed, "seconds": started.elapsed().as_secs_f64(),
+    }))
+}
+
+/// Checks a backup: every file of the manifest exists with its size and SHA-256, every segment reads back, and the
+/// record count matches.
+pub fn verify(path: &Path) -> std::io::Result<Value> {
+    let manifest: Value = match fs::read(path.join(MANIFEST)) {
+        Ok(bytes) => serde_json::from_slice(&bytes)?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Value::Null,
+        Err(error) => return Err(error),
+    };
+    let mut issues = Vec::new();
+    let segments = path.join("segments");
+    if let Some(files) = manifest["segments"].as_array() {
+        for file in files {
+            let name = file["file"].as_str().unwrap_or_default();
+            let item = segments.join(name);
+            match fs::metadata(&item) {
+                Ok(meta) if Some(meta.len()) != file["bytes"].as_u64() => {
+                    issues.push(json!({"file": name, "message": "size differs from the manifest"}))
+                }
+                Ok(_) => {
+                    if store::sha256_file(&item)? != file["sha256"].as_str().unwrap_or_default() {
+                        issues.push(
+                            json!({"file": name, "message": "SHA-256 differs from the manifest"}),
+                        );
+                    }
+                }
+                Err(_) => issues.push(json!({"file": name, "message": "missing"})),
+            }
+        }
+        let listed = files.len();
+        let present = fs::read_dir(&segments)?.count();
+        if present != listed {
+            issues.push(
+                json!({"message": format!("{present} segment files, the manifest lists {listed}")}),
+            );
+        }
+    } else {
+        issues.push(json!({"message": "no manifest (backup made before 0.4); only the segments were checked"}));
+    }
+    let (records, problems) = store::verify_segments_dir(&segments)?;
+    issues.extend(problems);
+    if let Some(expected) = manifest["records"].as_u64()
+        && expected != records
+    {
+        issues.push(
+            json!({"message": format!("{records} records read, the manifest says {expected}")}),
+        );
+    }
+    Ok(json!({"ok": issues.is_empty(), "records": records, "issues": issues}))
+}
+
+fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+    fs::create_dir(to)?;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if name == MANIFEST {
+            continue;
+        }
+        let target = to.join(&name);
+        if entry.file_type()?.is_dir() {
+            copy_tree(&entry.path(), &target)?;
+        } else {
+            fs::copy(entry.path(), &target)?;
+            fs::File::open(&target)?.sync_all()?;
+        }
+    }
+    store::sync_dir(to)
+}
+
+/// Copies a verified backup into `target` (which must not exist) through a staging directory, so a crash never
+/// leaves a half-restored store under the final name.
+pub fn restore_into(backup: &Path, target: &Path) -> ApiResult<Value> {
+    let check = verify(backup).map_err(ApiError::storage)?;
+    if !check["ok"].as_bool().unwrap_or(false) {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            json!({"error": "backup_invalid", "message": "the backup failed verification", "issues": check["issues"]}),
+            None,
+        ));
+    }
+    if target.exists() {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "namespace_exists",
+            "the namespace exists; delete it first (it stays recoverable in the trash)",
+        ));
+    }
+    let parent = target.parent().expect("namespace directory parent");
+    let staging = parent.join(format!(
+        ".restore-{}",
+        hex(&new_key().map_err(ApiError::storage)?[..8])
+    ));
+    let result = copy_tree(backup, &staging).and_then(|()| {
+        fs::rename(&staging, target)?;
+        store::sync_dir(parent)
+    });
+    if let Err(error) = result {
+        let _ = fs::remove_dir_all(&staging);
+        return Err(ApiError::storage(error));
+    }
+    Ok(json!({"records": check["records"]}))
+}
+
+/// Restores the newest backup of `ns` into a scratch directory, opens it as a store (running crash recovery),
+/// compares the records with the manifest and removes it. The time it takes is a measured restore time for this size.
+pub fn restore_test(server: &Server, ns: &str) -> ApiResult<Value> {
+    let root = root(server)?;
+    let Some((name, path, manifest)) = list(&root, ns).map_err(ApiError::storage)?.pop() else {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "no_backup",
+            "the namespace has no backup to test",
+        ));
+    };
+    let scratch = server.data.join("ops").join("restore-test");
+    let _ = fs::remove_dir_all(&scratch);
+    fs::create_dir_all(&scratch).map_err(ApiError::storage)?;
+    let target = scratch.join("store");
+    let started = Instant::now();
+    let outcome = (|| {
+        restore_into(&path, &target)?;
+        let opened =
+            store::Store::open(&target, server.storage_options).map_err(ApiError::storage)?;
+        let snapshot = opened.catalog.read().expect("catalog lock").clone();
+        let records: u64 = snapshot
+            .segments
+            .iter()
+            .map(|segment| segment.records())
+            .sum();
+        let (verified, issues) = store::verify_snapshot(&snapshot);
+        drop(opened);
+        Ok::<_, ApiError>((records, verified, issues))
+    })();
+    let seconds = started.elapsed().as_secs_f64();
+    let _ = fs::remove_dir_all(&scratch);
+    let (records, verified, issues) = outcome?;
+    let expected = manifest["records"].as_u64();
+    let ok = issues.is_empty()
+        && expected.is_none_or(|expected| expected == records)
+        && verified == records;
+    let result = json!({
+        "namespace": ns, "backup": name, "ok": ok, "records": records, "expected_records": expected,
+        "bytes": manifest["bytes"], "restore_seconds": seconds, "issues": issues,
+    });
+    if ok {
+        Ok(result)
+    } else {
+        Err(ApiError(
+            StatusCode::CONFLICT,
+            json!({"error": "restore_test_failed", "message": "the restored store differs from its backup", "detail": result}),
+            None,
+        ))
+    }
+}
+
+/// Copies sealed segments to `<archive>/<namespace>/` before retention removes them, verified, with one line per
+/// segment in `ARCHIVE.jsonl`. Returns the IDs that are safely archived.
+pub fn archive_segments(
+    archive: &Path,
+    ns: &str,
+    store_dir: &Path,
+    segments: &[std::sync::Arc<store::Segment>],
+) -> std::io::Result<std::collections::HashSet<u64>> {
+    use std::io::Write;
+    let dir = namespace_dir(archive, ns);
+    fs::create_dir_all(dir.join("segments"))?;
+    if !dir.join("STORE.json").exists() {
+        fs::copy(store_dir.join("STORE.json"), dir.join("STORE.json"))?;
+    }
+    let mut done = std::collections::HashSet::new();
+    let mut log = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("ARCHIVE.jsonl"))?;
+    for segment in segments.iter().filter(|segment| segment.sealed) {
+        let name = segment.path.file_name().expect("segment file name");
+        let target = dir.join("segments").join(name);
+        if !target.exists() {
+            let staging = dir.join(format!(".{}.partial", name.to_string_lossy()));
+            fs::copy(&segment.path, &staging)?;
+            fs::File::open(&staging)?.sync_all()?;
+            fs::rename(&staging, &target)?;
+            store::sync_dir(&dir.join("segments"))?;
+        }
+        let (_, records, issues) = store::verify_file(&target);
+        if !issues.is_empty() || records != segment.records() {
+            return Err(std::io::Error::other(format!(
+                "archived copy of {} did not verify",
+                name.to_string_lossy()
+            )));
+        }
+        let line = json!({
+            "time": time_text(now_nanos()), "segment_id": segment.id.to_string(), "file": name.to_string_lossy(),
+            "records": records, "sha256": store::sha256_file(&target)?,
+        });
+        writeln!(log, "{line}")?;
+        done.insert(segment.id);
+    }
+    log.sync_all()?;
+    Ok(done)
+}

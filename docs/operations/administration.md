@@ -1,0 +1,142 @@
+# Administering `latticelog-server`
+
+This guide covers namespaces, tokens, retention, backups and scheduled jobs. The HTTP API is in
+`specs/server-api.md` §5a; design decisions are in ADR-0012 (control plane), ADR-0013 (operations engine) and ADR-0014
+(backups). Everything here is optional: a server started with only `--data` and `--tokens` works as before.
+
+## What the server keeps
+
+| path | contents | written |
+|---|---|---|
+| `data/control.json` | namespaces, managed tokens (hashes only), settings, jobs | atomically on every change |
+| `data/ns/…` | stores | by ingestion |
+| `data/trash/…` | deleted namespaces until purged | by `delete` |
+| `data/ops/runs.jsonl` | job history, one CRC-checked line per run | by the operations engine |
+| `data/audit/` | administrative audit log, CRC per line | on every administrative action |
+| `--backup-dir` | one directory per backup, `BACKUP.json` manifest | backups |
+| `--archive-dir` | segments archived by retention, `ARCHIVE.jsonl` | retention with `archive` |
+
+If `control.json` does not parse, the server refuses to start rather than run with an empty configuration. Restore it
+from a copy (include it in your host backups) or move it away deliberately.
+
+## The command line
+
+```sh
+export LATTICELOG_ADMIN_TOKEN=…      # never passed as an argument
+latticelog-server admin overview --server https://logs.example.internal:7400
+```
+
+`latticelog-server admin` with no command prints every command. The console's **Admin** tab shows the same data and
+appears only for tokens with the `admin` scope.
+
+## Namespaces
+
+```sh
+latticelog-server admin namespaces create shop/prod/orders --description "orders API" --max-mb 50000 --rate 20000 \
+    --retention-age 30d --archive
+latticelog-server admin namespaces disable shop/prod/orders    # ingestion refused (403 namespace_disabled), reads work
+latticelog-server admin namespaces delete shop/prod/orders --confirm shop/prod/orders
+latticelog-server admin namespaces recover shop/prod/orders    # within trash_days (default 7)
+```
+
+- Names are `org/project/env/...` paths; nothing enforces the levels, but tokens restrict by prefix, so keep them.
+- Without `require_explicit_namespaces`, ingesting into an unknown namespace creates it as before. With it, only
+  created namespaces accept data.
+- **Quotas**: `max_mb` refuses ingestion with 507 once the store is that large (checked against a size refreshed every
+  few seconds, so it can overshoot by a few seconds of ingestion); `rate` is a token bucket in records per second,
+  shared by all producers of the namespace (429 with `Retry-After`).
+- **Delete** moves the store to `data/trash` and is reversible until it is purged by hand or by a `purge_trash` job
+  after `trash_days`. Purge is permanent.
+- **Legal hold** blocks retention, erasure and delete for that namespace.
+
+## Tokens
+
+```sh
+latticelog-server admin tokens create --scopes ingest --namespaces shop/prod/orders --producers api-1,api-2 \
+    --rate 5000 --expires-in 90d --description "orders API, eu-west"
+latticelog-server admin tokens rotate tok_… --grace 1h
+latticelog-server admin tokens revoke tok_…
+```
+
+- The secret is printed **once**. The server keeps its SHA-256 only; it never appears in logs, responses or the audit.
+- A token can only create tokens weaker than itself: no scope, namespace, producer, rate or lifetime it does not have
+  (403 `forbidden`).
+- `rotate` issues a new secret with the same grants; the old one keeps working for `--grace`, then expires.
+- Tokens from the `--tokens` file keep working, are listed read-only and are changed by editing the file (reloaded
+  without a restart, as before).
+- `--producers` restricts which `producer` ids the token may ingest as.
+
+## Retention
+
+```sh
+latticelog-server admin retention shop/prod/orders --dry-run     # what would go, nothing deleted
+latticelog-server admin namespaces set shop/prod/orders --retention-age 30d --retention-mb 20000 --archive
+latticelog-server admin settings set --default-retention-age 90d --min-free-mb 5000
+```
+
+- Retention deletes **whole sealed segments** that are entirely older than the age limit, or the oldest ones while the
+  namespace is over the size limit. The open segment and anything newer is never touched.
+- With `archive`, each segment is copied to `--archive-dir`, read back and checked before it is deleted; a segment
+  whose archive fails is kept.
+- A namespace without its own policy uses the default policy; with neither, retention does nothing.
+- Retention by severity, service or attribute is **not available**: segments mix them, and deleting part of a segment
+  needs a rewrite (ADR-0016).
+- `min_free_mb` raises an alert in the overview when the data disk has less free space; it does not delete anything on
+  its own.
+
+## Backups
+
+Start the server with `--backup-dir /backups` (a directory on the same file system makes incremental backups cheap).
+
+```sh
+latticelog-server admin backups create shop/prod/orders
+latticelog-server admin backups verify shop/prod/orders <backup>
+latticelog-server admin backups restore shop/prod/orders-restored <backup> --from shop/prod/orders \
+    --confirm shop/prod/orders-restored
+```
+
+- A backup is consistent up to the moment it starts; what is written afterwards is not in it.
+- Sealed segments already present in the previous backup are hard-linked and re-checked (ADR-0014). Every backup
+  directory is complete on its own, so any of them can be deleted.
+- `BACKUP.json` records size, records and SHA-256 per file. `verify` recomputes all of it.
+- Restore never overwrites: it restores into a namespace that does not exist. Offline, with the server stopped:
+  `latticelog-server verify-backup <dir>` and `latticelog-server restore --backup <dir> --data <data> --ns <ns>`.
+- **Not available**: remote destinations (S3), encryption of backups, and bandwidth limits. Copy the backup
+  directory off the machine with your own tools (`rsync`, `rclone`) and encrypt the volume; a hard-linked file copied
+  elsewhere becomes an ordinary file, which is fine.
+
+### RPO and RTO, honestly
+- **RPO** without a replica: the time since the last backup, minus what producers still hold in their spools. With a
+  replica: the replica lag at the moment of failure (`latticelog_replication_lag_records`). No mode is zero-loss.
+- **RTO**: the `restore_test` job restores the latest backup into a scratch directory and reports `restore_seconds`;
+  that is your measured restore time on that machine and disk. Add the time to repoint producers.
+
+## Scheduled jobs
+
+```sh
+latticelog-server admin jobs create --kind backup --namespace '*' --cron "0 2 * * *" --keep 14
+latticelog-server admin jobs create --kind verify_backups --namespace '*' --every 1d
+latticelog-server admin jobs create --kind restore_test --namespace shop/prod/orders --cron "0 4 * * 0"
+latticelog-server admin jobs create --kind retention --namespace '*' --every 6h
+latticelog-server admin jobs create --kind purge_trash --every 1d
+latticelog-server admin jobs runs --limit 20
+```
+
+- Cron fields are in **UTC**. `every` is at least `1m`.
+- One run of a job at a time; at most `max_concurrent_jobs` runs on the server (default 1). Jobs on the same namespace
+  never overlap with each other or with manual backups/compactions.
+- A failed run is retried with backoff (30 s, 1 min, 2 min … capped at 1 h) up to `max_retries`; then the job waits
+  for its next scheduled time and the overview shows an alert. A run cut by a restart is recorded as `interrupted` and
+  retried at start-up.
+- Watch `latticelog_operations_runs_total{outcome="failed"}` and the `alerts` of `/v1/admin/overview`; there are no
+  e-mail or webhook notifications yet.
+- `cancel` stops a run between namespaces; the namespace in progress finishes.
+
+## Audit
+
+`latticelog-server admin audit --limit 100` lists the latest administrative actions (actor token id, action, target,
+outcome). Lines whose checksum does not match are shown as tampered. The audit records who did what, never secrets.
+
+## Not available (see `docs/enterprise/README.md`)
+Encryption at rest (ADR-0015; use disk encryption), object storage and tiers (ADR-0016), automatic failover and a
+replicated control plane (ADR-0017), selective retention, CPU/IO throttling of jobs.

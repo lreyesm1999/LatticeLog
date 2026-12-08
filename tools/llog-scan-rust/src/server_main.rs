@@ -7,13 +7,47 @@ use std::{
     path::PathBuf,
 };
 
-const USAGE: &str = "usage: latticelog-server [serve] --data <path> --tokens <path> [--listen <url>] [--cert <pfx>] [--backup-dir <path>] [--metrics-anonymous] [--replicate-to <url>] [--allow-insecure-http] [--max-readers 8]\n       latticelog-server hash-token <secret>";
+const USAGE: &str = "usage: latticelog-server [serve] --data <path> --tokens <path> [--listen <url>] [--cert <pfx>] [--backup-dir <path>] [--archive-dir <path>] [--metrics-anonymous] [--replicate-to <url>] [--allow-insecure-http] [--max-readers 8]\n       latticelog-server hash-token <secret>\n       latticelog-server admin <command> ...   (latticelog-server admin help)\n       latticelog-server verify-backup <backup-dir>\n       latticelog-server restore --backup <backup-dir> --data <data-dir> --ns <namespace>";
 
 fn main() -> io::Result<()> {
     let mut args = env::args_os().skip(1).peekable();
     if args.peek().is_some_and(|arg| arg == "hash-token") {
         args.next();
         return hash_token(args);
+    }
+    if args.peek().is_some_and(|arg| arg == "admin") {
+        args.next();
+        let items: Vec<String> = args.map(|arg| arg.to_string_lossy().into_owned()).collect();
+        if items
+            .first()
+            .is_none_or(|first| first == "help" || first == "--help")
+        {
+            println!("{}", server::admin_cli::USAGE);
+            return Ok(());
+        }
+        return server::admin_cli::run(items.into_iter());
+    }
+    if args.peek().is_some_and(|arg| arg == "verify-backup") {
+        args.next();
+        let dir = PathBuf::from(args.next().ok_or_else(input)?);
+        return server::admin_cli::verify_backup(&dir);
+    }
+    if args.peek().is_some_and(|arg| arg == "restore") {
+        args.next();
+        let (mut backup, mut data, mut ns) = (None, None, None);
+        while let Some(arg) = args.next() {
+            match arg.to_str() {
+                Some("--backup") => backup = Some(PathBuf::from(args.next().ok_or_else(input)?)),
+                Some("--data") => data = Some(PathBuf::from(args.next().ok_or_else(input)?)),
+                Some("--ns") => ns = Some(string_arg(&mut args)?),
+                _ => return Err(input()),
+            }
+        }
+        return server::admin_cli::restore(
+            &backup.ok_or_else(input)?,
+            &data.ok_or_else(input)?,
+            &ns.ok_or_else(input)?,
+        );
     }
     if args.peek().is_some_and(|arg| arg == "serve") {
         args.next();
@@ -30,6 +64,7 @@ fn main() -> io::Result<()> {
         env::var("LATTICELOG_LISTEN").unwrap_or_else(|_| "http://127.0.0.1:7400".into());
     let mut cert = env::var_os("LATTICELOG_CERT").map(PathBuf::from);
     let mut backup = env::var_os("LATTICELOG_BACKUP_DIR").map(PathBuf::from);
+    let mut archive = env::var_os("LATTICELOG_ARCHIVE_DIR").map(PathBuf::from);
     let mut replica = env::var("LATTICELOG_REPLICATE_TO").ok();
     let mut options = RunOptions {
         allow_insecure_http: env::var("LATTICELOG_ALLOW_INSECURE_HTTP").as_deref() == Ok("1"),
@@ -46,6 +81,7 @@ fn main() -> io::Result<()> {
             }
             Some("--stdin-shutdown") => options.stdin_shutdown = true,
             Some("--backup-dir") => backup = Some(PathBuf::from(args.next().ok_or_else(input)?)),
+            Some("--archive-dir") => archive = Some(PathBuf::from(args.next().ok_or_else(input)?)),
             Some("--replicate-to") => replica = Some(string_arg(&mut args)?),
             Some("--metrics-anonymous") => options.metrics_anonymous = true,
             Some("--allow-insecure-http") => options.allow_insecure_http = true,
@@ -61,6 +97,7 @@ fn main() -> io::Result<()> {
     options.tokens = tokens.ok_or_else(input)?;
     options.listen = listen;
     options.backup_dir = backup;
+    options.archive_dir = archive;
     if tls {
         options.certificate = Some((
             cert.ok_or_else(|| io::Error::other("HTTPS requires --cert or LATTICELOG_CERT"))?,

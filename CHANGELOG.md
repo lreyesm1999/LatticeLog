@@ -2,6 +2,51 @@
 
 ## Unreleased
 
+Enterprise administration, phase 1 (`docs/enterprise/README.md`). Everything is optional: a server started as before
+behaves as before, and no new dependency was added.
+
+### Server: control plane and namespaces
+
+- `data/control.json` holds namespaces, managed tokens, settings and jobs, replaced atomically on every change
+  (ADR-0012).
+- Namespaces can be created with a description, labels, a storage quota (`max_mb`, 507) and a rate quota
+  (`records_per_second`, 429), disabled, enabled, deleted into a trash, recovered and purged. Destructive operations
+  need `confirm=<namespace>` (428 otherwise). `require_explicit_namespaces` stops implicit creation.
+- Legal hold per namespace blocks retention, erasure and deletion.
+
+### Server: managed tokens
+
+- Tokens created, rotated (with a grace period) and revoked through the API; only their SHA-256 is stored and the
+  secret is returned once. Restrictions by scope, namespace, producer, rate and expiry. A token cannot grant more than
+  it has. Tokens from the tokens file keep working.
+- Administrative actions are written to the audit log with a checksum per line; `GET /v1/admin/audit` reads it.
+
+### Server: operations engine, retention and backups
+
+- Scheduled jobs (interval or UTC cron) for retention, verification, backups, backup verification, restore tests,
+  compaction and trash purge, with one run per job, a concurrency limit, per-namespace mutual exclusion, retries with
+  backoff, recovery of runs cut by a restart, cancellation and a history (ADR-0013).
+- Retention policies per namespace with a global default; `archive` copies and verifies segments in `--archive-dir`
+  before deleting them; dry runs show what would go.
+- Backups are incremental: sealed segments already in the previous backup are hard-linked and re-verified; every
+  backup stays complete by itself (ADR-0014). `keep` deletes old backups only after the new one is verified. Backups
+  can be listed, verified and restored into a new namespace through the API, the CLI or offline
+  (`latticelog-server verify-backup`, `latticelog-server restore`).
+- `GET /v1/admin/overview` with health, ingest rate, namespaces, disk, alerts and recent runs;
+  `latticelog_operations_runs_total{outcome}`.
+- `latticelog-server admin …` command line (token from `LATTICELOG_ADMIN_TOKEN`).
+
+### Console: Admin tab
+
+- Shown only to admin tokens: overview, namespaces, access (tokens and audit), storage, retention, backup and
+  recovery, operations, high availability and security. Destructive actions ask for the namespace name.
+
+### Not in this release
+
+- Encryption at rest, object storage and tiers, automatic failover, remote backup destinations, retention by
+  severity or attribute, and job throttling: proposals in ADR-0015, ADR-0016 and ADR-0017.
+- Ingest overhead measured in `reports/enterprise-ingest-overhead.md`: no difference above the noise of the setup.
+
 ## 0.3.0-alpha.2 — 2026-12-07
 
 Console fixes and a `serde_json` security update. No format or API change since 0.3.0-alpha.1.

@@ -16,7 +16,7 @@ takeHashToken();
 
 // The open tab and explorer folder survive a reload of this tab (sessionStorage, like the token); a new tab starts in
 // the explorer.
-const VIEWS = ["sources", "search", "stats", "catalog"];
+const VIEWS = ["sources", "search", "stats", "catalog", "admin"];
 function loadSession(key) { try { return sessionStorage.getItem(key) || ""; } catch { return ""; } }
 function saveSession(key, value) { try { sessionStorage.setItem(key, value || ""); } catch { /* blocked storage: not remembered */ } }
 
@@ -306,8 +306,11 @@ async function connect() {
     connectedStatus();
     showApp();
     renderSourceButton();
+    // Administration (admin.js) appears only for an administrator of a server.
+    if (typeof adminProbe === "function") await adminProbe();
+    if (state.view === "admin" && $("tabs").querySelector('[data-view="admin"]').hidden) state.view = "sources";
     // Search, Overview and Storage show one source: with none chosen in this tab, start in the explorer instead.
-    if (!state.ns && state.view !== "sources") state.view = "sources";
+    if (!state.ns && state.view !== "sources" && state.view !== "admin") state.view = "sources";
     syncTabs();
     if (state.view === "sources") renderExplorer();
     else await sourceChanged();
@@ -1781,8 +1784,8 @@ function syncTabs() {
   const view = state.view;
   saveSession("ll-view", view);
   for (const b of $("tabs").children) b.classList.toggle("active", b.dataset.view === view);
-  for (const v of ["sources", "search", "stats", "catalog"]) $("view-" + v).hidden = v !== view;
-  $("source-span").hidden = view === "sources";
+  for (const v of VIEWS) $("view-" + v).hidden = v !== view;
+  $("source-span").hidden = view === "sources" || view === "admin";
   $("source-btn").classList.toggle("active", view === "sources");
   if (view !== "search") { closeDetail(); $("to-top").hidden = true; }
 }
@@ -1795,6 +1798,7 @@ function switchView(view) {
 
 function refreshView(note) {
   if (state.view === "sources") return renderExplorer("reload");
+  if (state.view === "admin") return typeof renderAdmin === "function" ? renderAdmin() : undefined;
   if (!state.ns) {
     if (state.view !== "search") { state.view = "search"; syncTabs(); }
     showNoSource();

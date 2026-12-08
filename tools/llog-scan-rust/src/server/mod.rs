@@ -1,8 +1,12 @@
 //! Native LatticeLog server under migration.
 #[cfg(test)]
 mod active_index_tests;
+mod admin;
+pub mod admin_cli;
 mod auth;
+mod backups;
 mod contextual;
+mod control;
 #[cfg(test)]
 mod crash_tests;
 mod evidence;
@@ -14,6 +18,7 @@ pub mod local;
 mod local_index;
 mod log;
 pub mod migrate;
+mod operations;
 mod ops;
 mod query;
 mod read;
@@ -45,7 +50,10 @@ use std::{
     io::{self, BufReader, Seek, SeekFrom, Write},
     net::{Ipv4Addr, SocketAddr},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, RwLock},
+    sync::{
+        Arc, Mutex, RwLock,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::{
@@ -113,6 +121,13 @@ impl ApiError {
     }
 }
 
+/// An I/O failure answers `storage_error` without its details, which are only logged.
+impl From<io::Error> for ApiError {
+    fn from(error: io::Error) -> Self {
+        Self::storage(error)
+    }
+}
+
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let mut response = (self.0, Json(self.1)).into_response();
@@ -145,8 +160,11 @@ struct Server {
     audit: ops::Audit,
     brake: ops::Brake,
     backup_dir: Option<PathBuf>,
+    archive_dir: Option<PathBuf>,
     replication: replica::Statuses,
     metrics_anonymous: bool,
+    control: control::Control,
+    operations: operations::Engine,
 }
 
 struct Namespace {
@@ -157,6 +175,8 @@ struct Namespace {
     catalog: Catalog,
     store_id: String,
     name: String,
+    /// Bytes of its segments, refreshed every few seconds and after maintenance (storage quotas, console).
+    size: AtomicU64,
 }
 
 impl Namespace {
@@ -170,7 +190,20 @@ impl Namespace {
             pending_commit: Mutex::default(),
             flushing: Mutex::default(),
             admin: Mutex::default(),
+            size: AtomicU64::new(0),
         })
+        .inspect(Self::refresh_size)
+    }
+
+    fn refresh_size(&self) {
+        let bytes = self
+            .snapshot()
+            .segments
+            .iter()
+            .filter_map(|segment| fs::metadata(&segment.path).ok())
+            .map(|metadata| metadata.len())
+            .sum();
+        self.size.store(bytes, Ordering::Relaxed);
     }
 
     fn snapshot(&self) -> Arc<Snapshot> {
@@ -392,6 +425,7 @@ pub fn run(data: &Path, namespace: String, token: String, readers: usize) -> io:
         None,
         None,
         StoreOptions::BENCHMARK,
+        control::Control::memory(),
     )
 }
 
@@ -402,6 +436,8 @@ pub struct RunOptions {
     pub readers: usize,
     pub stdin_shutdown: bool,
     pub backup_dir: Option<PathBuf>,
+    /// Where retention copies segments before removing them, for policies with `archive`.
+    pub archive_dir: Option<PathBuf>,
     pub replica_target: Option<(String, String)>,
     pub certificate: Option<(PathBuf, String)>,
     pub allow_insecure_http: bool,
@@ -417,6 +453,7 @@ impl Default for RunOptions {
             readers: 8,
             stdin_shutdown: false,
             backup_dir: None,
+            archive_dir: None,
             replica_target: None,
             certificate: None,
             allow_insecure_http: false,
@@ -451,6 +488,8 @@ pub fn run_with_file(mut options: RunOptions) -> io::Result<()> {
     fs::create_dir_all(options.data.join("ns"))?;
     let cursor_key = persistent_key(&options.data)?;
     let auth = Auth::from_file(&options.tokens, cursor_key)?;
+    let control = control::Control::open(&options.data)?;
+    auth.set_managed(&control.read().tokens);
     let audit = ops::Audit::open(&options.data)?;
     let replica = options
         .replica_target
@@ -467,6 +506,7 @@ pub fn run_with_file(mut options: RunOptions) -> io::Result<()> {
         replica,
         tls,
         StoreOptions::SERVER,
+        control,
     )
 }
 
@@ -511,8 +551,11 @@ fn serve(
     replica: Option<replica::Config>,
     tls: Option<tokio_native_tls::TlsAcceptor>,
     storage_options: StoreOptions,
+    control: control::Control,
 ) -> io::Result<()> {
     let readers = options.readers;
+    let scheduled = control.persistent();
+    let operations = operations::Engine::new(scheduled.then_some(options.data.as_path()));
     let state = Arc::new(Server {
         data: options.data,
         storage_options,
@@ -527,9 +570,15 @@ fn serve(
         audit,
         brake: ops::Brake::default(),
         backup_dir: options.backup_dir,
+        archive_dir: options.archive_dir,
         replication: replica::Statuses::default(),
         metrics_anonymous: options.metrics_anonymous,
+        control,
+        operations,
     });
+    if scheduled {
+        operations::recover(&state)?;
+    }
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .max_blocking_threads(readers + 16)
@@ -543,6 +592,7 @@ fn serve(
         } else {
             None
         };
+        let scheduler = scheduled.then(|| tokio::spawn(operations::run(state.clone())));
         let app = Router::new()
             .route("/v1/ingest", post(ingest))
             .route("/v1/search", get(search))
@@ -559,13 +609,60 @@ fn serve(
             .route("/v1/namespaces", get(namespaces))
             .route("/v1/health", get(health))
             .route("/v1/admin/verify", post(ops::verify))
-            .route("/v1/admin/backup", post(ops::backup))
+            .route("/v1/admin/backup", post(admin::backup_now))
             .route("/v1/admin/retention", post(ops::retention))
             .route("/v1/admin/compact", post(ops::compact))
             .route("/v1/admin/erase", post(ops::erase))
+            .route("/v1/whoami", get(admin::whoami))
+            .route("/v1/admin/overview", get(admin::overview))
+            .route(
+                "/v1/admin/namespaces",
+                get(admin::list_namespaces).post(admin::create_namespace),
+            )
+            .route(
+                "/v1/admin/namespace",
+                get(admin::get_namespace).patch(admin::update_namespace),
+            )
+            .route(
+                "/v1/admin/namespace/disable",
+                post(admin::disable_namespace),
+            )
+            .route("/v1/admin/namespace/enable", post(admin::enable_namespace))
+            .route("/v1/admin/namespace/delete", post(admin::delete_namespace))
+            .route(
+                "/v1/admin/namespace/recover",
+                post(admin::recover_namespace),
+            )
+            .route("/v1/admin/namespace/purge", post(admin::purge_namespace))
+            .route("/v1/admin/namespace/restore", post(admin::restore_backup))
+            .route(
+                "/v1/admin/tokens",
+                get(admin::list_tokens).post(admin::create_token),
+            )
+            .route("/v1/admin/tokens/{id}/revoke", post(admin::revoke_token))
+            .route("/v1/admin/tokens/{id}/rotate", post(admin::rotate_token))
+            .route(
+                "/v1/admin/settings",
+                get(admin::get_settings).put(admin::put_settings),
+            )
+            .route("/v1/admin/audit", get(admin::audit))
+            .route(
+                "/v1/admin/jobs",
+                get(admin::list_jobs).post(admin::create_job),
+            )
+            .route(
+                "/v1/admin/jobs/{id}",
+                axum::routing::patch(admin::update_job).delete(admin::delete_job),
+            )
+            .route("/v1/admin/jobs/{id}/run", post(admin::run_job))
+            .route("/v1/admin/jobs/{id}/cancel", post(admin::cancel_job))
+            .route("/v1/admin/runs", get(admin::runs))
+            .route("/v1/admin/backups", get(admin::list_backups))
+            .route("/v1/admin/backups/verify", post(admin::verify_backup))
             .route("/metrics", get(ops::metrics))
             .route("/ui", get(ops::html))
             .route("/ui/app.js", get(ops::script))
+            .route("/ui/admin.js", get(ops::admin_script))
             .route("/ui/app.css", get(ops::stylesheet))
             .layer(DefaultBodyLimit::max(wire::MAX_REQUEST))
             .layer(axum::middleware::from_fn_with_state(
@@ -582,6 +679,9 @@ fn serve(
         .with_graceful_shutdown(transport::shutdown(options.stdin_shutdown))
         .await?;
         drop(replicator);
+        if let Some(scheduler) = scheduler {
+            scheduler.abort();
+        }
         for namespace in state.stores.read().expect("namespace registry").values() {
             namespace.writer.lock().expect("writer lock").finish()?;
         }
@@ -686,6 +786,7 @@ async fn ingest(State(server): State<Arc<Server>>, request: Request) -> ApiResul
         server
             .auth
             .authorize_batch(&token, &batch.producer, batch.count)?;
+        admin::admit(&server, &ns, batch.count)?;
         let decoded = batch.block().map_err(ApiError::invalid)?;
         if batch.first > 1
             && !batch.allow_gap
@@ -694,6 +795,7 @@ async fn ingest(State(server): State<Arc<Server>>, request: Request) -> ApiResul
             return Err(ApiError::gap(0));
         }
         let namespace = server.open(&ns, true)?;
+        admin::over_quota(&server, &namespace)?;
         let (ack, confirmation) =
             namespace
                 .append(&batch, decoded, fsync, observed)

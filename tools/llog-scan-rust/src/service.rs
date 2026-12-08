@@ -1012,6 +1012,7 @@ impl Host {
         let asset = match request.path.as_str() {
             "/" | "/ui" | "/ui/" => Some("index.html"),
             "/ui/app.js" => Some("app.js"),
+            "/ui/admin.js" => Some("admin.js"),
             "/ui/app.css" => Some("app.css"),
             _ => None,
         };

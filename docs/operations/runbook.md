@@ -38,16 +38,18 @@ into its stores, so there are no feedback loops.
   not in it.
 - Also keep `server.key` (cursor signing; without it, issued cursors stop being valid, nothing more) and the tokens
   file.
-- **Restore**: stop the server → copy the backup directory to `data/ns/<dir>` → start. Recovery seals the copied active
-  segment and rebuilds deduplication from the data, so producers resend whatever came after the backup without
-  duplicates (if they still have it in their spool).
+- **Managed backups** (`--backup-dir`, admin API, CLI, scheduled jobs, incremental, verified, restore into a new
+  namespace, restore tests that measure RTO): `docs/operations/administration.md`.
+- **Restore by hand**: stop the server → copy the backup directory to `data/ns/<dir>` → start. Recovery seals the
+  copied active segment and rebuilds deduplication from the data, so producers resend whatever came after the
+  backup without duplicates (if they still have it in their spool).
 - **Drill**: periodically restore on another machine and run `latticelog verify`. Tested in `BackupTests` (copy while
   the writer keeps writing, restore and write afterwards), and drilled on every CI run: a backup taken on Linux x64 is
   restored on Windows x64, macOS ARM64 and Linux ARM64, verified, compared record by record and written to
   (`backup-drill-*` jobs in `.github/workflows/ci.yml`).
 - **RPO/RTO**: without a replica, the RPO is the interval between backups, except for what is still in the producers'
-  spools. With a replica, the RPO is the replica lag at the moment of failure. The RTO depends on size and is not
-  measured.
+  spools. With a replica, the RPO is the replica lag at the moment of failure. The RTO depends on size; a scheduled
+  `restore_test` job measures it on your machine (`restore_seconds` in its run history).
 
 ## Runbooks (P24-T09)
 

@@ -18,6 +18,7 @@
     <button type="button" data-view="search" class="active">Search</button>
     <button type="button" data-view="stats">Overview</button>
     <button type="button" data-view="catalog">Storage</button>
+    <button type="button" data-view="admin" hidden>Admin</button>
   </nav>
   <div class="spacer"></div>
   <span id="status" class="conn" role="status"><span class="dot"></span><span id="status-text">Not connected</span></span>
@@ -217,6 +218,8 @@
     </div>
     <p id="catalog-problems" class="error-text"></p>
   </section>
+
+  <section id="view-admin" aria-label="Administration" hidden></section>
 </main>
 
 <aside id="detail" class="drawer" hidden aria-labelledby="detail-title">
@@ -265,5 +268,6 @@
 </div>
 <div id="toast" class="toast" role="status" hidden></div>
 <script src="/ui/app.js"></script>
+<script src="/ui/admin.js"></script>
 </body>
 </html>

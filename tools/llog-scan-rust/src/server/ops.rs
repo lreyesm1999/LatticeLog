@@ -60,6 +60,7 @@ impl Brake {
 }
 
 pub struct Audit {
+    root: Option<std::path::PathBuf>,
     queue: Option<SyncSender<Value>>,
     dropped: Arc<AtomicU64>,
     writer: Option<std::thread::JoinHandle<()>>,
@@ -68,6 +69,7 @@ pub struct Audit {
 impl Audit {
     pub fn disabled() -> Self {
         Self {
+            root: None,
             queue: None,
             dropped: Arc::default(),
             writer: None,
@@ -77,6 +79,7 @@ impl Audit {
     pub fn open(data: &Path) -> std::io::Result<Self> {
         let root = data.join("audit");
         fs::create_dir_all(&root)?;
+        let reader_root = root.clone();
         let (tx, rx) = mpsc::sync_channel::<Value>(1024);
         let dropped = Arc::new(AtomicU64::new(0));
         let failures = dropped.clone();
@@ -100,10 +103,66 @@ impl Audit {
                 }
             })?;
         Ok(Self {
+            root: Some(reader_root),
             queue: Some(tx),
             dropped,
             writer: Some(writer),
         })
+    }
+
+    /// Records an administrative action: who did what to which target. Secrets never reach this record.
+    pub fn action(
+        &self,
+        actor: &super::auth::Token,
+        action: &str,
+        target: &str,
+        namespace: Option<&str>,
+        detail: Value,
+    ) {
+        self.push(json!({
+            "time": super::time_text(now_nanos()), "action": action, "actor": actor.id,
+            "target": target, "namespace": namespace, "detail": detail,
+        }));
+    }
+
+    /// The newest `limit` entries that pass `keep`, newest first. Entries whose checksum does not match are reported
+    /// as tampered instead of being shown as genuine.
+    pub fn recent(
+        &self,
+        limit: usize,
+        keep: impl Fn(&Value) -> bool,
+    ) -> std::io::Result<Vec<Value>> {
+        let Some(root) = &self.root else {
+            return Ok(Vec::new());
+        };
+        let mut files: Vec<_> = fs::read_dir(root)?
+            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+            .filter(|path| path.extension().is_some_and(|ext| ext == "jsonl"))
+            .collect();
+        files.sort();
+        let mut out = Vec::new();
+        for file in files.iter().rev() {
+            let text = fs::read_to_string(file)?;
+            for line in text.lines().rev() {
+                let Some((crc, body)) = line.split_once(' ') else {
+                    continue;
+                };
+                let event = if u32::from_str_radix(crc, 16).ok()
+                    == Some(crc32fast::hash(body.as_bytes()))
+                {
+                    serde_json::from_str(body).unwrap_or_else(|_| json!({"tampered": true}))
+                } else {
+                    json!({"tampered": true, "file": file.file_name().map(|n| n.to_string_lossy().into_owned())})
+                };
+                if event.get("tampered").is_some() || keep(&event) {
+                    out.push(event);
+                    if out.len() >= limit {
+                        return Ok(out);
+                    }
+                }
+            }
+        }
+        Ok(out)
     }
 
     fn push(&self, event: Value) {
@@ -194,6 +253,7 @@ fn asset(content_type: &'static str, body: &'static str) -> Response {
 /// The web console, shared with the native per-user service.
 pub(crate) const CONSOLE_HTML: &str = include_str!("../../ui/index.html");
 pub(crate) const CONSOLE_SCRIPT: &str = include_str!("../../ui/app.js");
+pub(crate) const CONSOLE_ADMIN: &str = include_str!("../../ui/admin.js");
 pub(crate) const CONSOLE_STYLES: &str = include_str!("../../ui/app.css");
 pub(crate) const CONSOLE_POLICY: &str = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'";
 
@@ -202,6 +262,9 @@ pub async fn html() -> Response {
 }
 pub async fn script() -> Response {
     asset("text/javascript; charset=utf-8", CONSOLE_SCRIPT)
+}
+pub async fn admin_script() -> Response {
+    asset("text/javascript; charset=utf-8", CONSOLE_ADMIN)
 }
 pub async fn stylesheet() -> Response {
     asset("text/css; charset=utf-8", CONSOLE_STYLES)
@@ -230,6 +293,17 @@ pub async fn metrics(State(server): State<Arc<Server>>, headers: HeaderMap) -> A
     let open_queries = server.max_readers - server.readers.available_permits();
     let dropped = server.audit.dropped();
     let replication = server.replication.json();
+    let operations = [
+        (
+            "succeeded",
+            server.operations.succeeded.load(Ordering::Relaxed),
+        ),
+        ("failed", server.operations.failed.load(Ordering::Relaxed)),
+        (
+            "interrupted",
+            server.operations.interrupted.load(Ordering::Relaxed),
+        ),
+    ];
     let body = spawn_blocking(move || {
         let mut out = format!("# TYPE latticelog_queries_running gauge\nlatticelog_queries_running {open_queries}\n# TYPE latticelog_audit_events_dropped_total counter\nlatticelog_audit_events_dropped_total {dropped}\n");
         let namespaces: Vec<_> = stores.iter().map(|ns| {
@@ -253,6 +327,10 @@ pub async fn metrics(State(server): State<Arc<Server>>, headers: HeaderMap) -> A
                 };
                 writeln!(out, "{metric}{{namespace=\"{ns}\"}} {value}").unwrap();
             }
+        }
+        writeln!(out, "# TYPE latticelog_operations_runs_total counter").unwrap();
+        for (outcome, value) in operations {
+            writeln!(out, "latticelog_operations_runs_total{{outcome=\"{outcome}\"}} {value}").unwrap();
         }
         if !replication.is_empty() {
             writeln!(out, "# TYPE latticelog_replication_lag_records gauge").unwrap();
@@ -293,37 +371,34 @@ pub async fn retention(
 ) -> ApiResult<Json<Value>> {
     let token = server.auth.require(&headers, ADMIN)?;
     let ns = token.namespace(args.ns.as_deref())?.to_owned();
-    let now = now_nanos();
-    let cutoff = super::parse_time(args.max_age.as_deref(), now)?;
-    if cutoff.is_some_and(|value| value >= now) {
-        return Err(ApiError::invalid("max_age must be a positive duration"));
+    // Without max_age or max_mb, the namespace's configured policy (or the server default) applies.
+    let explicit =
+        (args.max_age.is_some() || args.max_mb.is_some()).then(|| super::control::Retention {
+            max_age: args.max_age.clone(),
+            max_mb: args.max_mb,
+            archive: false,
+        });
+    if let Some(policy) = &explicit {
+        super::admin::check_retention(policy)?;
     }
-    let max_bytes = args
-        .max_mb
-        .map(|n| n.clamp(1, i32::MAX as u64) * 1024 * 1024);
-    if cutoff.is_none() && max_bytes.is_none() {
-        return Err(ApiError::invalid("give max_age and/or max_mb"));
-    }
-    let reason = cutoff.map_or_else(String::new, |cutoff| {
-        format!(
-            "max_age {}",
-            super::read::duration_text(now.saturating_sub(cutoff))
-        )
-    });
-    spawn_blocking(move || {
-        let namespace = server.open(&ns, false)?;
-        let _admin = namespace.admin.lock().expect("admin operation");
-        let mut result = namespace
-            .writer
-            .lock()
-            .expect("writer lock")
-            .retention(cutoff, &reason, max_bytes, args.dry_run.unwrap_or(false))
-            .map_err(ApiError::storage)?;
-        result["namespace"] = json!(ns);
-        Ok(Json(result))
+    let dry_run = args.dry_run.unwrap_or(false);
+    let actor = token.clone();
+    let result = spawn_blocking(move || {
+        let result = super::operations::retention(&server, &ns, explicit, dry_run);
+        if !dry_run && let Ok(value) = &result {
+            server.audit.action(
+                &actor,
+                "retention.apply",
+                &ns,
+                Some(&ns),
+                json!({"segments": value["segments"], "records": value["records"]}),
+            );
+        }
+        result
     })
     .await
-    .map_err(ApiError::storage)?
+    .map_err(ApiError::storage)??;
+    Ok(Json(result))
 }
 
 #[derive(Deserialize)]
@@ -340,41 +415,8 @@ pub async fn compact(
 ) -> ApiResult<Json<Value>> {
     let token = server.auth.require(&headers, ADMIN)?;
     let ns = token.namespace(args.ns.as_deref())?.to_owned();
-    let compression = match args.policy.as_deref() {
-        None | Some("balanced") => Compression::default(),
-        Some("fast") => Compression::fast(),
-        Some("compact") => Compression::best(),
-        _ => {
-            return Err(ApiError::invalid(
-                "policy must be fast, balanced or compact",
-            ));
-        }
-    };
-    let target = args.target_mb.unwrap_or(256).clamp(1, 4096) * 1024 * 1024;
     spawn_blocking(move || {
-        let namespace = server.open(&ns, false)?;
-        let _admin = namespace.admin.lock().expect("admin operation");
-        let snapshot = namespace.snapshot();
-        let pending =
-            super::store::plan_compaction(&snapshot, target).map_err(ApiError::storage)?;
-        if pending.is_empty() {
-            return Err(ApiError::new(
-                StatusCode::CONFLICT,
-                "compaction_refused",
-                "no adjacent sealed segments fit the target",
-            ));
-        }
-        let mut results = Vec::new();
-        for parts in pending {
-            results.push(rewrite(
-                &namespace,
-                parts,
-                None,
-                compression,
-                "compaction_refused",
-            )?);
-        }
-        Ok(Json(json!({"namespace": ns, "compactions": results})))
+        super::operations::compact(&server, &ns, args.policy.as_deref(), args.target_mb).map(Json)
     })
     .await
     .map_err(ApiError::storage)?
@@ -400,6 +442,9 @@ pub async fn erase(
         let predicate = super::query::Predicate::parse(&args.filter)
             .map_err(|error| ApiError::new(StatusCode::BAD_REQUEST, "invalid_query", error))?;
         if predicate.unfiltered() { return Err(ApiError::invalid("erase requires a filter narrower than TRUE")); }
+        if !dry_run && server.control.read().namespaces.get(&ns).is_some_and(|config| config.legal_hold) {
+            return Err(ApiError::new(StatusCode::CONFLICT, "legal_hold", "the namespace is under legal hold; lift it before erasing"));
+        }
         let namespace = server.open(&ns, false)?;
         let _admin = namespace.admin.lock().expect("admin operation");
         if !dry_run { namespace.writer.lock().expect("writer lock").finish().map_err(ApiError::storage)?; }
@@ -433,7 +478,7 @@ pub async fn erase(
     }).await.map_err(ApiError::storage)?
 }
 
-fn rewrite(
+pub(super) fn rewrite(
     namespace: &super::Namespace,
     parts: Vec<Arc<super::store::Segment>>,
     erase: Option<&super::query::Predicate<'_>>,
@@ -486,59 +531,6 @@ pub async fn verify(
         let (records, issues) = super::store::verify_snapshot(&namespace.snapshot());
         Ok(Json(
             json!({"namespace": ns, "ok": issues.is_empty(), "records": records, "issues": issues}),
-        ))
-    })
-    .await
-    .map_err(ApiError::storage)?
-}
-
-pub async fn backup(
-    State(server): State<Arc<Server>>,
-    headers: HeaderMap,
-    Query(query): Query<AdminQuery>,
-) -> ApiResult<Json<Value>> {
-    let token = server.auth.require(&headers, ADMIN)?;
-    let ns = token.namespace(query.ns.as_deref())?.to_owned();
-    let root = server.backup_dir.clone().ok_or_else(|| {
-        ApiError::new(
-            StatusCode::CONFLICT,
-            "backup_not_configured",
-            "start the server with a backup directory",
-        )
-    })?;
-    let permit = server.readers.clone().try_acquire_owned().map_err(|_| {
-        ApiError::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "overloaded",
-            "query slots are occupied",
-        )
-    })?;
-    spawn_blocking(move || {
-        let _permit = permit;
-        let namespace = server.open(&ns, false)?;
-        let _admin = namespace.admin.lock().expect("admin operation");
-        // Read before the snapshot: sealing a segment saves the cursors, and cursors newer than the copied records
-        // would make the restored store acknowledge records it does not hold.
-        let store = server.store_path(&ns);
-        let checkpoint = super::store::checkpoint_file(&store).map_err(ApiError::storage)?;
-        let snapshot = namespace.snapshot();
-        let target = root.join(ns.replace('/', "~"));
-        fs::create_dir_all(&target).map_err(ApiError::storage)?;
-        let name = format!(
-            "{}-{}",
-            now_nanos(),
-            super::hex(&super::new_key().map_err(ApiError::storage)?[..8])
-        );
-        let (records, bytes) = super::store::copy_backup(
-            &store,
-            &target.join(&name),
-            &snapshot,
-            checkpoint.as_deref(),
-        )
-        .map_err(ApiError::storage)?;
-        Ok(Json(
-            json!({"namespace": ns, "backup": name, "segments": snapshot.segments.len(),
-            "records": records, "bytes": bytes, "verified": true, "issues": []}),
         ))
     })
     .await

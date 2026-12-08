@@ -1618,8 +1618,24 @@ impl Store {
         max_bytes: Option<u64>,
         dry_run: bool,
     ) -> Result<Value> {
+        self.retention_limited(cutoff, age_reason, max_bytes, dry_run, None)
+    }
+
+    /// Retention that removes only segments in `only` (when given): the ones archived beforehand, so a segment that
+    /// became eligible after the archive copy is left for the next run instead of being removed unarchived.
+    pub fn retention_limited(
+        &mut self,
+        cutoff: Option<i64>,
+        age_reason: &str,
+        max_bytes: Option<u64>,
+        dry_run: bool,
+        only: Option<&HashSet<u64>>,
+    ) -> Result<Value> {
         let snapshot = self.catalog.read().expect("catalog lock").clone();
-        let plan = plan_retention(&snapshot, cutoff, age_reason, max_bytes)?;
+        let mut plan = plan_retention(&snapshot, cutoff, age_reason, max_bytes)?;
+        if let Some(only) = only {
+            plan.retain(|(segment, _)| only.contains(&segment.id));
+        }
         if !dry_run && !plan.is_empty() {
             self.checkpoint()?;
         }
@@ -1888,7 +1904,7 @@ fn read_store_id(path: &Path) -> Result<String> {
         .ok_or_else(|| invalid("invalid store identifier"))
 }
 
-fn sync_dir(_dir: &Path) -> Result<()> {
+pub(crate) fn sync_dir(_dir: &Path) -> Result<()> {
     #[cfg(unix)]
     File::open(_dir)?.sync_all()?;
     Ok(())

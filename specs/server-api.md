@@ -10,7 +10,8 @@ A namespace is `tenant[/project[/environment]]`; each segment matches `[a-z0-9][
 an independent store at `<data>/ns/<tenant~project~env>`:
 - **Separate data:** sequence numbers, dedup state, indexes and segments.
 - **One namespace per query:** a query never reads two namespaces.
-- **Creation:** a namespace exists after its first accepted batch. Reading one with no data gives 404
+- **Creation:** a namespace exists after its first accepted batch, or once created with `POST /v1/admin/namespaces`
+  (required when the setting `require_explicit_namespaces` is on). Reading one with no data gives 404
   `namespace_not_found`.
 - **Selecting it:**
   - Ingestion uses the header `LatticeLog-Namespace`, or the token's first namespace.
@@ -19,7 +20,8 @@ an independent store at `<data>/ns/<tenant~project~env>`:
 ## 2. Tokens and scopes
 
 `tokens.json` stores only SHA-256 hashes (`latticelog-server hash-token <secret>`). The server re-reads it when it
-changes, so tokens rotate without a restart.
+changes, so tokens rotate without a restart. Tokens can also be issued, rotated, given an expiry and revoked through
+the API (§5a); those live in `control.json`, also as hashes, and both kinds work side by side.
 
 ```json
 {"tokens":[
@@ -32,7 +34,7 @@ changes, so tokens rotate without a restart.
 |---|---|
 | `ingest` | `POST /v1/ingest` into its namespaces (optionally restricted to `producers`, rate limited by `records_per_second`) |
 | `read` | every `GET` below on its namespaces |
-| `admin` | per-namespace details in `/v1/health` |
+| `admin` | the `/v1/admin/*` routes on its namespaces, per-namespace details in `/v1/health` |
 
 Defaults: scopes `["ingest"]`, namespaces `["default"]`. Missing or unknown token → 401. A token without the scope →
 403 `forbidden_scope`. A namespace the token does not have → 403 `forbidden_namespace`.
@@ -100,10 +102,54 @@ written to the audit log. Requests are serialized per namespace (one admin opera
 | `POST /v1/admin/compact` | `policy=fast\|balanced\|compact` | rewrites sealed segments into fewer, larger ones, and a single segment of small blocks once, merging blocks of up to 4,096 records; every record is compared with its source before the originals go; sequences and references stay valid. 409 `compaction_refused` when there is nothing to do or no space. |
 | `POST /v1/admin/verify` | — | full read of the namespace; returns records and issues. Uses a query slot (503 `overloaded` when none). |
 | `POST /v1/admin/erase` | `where=<filter>` (required, must not match everything); `dry_run=true` | privacy erasure (P18-T12): rewrites every segment that holds a match without those records; the active segment is sealed first. The rewritten files contain no trace of the erased values. Resends of the erased batches are answered as duplicates, so they do not come back. |
-| `POST /v1/admin/backup` | — | hot backup into the server's configured backup directory (`--backup-dir`; the client never names a path): sealed segments as they are, the active one up to its last complete block, verified by reading it back. 409 `backup_not_configured` without a directory. |
+| `POST /v1/admin/backup` | — | hot backup into the server's configured backup directory (`--backup-dir`; the client never names a path): sealed segments as they are, the active one up to its last complete block, verified by reading it back. Sealed segments already in the previous backup of the same store are hard-linked instead of copied (`reused_bytes`), and `BACKUP.json` lists every file with its SHA-256. 409 `backup_not_configured` without a directory. |
 
 Erasure and backups: an erase does not reach backups taken before it, nor the producers' local spools, nor a replica
 (the replica must receive the same call). This is documented in `docs/operations/runbook.md` §Privacidad.
+
+## 5a. Control plane (0.4: namespaces, managed tokens, jobs, backups)
+
+The server keeps its administrative state in `data/control.json` (`latticelog.control.v1`): namespace configuration,
+managed tokens (SHA-256 only), settings and scheduled jobs. Every change is written to `control.json.tmp`, flushed and
+renamed, so a crash leaves the old or the new state. A damaged `control.json` stops the server from starting rather
+than being replaced with an empty one. Nothing here is required: a server without `control.json` behaves as before.
+
+**Delegation rule.** An administrator never grants or reaches more than it has: a token restricted to some namespaces
+only sees, creates and changes namespaces, tokens, jobs and audit entries inside them; it cannot grant scopes,
+producers, a higher or unlimited rate, or a later expiry than its own. Server-wide settings, file tokens and
+replication status are for administrators of `*` only.
+
+| endpoint | body / parameters | effect |
+|---|---|---|
+| `GET /v1/whoami` | any valid token | its id, scopes, namespaces, expiry, and which features this server has |
+| `GET /v1/admin/overview` | — | health, ingest rate (last minute), namespaces, disk, replication, alerts, latest job runs |
+| `GET /v1/admin/namespaces` | — | every reachable namespace with state, configuration and usage (records, bytes, segments, producers, quota use) |
+| `POST /v1/admin/namespaces` | `{name, description?, labels?, quota?, retention?, legal_hold?}` | creates a namespace (adopts an existing store with that name) |
+| `GET`/`PATCH /v1/admin/namespace?ns=` | `{description?, labels?, quota?: {max_mb?, records_per_second?}, retention?: {max_age?, max_mb?, archive?}, clear_retention?, legal_hold?}` | reads / changes one namespace |
+| `POST /v1/admin/namespace/disable`, `/enable` | `ns` | a disabled namespace refuses ingestion (403 `namespace_disabled`); reads keep working |
+| `POST /v1/admin/namespace/delete` | `ns`, `confirm=<ns>` | 428 without the confirmation; 409 `legal_hold`. Closes the store and moves it to `data/trash/`; ingestion answers 410 `namespace_deleted` |
+| `POST /v1/admin/namespace/recover` | `ns` | moves it back from the trash |
+| `POST /v1/admin/namespace/purge` | `ns`, `confirm=<ns>` | removes a deleted namespace for good (also the `purge_trash` job after `trash_days`) |
+| `POST /v1/admin/namespace/restore` | `ns`, `backup`, `from` (default `ns`), `confirm=<ns>` | verifies a backup and restores it as `ns`, which must not exist |
+| `GET`/`POST /v1/admin/tokens` | `{scopes, namespaces, producers?, records_per_second?, expires_in?, description?}` | lists / issues a managed token. The secret (`llog_…`) is in the creation response only |
+| `POST /v1/admin/tokens/{id}/revoke` | — | the token stops working at once (409 for tokens of the tokens file) |
+| `POST /v1/admin/tokens/{id}/rotate` | `{grace?: "1h"}` | issues a new secret with the same rights; the old one stops now or after `grace` |
+| `GET`/`PUT /v1/admin/settings` | `{require_explicit_namespaces, default_retention, min_free_mb, trash_days, max_concurrent_jobs}` | server-wide settings (`*` administrators) |
+| `GET /v1/admin/audit` | `limit` | newest audit entries; a line whose CRC does not match is returned as `{"tampered": true}` |
+| `GET`/`POST /v1/admin/jobs` | `{kind, namespace ("*" = all in the creator's scope), every? \| cron?, enabled?, max_retries?, options?}` | lists / creates scheduled jobs (`retention`, `verify`, `backup` (`keep`), `verify_backups`, `restore_test`, `compact` (`policy`, `target_mb`), `purge_trash`) |
+| `PATCH`/`DELETE /v1/admin/jobs/{id}` | `{enabled?, every?, cron?, max_retries?, options?}` | changes / removes a job (409 while it runs) |
+| `POST /v1/admin/jobs/{id}/run`, `/cancel` | — | runs now; cancel stops a running job before its next namespace, or drops a pending retry |
+| `GET /v1/admin/runs` | `job`, `limit` | run history (`ops/runs.jsonl`): started, succeeded, failed, cancelled, interrupted |
+| `GET /v1/admin/backups` | `ns` | backups of a namespace with their manifests |
+| `POST /v1/admin/backups/verify` | `ns`, `backup` | checks sizes, SHA-256 of every segment against `BACKUP.json`, readability and record count |
+
+Ingestion checks, in this order and only when configured: the namespace state, `require_explicit_namespaces` (404
+`namespace_not_found`), the namespace rate quota (429 `namespace_rate_limited`), and the storage quota (507
+`quota_exceeded`, checked against a size refreshed every 5 s, so a namespace can exceed it by what arrives in that
+time).
+
+`POST /v1/admin/retention` without `max_age`/`max_mb` applies the namespace's policy or the server default; any
+retention, erasure, deletion or purge is refused with 409 `legal_hold` while the hold is set.
 
 ## 6. Operations
 
@@ -111,7 +157,8 @@ Erasure and backups: an erase does not reach backups taken before it, nor the pr
   Per namespace: `latticelog_store_last_sequence`, `latticelog_ingest_records_stored_total`, `…_batches_stored_total`,
   `…_batches_duplicate_total`, `…_flushes_total`, `…_queue_depth`, `…_producers`, `…_failed`. Global:
   `latticelog_queries_running`, `latticelog_audit_events_dropped_total`, `latticelog_process_working_set_bytes`,
-  `latticelog_gc_heap_bytes`; with replication, `latticelog_replication_lag_records` per namespace. The server does
+  `latticelog_gc_heap_bytes`, `latticelog_operations_runs_total{outcome}`; with replication,
+  `latticelog_replication_lag_records` per namespace. The server does
   not log about itself into its own stores (no feedback loop, P24-T02).
 - `GET /ui`: the web console (P23), static files embedded in the server with
   `Content-Security-Policy: default-src 'self'…; frame-ancestors 'none'`, `X-Frame-Options: DENY`. It calls the read
@@ -130,5 +177,6 @@ Erasure and backups: an erase does not reach backups taken before it, nor the pr
 ## 7. Not yet
 
 - gRPC read API; query snapshots pinned across requests; per-tenant byte quotas for reads.
-- Cluster: sharding, routing, consensus and automatic failover (P19); object storage tiers (P20).
+- Cluster: sharding, routing, consensus and automatic failover (P19); object storage tiers (P20); encryption at rest.
+- Retention by severity, service or attribute (needs segments split by those values first).
 - An `admin` token cannot run reads outside its namespaces unless they include `*`.
