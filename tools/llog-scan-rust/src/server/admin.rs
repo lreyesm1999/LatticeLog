@@ -903,18 +903,26 @@ pub async fn list_tokens(State(server): Shared, headers: HeaderMap) -> ApiResult
         .tokens
         .iter()
         .filter(|item| covers(&token, &item.namespaces))
-        .map(|item| token_view(item, now))
+        .map(|item| {
+            let mut view = token_view(item, now);
+            view["last_used"] = json!(server.auth.last_used(&item.id).map(time_text));
+            view
+        })
         .collect();
     if token.global() {
         for file in server.auth.file_tokens() {
             items.push(json!({
                 "id": file.id, "source": "file", "state": "active", "scopes": file.scope_names(),
                 "namespaces": file.namespaces, "producers": file.producers, "records_per_second": file.rate,
+                "last_used": server.auth.last_used(&file.id).map(time_text),
                 "note": "defined in the tokens file; change it there",
             }));
         }
     }
-    Ok(Json(json!({"tokens": items})))
+    // Use is tracked in memory, to the minute, since this process started.
+    Ok(Json(
+        json!({"tokens": items, "last_used_since": time_text(server.started)}),
+    ))
 }
 
 #[derive(Deserialize)]
