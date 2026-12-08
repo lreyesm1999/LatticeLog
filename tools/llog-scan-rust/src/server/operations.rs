@@ -167,7 +167,9 @@ pub fn next_due(schedule: &control::Schedule, now: i64) -> Result<Option<i64>, S
 /// The next `count` times a schedule is due after `from`, each computed from the previous one with [`next_due`], as
 /// the scheduler does after a run. Fewer when a cron expression stops matching within its search window.
 pub fn upcoming(schedule: &control::Schedule, from: i64, count: usize) -> Result<Vec<i64>, String> {
-    let mut out = Vec::with_capacity(count);
+    // The callers bound `count` (the preview endpoint allows 1 to 20); the reservation is bounded here as well, so a
+    // large value grows the vector as it fills instead of allocating up front.
+    let mut out = Vec::with_capacity(count.min(32));
     let mut at = from;
     while out.len() < count {
         match next_due(schedule, at) {
