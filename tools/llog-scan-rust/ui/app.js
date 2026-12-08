@@ -945,7 +945,7 @@ async function catalog() {
 // ------------------------------------------------------------------ source explorer
 
 const SVG_NS = "http://www.w3.org/2000/svg";
-const ICONS = {
+const APP_ICONS = {
   folder: "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z",
   drive: "M3 13h18v5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1zM5 13l2.5-7h9L19 13M7 16h.01M10 16h.01",
   project: "M5 3h9l5 5v13H5zM14 3v5h5M8 13h8M8 17h5",
@@ -970,7 +970,7 @@ function applyTheme(theme) {
   const t = theme in THEMES ? theme : "system";
   if (t === "system") delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = t;
   const label = tx("Theme: {name} (click to change)", { name: THEMES[t][1] });
-  $("theme-btn").replaceChildren(icon(THEMES[t][0]));
+  $("theme-btn").replaceChildren(appIcon(THEMES[t][0]));
   $("theme-btn").title = label;
   $("theme-btn").setAttribute("aria-label", label);
   return t;
@@ -982,13 +982,13 @@ $("theme-btn").addEventListener("click", () => {
   try { localStorage.setItem("ll-theme", theme); } catch { /* private mode: not remembered */ }
   toast(tx("Theme: {name}", { name: THEMES[theme][1] }));
 });
-function icon(name, cls = "") {
+function appIcon(name, cls = "") {
   const svg = document.createElementNS(SVG_NS, "svg");
   svg.setAttribute("viewBox", "0 0 24 24");
   svg.setAttribute("aria-hidden", "true");
   svg.setAttribute("class", ("ic " + cls).trim());
   const p = document.createElementNS(SVG_NS, "path");
-  p.setAttribute("d", ICONS[name] || ICONS.folder);
+  p.setAttribute("d", APP_ICONS[name] || APP_ICONS.folder);
   svg.append(p);
   return svg;
 }
@@ -1314,7 +1314,7 @@ function nameCell(iconEl, name, sub, dotKind, dotTitle) {
 function folderRow(f, i) {
   const a = aggregate(f);
   return h("tr", { class: "folder", "data-i": i, onclick: () => selectRow(i), ondblclick: () => goFolder(f.id), title: f.title },
-    nameCell(icon(f.icon, "k-folder"), folderName(f), txn("{n} source", "{n} sources", a.sources, { n: num(a.sources) }) + (a.live ? " · " + tx("{n} active", { n: a.live }) : ""), a.live ? "live" : null, a.live ? tx("{n} active source(s)", { n: a.live }) : null),
+    nameCell(appIcon(f.icon, "k-folder"), folderName(f), txn("{n} source", "{n} sources", a.sources, { n: num(a.sources) }) + (a.live ? " · " + tx("{n} active", { n: a.live }) : ""), a.live ? "live" : null, a.live ? tx("{n} active source(s)", { n: a.live }) : null),
     h("td", { class: "loc" }),
     h("td", { class: "type muted", text: tx("Folder") }),
     h("td", { class: "num", text: a.records ? num(a.records) : "" }),
@@ -1327,7 +1327,7 @@ function sourceRow(s, i) {
   const sub = [s.service && s.service !== s.name ? s.service : null, s.environment].filter(Boolean).join(" · ");
   const t = lastMs(s);
   return h("tr", { class: "source" + (hasData(s) ? "" : " nodata") + (s.name === state.ns ? " current" : ""), "data-i": i, onclick: () => selectRow(i), ondblclick: () => hasData(s) && openSource(s.name), title: s.path || s.name },
-    nameCell(icon(kindOf(s).icon, "k-" + (s.kind || "store")), s.name, sub || null, act, actText),
+    nameCell(appIcon(kindOf(s).icon, "k-" + (s.kind || "store")), s.name, sub || null, act, actText),
     h("td", { class: "loc", text: locationText(s) }),
     h("td", { class: "type", text: kindLabel(s) }),
     h("td", { class: "num", text: hasData(s) ? num(s.records) : "–" }),
@@ -1384,9 +1384,9 @@ function renderCrumbs() {
   for (let n = ex.nodes.get(ex.node); n; n = n.parent) chain.unshift(n);
   const parts = [];
   chain.forEach((n, i) => {
-    if (i) parts.push(icon("chevron", "sep"));
+    if (i) parts.push(appIcon("chevron", "sep"));
     const last = i === chain.length - 1;
-    parts.push(h("button", { type: "button", class: "crumb" + (last ? " here" : ""), title: n.title, onclick: () => goFolder(n.id) }, i === 0 ? icon(n.icon) : null, folderName(n)));
+    parts.push(h("button", { type: "button", class: "crumb" + (last ? " here" : ""), title: n.title, onclick: () => goFolder(n.id) }, i === 0 ? appIcon(n.icon) : null, folderName(n)));
   });
   box.replaceChildren(...parts);
   $("ex-up").disabled = !chain.length || !chain[chain.length - 1].parent;
@@ -1400,8 +1400,8 @@ function renderTree() {
     const a = aggregate(node);
     const row = h("div", { class: "tn" + (ex.node === node.id && !ex.filter.trim() ? " active" : ""), role: "treeitem", tabindex: "0", title: node.title, "aria-expanded": kids.length ? String(open) : null,
       onclick: () => goFolder(node.id), onkeydown: (ev) => { if (ev.key === "Enter") goFolder(node.id); else if (ev.key === "ArrowRight" && kids.length && !open) toggleOpen(node.id); else if (ev.key === "ArrowLeft" && open) toggleOpen(node.id); } },
-    kids.length ? h("button", { type: "button", class: "tw" + (open ? " open" : ""), tabindex: "-1", "aria-label": open ? tx("Collapse") : tx("Expand"), onclick: (ev) => { ev.stopPropagation(); toggleOpen(node.id); } }, icon("chevron")) : h("span", { class: "tw" }),
-    icon(node.icon, "k-" + node.icon), h("span", { class: "tl" }, node.label, node.hint ? h("span", { class: "th", text: node.hint }) : null), h("span", { class: "tc", text: a.sources ? num(a.sources) : "" }));
+    kids.length ? h("button", { type: "button", class: "tw" + (open ? " open" : ""), tabindex: "-1", "aria-label": open ? tx("Collapse") : tx("Expand"), onclick: (ev) => { ev.stopPropagation(); toggleOpen(node.id); } }, appIcon("chevron")) : h("span", { class: "tw" }),
+    appIcon(node.icon, "k-" + node.icon), h("span", { class: "tl" }, node.label, node.hint ? h("span", { class: "th", text: node.hint }) : null), h("span", { class: "tc", text: a.sources ? num(a.sources) : "" }));
     row.style.paddingLeft = `${6 + depth * 14}px`;
     const out = [row];
     if (open) for (const k of kids) out.push(...item(k, depth + 1));
@@ -1442,7 +1442,7 @@ function renderPreview() {
   const a = ex.filter.trim() ? null : aggregate(node);
   if (!a) { box.replaceChildren(h("p", { class: "muted small pv-hint", text: tx("Select a source to see its details.") })); return; }
   box.replaceChildren(...[
-    h("div", { class: "pv-head" }, h("div", { class: "pv-icon" }, icon(node.icon)), h("div", { class: "pv-title" }, h("h2", { text: folderName(node) }), h("span", { class: "muted small", text: node.virtual ? tx("Collection") : tx("Folder") }))),
+    h("div", { class: "pv-head" }, h("div", { class: "pv-icon" }, appIcon(node.icon)), h("div", { class: "pv-title" }, h("h2", { text: folderName(node) }), h("span", { class: "muted small", text: node.virtual ? tx("Collection") : tx("Folder") }))),
     r?.type === "folder" ? h("div", { class: "pv-actions" }, h("button", { type: "button", class: "primary", onclick: () => goFolder(node.id) }, tx("Open folder"))) : null,
     h("div", { class: "pv-cards" },
       miniStat(tx("Sources"), num(a.sources)), miniStat(tx("Active now"), num(a.live)),
@@ -1464,9 +1464,9 @@ function sourcePreview(box, s) {
   const last = lastMs(s);
   box.replaceChildren(...[
     h("div", { class: "pv-head" },
-      h("div", { class: "pv-icon k-" + (s.kind || "store") }, icon(kindOf(s).icon)),
+      h("div", { class: "pv-icon k-" + (s.kind || "store") }, appIcon(kindOf(s).icon)),
       h("div", { class: "pv-title" }, h("h2", { text: s.name }), h("span", { class: "muted small", text: kindLabel(s) })),
-      h("button", { type: "button", class: "ghost icon-btn pin" + (pinned ? " on" : ""), title: pinned ? tx("Unpin") : tx("Pin to Quick access"), "aria-pressed": String(pinned), onclick: () => togglePin(s.name) }, icon("star"))),
+      h("button", { type: "button", class: "ghost icon-btn pin" + (pinned ? " on" : ""), title: pinned ? tx("Unpin") : tx("Pin to Quick access"), "aria-pressed": String(pinned), onclick: () => togglePin(s.name) }, appIcon("star"))),
     h("p", { class: "pv-activity " + act }, h("span", { class: "dot " + act }), actText),
     h("div", { class: "pv-actions" },
       h("button", { type: "button", class: "primary", disabled: !can, onclick: () => openSource(s.name) }, tx("Open logs")),
@@ -1589,9 +1589,9 @@ async function openSource(name, view = "search", setup = null) {
 function renderSourceButton() {
   const s = byName(state.ns);
   $("source-btn").replaceChildren(
-    icon(s ? kindOf(s).icon : "folder", "sb-ic"),
+    appIcon(s ? kindOf(s).icon : "folder", "sb-ic"),
     h("span", { class: "sb-name", text: s ? s.name : tx("Choose a source") }),
-    icon("chevron", "sb-chev"));
+    appIcon("chevron", "sb-chev"));
 }
 
 // ------------------------------------------------------------------ quick switcher (Ctrl+K)
@@ -1624,7 +1624,7 @@ function renderPalette() {
   $("pal-list").replaceChildren(...(pal.items.length ? pal.items.map((s, i) => {
     const t = lastMs(s);
     return h("li", { class: "pal-item" + (hasData(s) ? "" : " dim"), role: "option", id: "pal-" + i, onclick: () => palPick(i), onmousemove: () => { if (pal.sel !== i) { pal.sel = i; markPalette(); } } },
-      icon(kindOf(s).icon, "k-" + (s.kind || "store")),
+      appIcon(kindOf(s).icon, "k-" + (s.kind || "store")),
       h("span", { class: "pal-name", text: s.name }),
       h("span", { class: "pal-loc", text: locationText(s) }),
       h("span", { class: "pal-meta", text: hasData(s) ? `${compact(s.records)} · ${t ? ago(t) : ""}` : tx("no events yet") }),

@@ -127,9 +127,17 @@ A review of everything above, with a test for each finding (`docs/enterprise/REA
 
 ### Console: Admin tab
 
-- Shown only to admin tokens: overview, namespaces, access (tokens and audit), storage, retention, backup and
-  recovery, operations, high availability (role, epoch, replication, promotion) and security. Destructive actions ask
-  for the namespace name, and promotion for `promote`.
+- Shown only to admin tokens and grouped as System (overview, alerts, activity, high availability), Data management
+  (namespaces, storage, retention), Protection (backup and recovery, security, access) and Automation (operations).
+  Each page has its own address (`#admin/<section>/<namespace>`), states its scope, and has a keyboard shortcut
+  (`g` then a key; `?` lists them). Record of the redesign: `docs/product/admin-console.md`.
+- Overview with health per component and its reason, ingest and refused-request history kept in memory since the
+  server started, alerts with why they matter and what to do, a namespace detail page, retention preview before
+  applying, protection by namespace with a three-step restore, token profiles with last use and rotation with a grace
+  period, a schedule builder with the next runs, and runs diagnostics. Destructive actions ask for the resource name.
+- New, additive server endpoints and fields: `GET /v1/admin/metrics/history`, `GET /v1/admin/schedule/preview`,
+  `POST /v1/admin/remote/check`, audit filters and paging, token `last_used`, legal hold reason, author and time,
+  uptime, TLS state, refused requests by reason and directory sizes in the overview.
 
 ### Console: English and Spanish
 
