@@ -104,6 +104,7 @@ button.ghost { background: transparent; border-color: transparent; color: var(--
 button.ghost:hover { background: var(--surface-3); color: var(--fg); border-color: transparent; }
 button.small { padding: 2px 8px; font-size: 12px; }
 .icon-btn { padding: 6px 8px; line-height: 1; font-size: 16px; display: inline-flex; align-items: center; justify-content: center; }
+.lang-btn { padding: 6px 8px; min-width: 34px; font-size: 12px; font-weight: 600; letter-spacing: .04em; line-height: 1; }
 .icon-btn svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
 kbd { font-size: 11px; color: var(--muted); background: var(--surface-2); border: 1px solid var(--line-strong); border-bottom-width: 2px; border-radius: 5px; padding: 0 5px; }
 

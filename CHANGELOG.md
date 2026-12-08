@@ -131,6 +131,12 @@ A review of everything above, with a test for each finding (`docs/enterprise/REA
   recovery, operations, high availability (role, epoch, replication, promotion) and security. Destructive actions ask
   for the namespace name, and promotion for `promote`.
 
+### Console: English and Spanish
+
+- The whole console, including the Admin tab, is translated into Spanish. The language follows the browser until the
+  **EN/ES** button picks one; dates and numbers follow it too. Log data and the server's own messages stay as they
+  are. A test checks that every text of the console has its translation and that the catalog holds nothing unused.
+
 ### Not in this release
 
 - Encryption of live data, object storage tiers, automatic failover and more than one replica, retention by severity

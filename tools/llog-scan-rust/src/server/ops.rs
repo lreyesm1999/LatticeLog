@@ -256,6 +256,8 @@ fn asset(content_type: &'static str, body: &'static str) -> Response {
 pub(crate) const CONSOLE_HTML: &str = include_str!("../../ui/index.html");
 pub(crate) const CONSOLE_SCRIPT: &str = include_str!("../../ui/app.js");
 pub(crate) const CONSOLE_ADMIN: &str = include_str!("../../ui/admin.js");
+/// English and Spanish text of the console, loaded before the other scripts.
+pub(crate) const CONSOLE_I18N: &str = include_str!("../../ui/i18n.js");
 pub(crate) const CONSOLE_STYLES: &str = include_str!("../../ui/app.css");
 pub(crate) const CONSOLE_POLICY: &str = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'";
 
@@ -267,6 +269,9 @@ pub async fn script() -> Response {
 }
 pub async fn admin_script() -> Response {
     asset("text/javascript; charset=utf-8", CONSOLE_ADMIN)
+}
+pub async fn i18n_script() -> Response {
+    asset("text/javascript; charset=utf-8", CONSOLE_I18N)
 }
 pub async fn stylesheet() -> Response {
     asset("text/css; charset=utf-8", CONSOLE_STYLES)
@@ -537,4 +542,154 @@ pub async fn verify(
     })
     .await
     .map_err(ApiError::storage)?
+}
+
+#[cfg(test)]
+mod console_text {
+    //! Every text of the console has its Spanish translation in `ui/i18n.js`, and the catalog holds nothing else.
+    use super::{CONSOLE_ADMIN, CONSOLE_HTML, CONSOLE_I18N, CONSOLE_SCRIPT};
+    use std::collections::BTreeSet;
+
+    /// Shown the same in every language: names, commands and examples.
+    const SAME_IN_EVERY_LANGUAGE: &[&str] = &[
+        "LatticeLog",
+        "llog ui",
+        "\"connection refused\"",
+        "Debug+",
+        "Info+",
+        "Warn+",
+        "Esc",
+    ];
+
+    /// The JavaScript string literal starting at `at` (a double quote): its text and the index after it.
+    fn literal(source: &str, at: usize) -> Option<(String, usize)> {
+        let bytes = source.as_bytes();
+        if bytes.get(at) != Some(&b'"') {
+            return None;
+        }
+        let mut text = String::new();
+        let mut chars = source[at + 1..].char_indices();
+        while let Some((i, c)) = chars.next() {
+            match c {
+                '"' => return Some((text, at + 1 + i + 1)),
+                '\\' => match chars.next()?.1 {
+                    'n' => text.push('\n'),
+                    other => text.push(other),
+                },
+                other => text.push(other),
+            }
+        }
+        None
+    }
+
+    fn skip_space(source: &str, mut at: usize) -> usize {
+        while source
+            .as_bytes()
+            .get(at)
+            .is_some_and(u8::is_ascii_whitespace)
+        {
+            at += 1;
+        }
+        at
+    }
+
+    /// The texts passed to `tx("…")` and `txn("…", "…", …)`.
+    fn calls(source: &str, out: &mut BTreeSet<String>) {
+        for name in ["tx(", "txn("] {
+            for (at, _) in source.match_indices(name) {
+                let before = source[..at].chars().next_back();
+                if before.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '.' || c == '$') {
+                    continue;
+                }
+                let Some((first, end)) = literal(source, skip_space(source, at + name.len()))
+                else {
+                    continue;
+                };
+                out.insert(first);
+                if name == "txn(" {
+                    let comma = skip_space(source, end);
+                    assert_eq!(source.as_bytes()[comma], b',', "txn needs two texts");
+                    let (second, _) =
+                        literal(source, skip_space(source, comma + 1)).expect("txn plural text");
+                    out.insert(second);
+                }
+            }
+        }
+    }
+
+    /// The static text of index.html: text between tags and the title, placeholder and aria-label attributes.
+    fn markup(html: &str, out: &mut BTreeSet<String>) {
+        let mut rest = html.to_string();
+        while let Some(start) = rest.find("<svg") {
+            let end = rest[start..].find("</svg>").expect("closed svg") + start + "</svg>".len();
+            rest.replace_range(start..end, "");
+        }
+        for attribute in ["title=\"", "placeholder=\"", "aria-label=\""] {
+            for (at, _) in rest.match_indices(attribute) {
+                let value = &rest[at + attribute.len()..];
+                let value = &value[..value.find('"').expect("closed attribute")];
+                if value.chars().any(|c| c.is_ascii_alphabetic()) {
+                    out.insert(value.to_string());
+                }
+            }
+        }
+        for piece in rest.split('>').skip(1) {
+            let text = piece.split('<').next().unwrap_or("").trim();
+            if text.chars().any(|c| c.is_ascii_alphabetic()) {
+                out.insert(text.to_string());
+            }
+        }
+    }
+
+    fn placeholders(text: &str) -> BTreeSet<&str> {
+        text.match_indices('{')
+            .filter_map(|(at, _)| text[at..].find('}').map(|end| &text[at..=at + end]))
+            .collect()
+    }
+
+    #[test]
+    fn every_console_text_has_its_spanish_translation() {
+        let mut used = BTreeSet::new();
+        for source in [CONSOLE_SCRIPT, CONSOLE_ADMIN, CONSOLE_I18N] {
+            calls(source, &mut used);
+        }
+        markup(CONSOLE_HTML, &mut used);
+        for same in SAME_IN_EVERY_LANGUAGE {
+            used.remove(*same);
+        }
+        let start = CONSOLE_I18N.find("const ES = {").expect("Spanish catalog");
+        let end = start
+            + CONSOLE_I18N[start..]
+                .find("\n  };")
+                .expect("end of the catalog");
+        let mut catalog = BTreeSet::new();
+        for line in CONSOLE_I18N[start..end]
+            .lines()
+            .map(str::trim_start)
+            .filter(|l| l.starts_with('"'))
+        {
+            let at = CONSOLE_I18N.len() - CONSOLE_I18N[start..].len()
+                + CONSOLE_I18N[start..].find(line).unwrap();
+            let (key, after) = literal(CONSOLE_I18N, at).expect("catalog key");
+            let value_at = skip_space(CONSOLE_I18N, after + 1);
+            let (value, _) = literal(CONSOLE_I18N, value_at).expect("catalog value");
+            assert_eq!(
+                placeholders(&key),
+                placeholders(&value),
+                "the same {{values}} in {key:?} and {value:?}"
+            );
+            assert!(!value.trim().is_empty(), "{key:?} has an empty translation");
+            assert!(
+                catalog.insert(key.clone()),
+                "{key:?} is in the catalog twice"
+            );
+        }
+        let missing: Vec<_> = used.difference(&catalog).collect();
+        let unused: Vec<_> = catalog.difference(&used).collect();
+        assert!(
+            missing.is_empty(),
+            "texts without a Spanish translation: {missing:#?}"
+        );
+        assert!(unused.is_empty(), "translations nothing uses: {unused:#?}");
+    }
 }

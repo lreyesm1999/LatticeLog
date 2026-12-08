@@ -694,13 +694,14 @@ pub fn import_format(
     }
 }
 
-/// A file of the web console (`index.html`, `app.js`, `app.css`): its content type and body.
+/// A file of the web console (`index.html`, `i18n.js`, `app.js`, `admin.js`, `app.css`): its content type and body.
 pub fn console_asset(name: &str) -> Option<(&'static str, &'static str)> {
-    use super::ops::{CONSOLE_ADMIN, CONSOLE_HTML, CONSOLE_SCRIPT, CONSOLE_STYLES};
+    use super::ops::{CONSOLE_ADMIN, CONSOLE_HTML, CONSOLE_I18N, CONSOLE_SCRIPT, CONSOLE_STYLES};
     Some(match name {
         "index.html" => ("text/html; charset=utf-8", CONSOLE_HTML),
         "app.js" => ("text/javascript; charset=utf-8", CONSOLE_SCRIPT),
         "admin.js" => ("text/javascript; charset=utf-8", CONSOLE_ADMIN),
+        "i18n.js" => ("text/javascript; charset=utf-8", CONSOLE_I18N),
         "app.css" => ("text/css; charset=utf-8", CONSOLE_STYLES),
         _ => return None,
     })

@@ -788,6 +788,7 @@ fn serve(
             .route("/ui", get(ops::html))
             .route("/ui/app.js", get(ops::script))
             .route("/ui/admin.js", get(ops::admin_script))
+            .route("/ui/i18n.js", get(ops::i18n_script))
             .route("/ui/app.css", get(ops::stylesheet))
             .layer(DefaultBodyLimit::max(wire::MAX_REQUEST))
             .layer(axum::middleware::from_fn_with_state(
