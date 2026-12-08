@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0-alpha.3 — 2026-12-08
 
 Enterprise administration, phase 1 (`docs/enterprise/README.md`). Everything is optional: a server started as before
 behaves as before. The only new dependencies are the optional `chacha20poly1305` and `aead-stream` (feature
