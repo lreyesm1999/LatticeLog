@@ -1,0 +1,9 @@
+{
+  "identities": [
+    {
+      "name": "latticelog-test",
+      "credentials": [{ "accessKey": "llog-test-access", "secretKey": "llog-test-secret-not-for-production" }],
+      "actions": ["Admin", "Read", "Write", "List", "Tagging"]
+    }
+  ]
+}

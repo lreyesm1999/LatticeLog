@@ -130,7 +130,7 @@ replication status are for administrators of `*` only.
 | `POST /v1/admin/namespace/delete` | `ns`, `confirm=<ns>` | 428 without the confirmation; 409 `legal_hold`. Closes the store and moves it to `data/trash/`; ingestion answers 410 `namespace_deleted` |
 | `POST /v1/admin/namespace/recover` | `ns` | moves it back from the trash |
 | `POST /v1/admin/namespace/purge` | `ns`, `confirm=<ns>` | removes a deleted namespace for good (also the `purge_trash` job after `trash_days`) |
-| `POST /v1/admin/namespace/restore` | `ns`, `backup`, `from` (default `ns`), `confirm=<ns>` | verifies a backup and restores it as `ns`, which must not exist |
+| `POST /v1/admin/namespace/restore` | `ns`, `backup`, `from` (default `ns`), `confirm=<ns>`, `source` (`local` \| `remote`) | verifies a backup and restores it as `ns`, which must not exist; `source=remote` downloads it first (every SHA-256 checked; a mismatch is 502 and creates nothing) |
 | `GET`/`POST /v1/admin/tokens` | `{scopes, namespaces, producers?, records_per_second?, expires_in?, description?}` | lists / issues a managed token. The secret (`llog_…`) is in the creation response only |
 | `POST /v1/admin/tokens/{id}/revoke` | — | the token stops working at once (409 for tokens of the tokens file) |
 | `POST /v1/admin/tokens/{id}/rotate` | `{grace?: "1h"}` | issues a new secret with the same rights; the old one stops now or after `grace` |
@@ -140,8 +140,8 @@ replication status are for administrators of `*` only.
 | `PATCH`/`DELETE /v1/admin/jobs/{id}` | `{enabled?, every?, cron?, max_retries?, options?}` | changes / removes a job (409 while it runs) |
 | `POST /v1/admin/jobs/{id}/run`, `/cancel` | — | runs now; cancel stops a running job before its next namespace, or drops a pending retry |
 | `GET /v1/admin/runs` | `job`, `limit` | run history (`ops/runs.jsonl`): started, succeeded, failed, cancelled, interrupted |
-| `GET /v1/admin/backups` | `ns` | backups of a namespace with their manifests (`key_id` when encrypted) |
-| `POST /v1/admin/backups/verify` | `ns`, `backup` | checks sizes, SHA-256 of every segment against `BACKUP.json`, readability and record count; for an encrypted backup also `encrypted`, `key_id` and `contents_checked` (false when the server lacks that key: only sizes and hashes were checked) |
+| `GET /v1/admin/backups` | `ns` | backups of a namespace with their manifests (`key_id` when encrypted), `local` and `remote` (null without a remote target) per backup, and the `remote` target |
+| `POST /v1/admin/backups/verify` | `ns`, `backup`, `source`, `deep` | `source=remote` checks the remote copy: every object exists with its size, and with `deep=true` every object is downloaded and its SHA-256 compared (`issues` lists what differs). Otherwise checks sizes, SHA-256 of every segment against `BACKUP.json`, readability and record count; for an encrypted backup also `encrypted`, `key_id` and `contents_checked` (false when the server lacks that key: only sizes and hashes were checked) |
 
 **Encrypted backups and archives** (cargo feature `encryption`, server option `--encryption-key-file` /
 `LATTICELOG_ENCRYPTION_KEY_FILE`; ADR-0015). Every backup file except `BACKUP.json` is written as `<name>.enc`
@@ -151,6 +151,24 @@ encrypted the same way, and their `ARCHIVE.jsonl` lines carry `key_id` and `plai
 backup without its key is refused with 409 `encryption_key_missing`. `whoami.features.encrypted_backups` and
 `overview.storage.encryption` (`backups_and_archives`, `key_id`, `keys`, `live_data: false`) report the state. Live
 data is not encrypted.
+
+**Remote copies on S3-compatible storage** (server option `--remote-backup s3://bucket/prefix` /
+`LATTICELOG_REMOTE_BACKUP`, requires `--backup-dir`; ADR-0016). After a backup is complete and verified locally, every
+local backup of the namespace that is not complete remotely is uploaded, then `keep` is applied to the remote copies
+and unreferenced objects older than the grace period are deleted; the result gains `remote: {target, uploaded,
+uploaded_bytes, reused_bytes, remote_backups, pruned, swept_objects}`. If the upload fails the backup request answers
+502 `remote_backup_failed` with `local_backup` (the local backup is complete) and the next backup uploads it.
+Layout under the prefix, per namespace (`/` → `~`): `objects/<sha256>` (file contents, stored once),
+`backups/<name>/FILES.json` (path, size, SHA-256 per file) and `backups/<name>/BACKUP.json`, written last: a backup
+without it is incomplete and neither listed nor restored. Retention archives are uploaded to `archive/…`; a segment
+counts as archived only when its upload succeeded. Job options: `restore_test` `source: "remote"` (downloads the
+newest remote backup; `restore_seconds` includes the download), `verify_backups` `deep: true` (also checks remote
+copies, which it always lists). `whoami.features.remote_backups` and `overview.storage.remote` (`target`, `location`,
+`sweep_grace_seconds`) report the target. Configuration comes from the environment: `LATTICELOG_S3_ENDPOINT` (any
+S3-compatible endpoint; path-style addressing), `LATTICELOG_S3_REGION`/`AWS_REGION`, `LATTICELOG_S3_PATH_STYLE`,
+`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `LATTICELOG_S3_SWEEP_GRACE` (default `24h`).
+Requests are signed with AWS Signature Version 4, with the SHA-256 of each payload; credentials never appear in
+responses, errors or the audit log.
 
 Ingestion checks, in this order and only when configured: the namespace state, `require_explicit_namespaces` (404
 `namespace_not_found`), the namespace rate quota (429 `namespace_rate_limited`), and the storage quota (507
@@ -186,6 +204,6 @@ retention, erasure, deletion or purge is refused with 409 `legal_hold` while the
 ## 7. Not yet
 
 - gRPC read API; query snapshots pinned across requests; per-tenant byte quotas for reads.
-- Cluster: sharding, routing, consensus and automatic failover (P19); object storage tiers (P20); encryption of live data (backups and archives are covered).
+- Cluster: sharding, routing, consensus and automatic failover (P19); object storage tiers that queries read (P20; backups and archives can be copied to S3); encryption of live data (backups and archives are covered).
 - Retention by severity, service or attribute (needs segments split by those values first).
 - An `admin` token cannot run reads outside its namespaces unless they include `*`.

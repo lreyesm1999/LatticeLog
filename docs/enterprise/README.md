@@ -24,7 +24,7 @@ Revisado el código (`tools/llog-scan-rust/src/server`), no solo el README: `ROA
 | Tareas programadas | **ninguna** | — |
 | Réplica | asíncrona primario → réplica, failover manual, sin fencing | `server/replica.rs`, `docs/operations/replication.md` |
 | Cifrado en reposo | **no existía** (2026-12-08: backups y archivos cifrados; datos vivos aún no) | threat model, P18 NOT PASSED |
-| Almacenamiento escalonado / S3 | **no existe** | P20 NOT STARTED |
+| Almacenamiento escalonado / S3 | **no existe** (2026-12-08: copias remotas de backups y archivos en S3; las consultas aún no leen de S3) | P20 NOT STARTED |
 | Consola | lectura (fuentes, búsqueda, resumen, almacenamiento); nada administrativo | `ui/` |
 
 **Pruebas de base:** `cargo test --features server-pilot` en Docker (`llog-interop`, 2 CPU): 102 pasan, 0 fallan,
@@ -68,7 +68,8 @@ Estados: **hecho** (integrado, probado, documentado) · **parcial** (lo que falt
 | 7 | Programación, conservación (`keep`), manifiesto con SHA-256, verificación automática | hecho | job `backup`, `verify_backups` |
 | 7 | Restauración por namespace (API y fuera de línea), prueba periódica de restauración | hecho | `namespace/restore`, `latticelog-server restore`, job `restore_test` |
 | 7 | Cifrado de backups y de archivos de retención (XChaCha20-Poly1305, STREAM; rotación de claves) | hecho (feature `encryption`) | `crypt.rs` (vectores de manipulación, truncado, rotación), `tests/admin.rs` (backup, verificación, restauración, archivo, rotación, manipulación con manifiesto reescrito) |
-| 7 | Destinos remotos / S3 | no empezado (depende del proveedor de almacenamiento) | — |
+| 7 | Destinos remotos / S3: copia de backups y archivos, deduplicación por SHA-256, conservación y barrido con periodo de gracia, verificación remota (tamaños o SHA-256 completo), restauración desde el remoto (API, consola, fuera de línea), recuperación de subidas fallidas | hecho (cliente SigV4 propio sobre `ureq`; probado solo contra SeaweedFS 4.57) | `s3.rs` (vectores AWS), `tests/admin.rs` contra SeaweedFS: objeto sobrescrito, objeto borrado, manifiesto remoto borrado, credenciales erróneas sin filtrar el secreto, `keep` y barrido, archivo, copia cifrada |
+| 7 | Subida multiparte, límite de ancho de banda, bloqueo de objetos (WORM), otros proveedores certificados | no empezado | ADR-0016 |
 | 8 | Almacenamiento escalonado, S3, catálogo remoto, caché, Range | diseño | ADR-0016 |
 | 9 | Cifrado en reposo de los datos vivos (segmentos, índices) | diseño; usar cifrado de disco | ADR-0015 |
 | 9 | Gestión de claves: fichero de claves, IDs, rotación | hecho (sin KMS/HSM) | ADR-0015 |
@@ -82,7 +83,7 @@ Estados: **hecho** (integrado, probado, documentado) · **parcial** (lo que falt
 - [ADR-0013](../decisions/ADR-0013.md) Operations Engine dentro del servidor.
 - [ADR-0014](../decisions/ADR-0014.md) Backups incrementales por enlaces duros a segmentos sellados.
 - [ADR-0015](../decisions/ADR-0015.md) (aceptado para backups y archivos; propuesto para datos vivos) Cifrado en reposo.
-- [ADR-0016](../decisions/ADR-0016.md) (propuesto) Almacenamiento escalonado y S3.
+- [ADR-0016](../decisions/ADR-0016.md) (aceptado para copias remotas de backups y archivos; propuesto para niveles de almacenamiento) S3.
 - [ADR-0017](../decisions/ADR-0017.md) (propuesto) Alta disponibilidad.
 
 ## 4. Plan por fases
@@ -97,7 +98,8 @@ paralelo (ramas distintas, ficheros distintos).
 | F2 | Retención automática, backups programados, verificación, restauración | hecha (salvo destinos remotos) | `tests/admin.rs`: archivado antes de borrar, conservación legal, incremental, backup dañado detectado, restauración |
 | F2 | Cifrado de backups y archivos | hecha (2026-12-08, decisión del propietario: alcance y `chacha20poly1305`) | ver fila 7 de la matriz; medición en `reports/encrypted-backups.md` |
 | F2 | Cifrado de los datos vivos | diseño (ADR-0015) | nueva versión de `.llog` con AEAD por bloque, lectores N-1 |
-| F3 | ∥ Proveedor S3 (abstracción `ObjectStore`) · ∥ catálogo remoto · caché SingleFlight · consultas históricas | diseño (ADR-0016) | prueba de corte en cada fase del ciclo de vida del segmento contra MinIO |
+| F3 | Copias remotas de backups y archivos en S3 | hecha (2026-12-08, decisión del propietario: alcance, SigV4 propio, SeaweedFS para pruebas) | ver fila 7 de la matriz; `tests/s3/README.md` |
+| F3 | ∥ Niveles de almacenamiento en S3 · ∥ catálogo remoto · caché SingleFlight · consultas históricas | diseño (ADR-0016) | prueba de corte en cada fase del ciclo de vida del segmento contra SeaweedFS |
 | F4 | Fencing por epoch, réplica síncrona/quórum, árbitro para 2 nodos, failover | diseño (ADR-0017) | pruebas de partición y de líder antiguo que reaparece, en contenedores |
 | F5 | Consola para F3/F4 | pendiente de F3/F4 | — |
 | F6 | Integración, benchmarks en hardware estable, revisión de seguridad, versión candidata | pendiente | — |
@@ -105,8 +107,9 @@ paralelo (ramas distintas, ficheros distintos).
 **Por qué el cifrado de los datos vivos, F3 y F4 siguen sin implementar.** Cada uno cambia garantías de durabilidad o
 el formato en disco, y el encargo pide no declarar hecho nada parcial ni introducir regresiones. El propietario eligió
 (2026-12-08) cifrar primero backups y archivos con `chacha20poly1305`; el cifrado de los segmentos vivos cambia el
-formato público `.llog` y todos sus lectores. F3 y F4 necesitan aún decisiones: un cliente S3 (o SigV4 sobre `ureq`), y
-si el consenso usa una biblioteca (`openraft`) o un árbitro externo. Los ADR 0015–0017 dejan el diseño listo.
+formato público `.llog` y todos sus lectores. De F3 están hechas las copias remotas (cliente SigV4 propio); los niveles
+que las consultas leen desde S3 cambian el camino de lectura y siguen en diseño. F4 necesita decidir si el consenso usa
+una biblioteca (`openraft`) o un árbitro externo. Los ADR 0015–0017 dejan el diseño listo.
 
 ## 5. Rendimiento
 

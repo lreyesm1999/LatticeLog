@@ -16,7 +16,9 @@ pub const USAGE: &str = "usage: latticelog-server admin <command> [--server <url
   jobs list | runs [--job <id>] [--limit N] | run <id> | cancel <id> | enable <id> | disable <id> | delete <id>
        create --kind retention|verify|backup|verify_backups|restore_test|compact|purge_trash [--namespace <ns>|*]
               [--every 6h | --cron \"30 2 * * *\"] [--keep N] [--dry-run] [--max-retries N] [--disabled]
-  backups list <ns> | create <ns> | verify <ns> <backup> | restore <ns> <backup> --confirm <ns> [--from <ns>]
+              [--remote (restore_test from the remote copy)] [--deep (verify_backups: hash remote objects)]
+  backups list <ns> | create <ns> | verify <ns> <backup> [--remote [--deep]]
+          restore <ns> <backup> --confirm <ns> [--from <ns>] [--remote]
   retention <ns> [--dry-run]
   settings show | set [--require-explicit true|false] [--default-retention-age 30d] [--default-retention-mb n]
                       [--clear-default-retention] [--min-free-mb n] [--trash-days n] [--max-concurrent-jobs n]
@@ -32,6 +34,8 @@ const FLAGS: &[&str] = &[
     "dry-run",
     "disabled",
     "clear-default-retention",
+    "remote",
+    "deep",
 ];
 
 struct Args {
@@ -369,6 +373,12 @@ pub fn run(items: impl Iterator<Item = String>) -> io::Result<()> {
             if args.has("dry-run") {
                 options.insert("dry_run".into(), json!(true));
             }
+            if args.has("remote") {
+                options.insert("source".into(), json!("remote"));
+            }
+            if args.has("deep") {
+                options.insert("deep".into(), json!(true));
+            }
             if !options.is_empty() {
                 body["options"] = Value::Object(options);
             }
@@ -396,12 +406,14 @@ pub fn run(items: impl Iterator<Item = String>) -> io::Result<()> {
         ("backups", "create") => {
             client.call("POST", "/v1/admin/backup", &[("ns", ns(2)?)], None)?
         }
-        ("backups", "verify") => client.call(
-            "POST",
-            "/v1/admin/backups/verify",
-            &[("ns", ns(2)?), ("backup", args.arg(3, "a backup name")?)],
-            None,
-        )?,
+        ("backups", "verify") => {
+            let mut query = vec![("ns", ns(2)?), ("backup", args.arg(3, "a backup name")?)];
+            if args.has("remote") {
+                query.push(("source", "remote"));
+                query.push(("deep", if args.has("deep") { "true" } else { "false" }));
+            }
+            client.call("POST", "/v1/admin/backups/verify", &query, None)?
+        }
         ("backups", "restore") => {
             let target = ns(2)?;
             client.call(
@@ -412,6 +424,14 @@ pub fn run(items: impl Iterator<Item = String>) -> io::Result<()> {
                     ("backup", args.arg(3, "a backup name")?),
                     ("from", args.get("from").unwrap_or(target)),
                     ("confirm", args.get("confirm").unwrap_or_default()),
+                    (
+                        "source",
+                        if args.has("remote") {
+                            "remote"
+                        } else {
+                            "local"
+                        },
+                    ),
                 ],
                 None,
             )?
@@ -497,7 +517,29 @@ pub fn verify_backup(dir: &Path, key_file: Option<&Path>) -> io::Result<()> {
 
 /// `latticelog-server restore --backup <dir> --data <data> --ns <ns>`: copies a verified backup in as a new
 /// namespace. The target must not exist; start (or keep running) the server afterwards.
-pub fn restore(backup: &Path, data: &Path, ns: &str, key_file: Option<&Path>) -> io::Result<()> {
+///
+/// With `remote` (`s3://bucket/prefix`, endpoint and credentials from the environment), `backup` is the name of a
+/// remote backup of `from` (default: `ns`), downloaded into `<data>/ops/work` first: the way back when the machine
+/// that made the backups is gone.
+pub fn restore(
+    backup: &Path,
+    data: &Path,
+    ns: &str,
+    key_file: Option<&Path>,
+    remote: Option<(&str, &str)>,
+) -> io::Result<()> {
+    if let Some((target, from)) = remote {
+        let target = super::remote::Target::from_env(target)?;
+        let name = backup.to_string_lossy().into_owned();
+        let work = data.join("ops").join("work");
+        std::fs::create_dir_all(&work)?;
+        let dir = work.join(format!("remote-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let result = super::remote::download(&target, from, &name, &dir)
+            .and_then(|()| restore(&dir, data, ns, key_file, None));
+        let _ = std::fs::remove_dir_all(&dir);
+        return result;
+    }
     let keys = keyring(key_file)?;
     if !super::valid_namespace(ns) {
         return Err(io::Error::other("invalid namespace"));
@@ -537,5 +579,42 @@ pub fn decrypt(key_file: &Path, input: &Path, output: &Path) -> io::Result<()> {
         "{}",
         serde_json::to_string_pretty(&json!({"bytes": digest.bytes, "sha256": digest.sha256}))?
     );
+    Ok(())
+}
+
+/// `latticelog-server remote check [--create-bucket] | list <namespace>`, with the target from `--remote-backup` or
+/// `LATTICELOG_REMOTE_BACKUP` and the endpoint and credentials from the environment.
+pub fn remote(items: Vec<String>) -> io::Result<()> {
+    let mut target = env::var("LATTICELOG_REMOTE_BACKUP")
+        .ok()
+        .filter(|t| !t.is_empty());
+    let mut create = false;
+    let mut positional = Vec::new();
+    let mut items = items.into_iter();
+    while let Some(item) = items.next() {
+        match item.as_str() {
+            "--remote-backup" => target = items.next(),
+            "--create-bucket" => create = true,
+            _ => positional.push(item),
+        }
+    }
+    let usage = || {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "usage: latticelog-server remote check [--create-bucket] | list <namespace>   [--remote-backup s3://bucket/prefix]",
+        )
+    };
+    let target = super::remote::Target::from_env(&target.ok_or_else(usage)?)?;
+    let result = match positional.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        ["check"] => {
+            if create {
+                target.s3.create_bucket()?;
+            }
+            super::remote::check(&target)?
+        }
+        ["list", ns] => json!({"namespace": ns, "backups": super::remote::list(&target, ns)?}),
+        _ => return Err(usage()),
+    };
+    println!("{}", serde_json::to_string_pretty(&result)?);
     Ok(())
 }

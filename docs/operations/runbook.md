@@ -41,6 +41,9 @@ into its stores, so there are no feedback loops.
   encrypted backup or archive can be restored.
 - **Managed backups** (`--backup-dir`, admin API, CLI, scheduled jobs, incremental, verified, restore into a new
   namespace, restore tests that measure RTO): `docs/operations/administration.md`.
+- **Off-site copies** (`--remote-backup s3://…`): every backup and archive is also uploaded to S3-compatible storage.
+  Schedule a `verify_backups` job with `deep` and a `restore_test` with `source: remote` so the remote copy is
+  checked and its restore time measured.
 - **Restore by hand**: stop the server → copy the backup directory to `data/ns/<dir>` → start. Recovery seals the
   copied active segment and rebuilds deduplication from the data, so producers resend whatever came after the
   backup without duplicates (if they still have it in their spool).
@@ -78,6 +81,13 @@ into its stores, so there are no feedback loops.
 1. Start it again; recovery is automatic (it seals the active segment and rebuilds deduplication).
 2. If it does not start: check the diagnostic log on stderr. With a replica, follow the failover in
    `docs/operations/replication.md`.
+3. Machine or disk lost, with remote copies: on a new machine, with the same `AWS_*`/`LATTICELOG_S3_*` environment
+   and the encryption key file if backups are encrypted, list and restore each namespace, then start the server:
+   ```sh
+   latticelog-server remote list <ns> --remote-backup s3://bucket/prefix
+   latticelog-server restore --remote-backup s3://bucket/prefix --backup <name> --from <ns>        --data /var/lib/latticelog --ns <ns> [--key-file backup.key]
+   ```
+   Also restore `control.json` and the tokens file from your host backups; they are not in the namespace backups.
 
 ### Compromised token
 1. Remove it from the tokens file (reloaded without a restart). Issue a new one.

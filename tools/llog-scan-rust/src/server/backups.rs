@@ -145,7 +145,16 @@ pub fn create(server: &Server, ns: &str, keep: Option<usize>) -> ApiResult<Value
             removed.push(old);
         }
     }
+    // Uploads this backup and any earlier one a failed upload left behind; prunes and sweeps the remote copy.
+    let remote = match server.remote.as_deref() {
+        Some(target) => Some(
+            super::remote::sync(server, target, ns, keep)
+                .map_err(|error| super::remote::failed(error, &name))?,
+        ),
+        None => None,
+    };
     Ok(json!({
+        "remote": remote,
         "namespace": ns, "backup": name, "segments": snapshot.segments.len(), "records": copy.records,
         "bytes": copy.bytes, "reused_bytes": copy.reused_bytes, "written_bytes": copy.bytes - copy.reused_bytes,
         "verified": true, "issues": [], "removed": removed, "seconds": started.elapsed().as_secs_f64(),
@@ -386,22 +395,63 @@ pub fn restore_into(
 
 /// Restores the newest backup of `ns` into a scratch directory, opens it as a store (running crash recovery),
 /// compares the records with the manifest and removes it. The time it takes is a measured restore time for this size.
-pub fn restore_test(server: &Server, ns: &str) -> ApiResult<Value> {
-    let root = root(server)?;
-    let Some((name, path, manifest)) = list(&root, ns).map_err(ApiError::storage)?.pop() else {
-        return Err(ApiError::new(
+///
+/// With `remote`, the newest remote backup is downloaded first (its SHA-256 checked) and the time includes the
+/// download.
+pub fn restore_test(server: &Server, ns: &str, remote: bool) -> ApiResult<Value> {
+    let no_backup = || {
+        ApiError::new(
             StatusCode::CONFLICT,
             "no_backup",
             "the namespace has no backup to test",
-        ));
+        )
     };
+    if remote {
+        let target = server.remote.as_deref().ok_or_else(|| {
+            ApiError::new(
+                StatusCode::CONFLICT,
+                "remote_not_configured",
+                "start the server with --remote-backup",
+            )
+        })?;
+        let started = Instant::now();
+        let name = super::remote::list(target, ns)
+            .map_err(super::remote::remote_error)?
+            .pop()
+            .ok_or_else(no_backup)?;
+        let mut result = super::remote::with_download(server, target, ns, &name, |dir| {
+            let manifest: Value =
+                serde_json::from_slice(&fs::read(dir.join(MANIFEST)).map_err(ApiError::storage)?)
+                    .map_err(|error| ApiError::storage(std::io::Error::from(error)))?;
+            restore_test_from(server, ns, &name, dir, &manifest)
+        })?;
+        result["source"] = json!("remote");
+        result["restore_seconds"] = json!(started.elapsed().as_secs_f64());
+        return Ok(result);
+    }
+    let root = root(server)?;
+    let Some((name, path, manifest)) = list(&root, ns).map_err(ApiError::storage)?.pop() else {
+        return Err(no_backup());
+    };
+    let mut result = restore_test_from(server, ns, &name, &path, &manifest)?;
+    result["source"] = json!("local");
+    Ok(result)
+}
+
+fn restore_test_from(
+    server: &Server,
+    ns: &str,
+    name: &str,
+    path: &Path,
+    manifest: &Value,
+) -> ApiResult<Value> {
     let scratch = server.data.join("ops").join("restore-test");
     let _ = fs::remove_dir_all(&scratch);
     fs::create_dir_all(&scratch).map_err(ApiError::storage)?;
     let target = scratch.join("store");
     let started = Instant::now();
     let outcome = (|| {
-        restore_into(&path, &target, server.keys.as_deref(), &server.work_dir())?;
+        restore_into(path, &target, server.keys.as_deref(), &server.work_dir())?;
         let opened =
             store::Store::open(&target, server.storage_options).map_err(ApiError::storage)?;
         let snapshot = opened.catalog.read().expect("catalog lock").clone();
@@ -441,7 +491,43 @@ pub fn restore_test(server: &Server, ns: &str) -> ApiResult<Value> {
 ///
 /// With `keys`, segments and `STORE.json` are stored encrypted (`<name>.enc`); a segment counts as archived once its
 /// encrypted copy decrypts to the SHA-256 of the segment in the store.
+///
+/// With a remote target, the archived files are also uploaded (`<ns>/archive/...`), and a segment only counts as
+/// archived once every upload has succeeded.
 pub fn archive_segments(
+    archive: &Path,
+    ns: &str,
+    store_dir: &Path,
+    segments: &[std::sync::Arc<store::Segment>],
+    keys: Option<&crypt::Keyring>,
+    remote: Option<&super::remote::Target>,
+) -> std::io::Result<std::collections::HashSet<u64>> {
+    let done = archive_local(archive, ns, store_dir, segments, keys)?;
+    let Some(target) = remote else {
+        return Ok(done);
+    };
+    let dir = namespace_dir(archive, ns);
+    let suffix = if keys.is_some() { crypt::SUFFIX } else { "" };
+    let mut files = vec![format!("STORE.json{suffix}")];
+    for segment in segments.iter().filter(|segment| done.contains(&segment.id)) {
+        let name = segment
+            .path
+            .file_name()
+            .expect("segment file name")
+            .to_string_lossy();
+        files.push(format!("segments/{name}{suffix}"));
+    }
+    files.push("ARCHIVE.jsonl".into());
+    for file in files {
+        let local = dir.join(&file);
+        let sha256 = store::sha256_file(&local)?;
+        let mutable = !file.starts_with("segments/");
+        super::remote::upload_archived(target, ns, &local, &file, &sha256, mutable)?;
+    }
+    Ok(done)
+}
+
+fn archive_local(
     archive: &Path,
     ns: &str,
     store_dir: &Path,

@@ -7,7 +7,7 @@ use std::{
     path::PathBuf,
 };
 
-const USAGE: &str = "usage: latticelog-server [serve] --data <path> --tokens <path> [--listen <url>] [--cert <pfx>] [--backup-dir <path>] [--archive-dir <path>] [--encryption-key-file <path>] [--metrics-anonymous] [--replicate-to <url>] [--allow-insecure-http] [--max-readers 8]\n       latticelog-server hash-token <secret>\n       latticelog-server admin <command> ...   (latticelog-server admin help)\n       latticelog-server verify-backup <backup-dir> [--key-file <path>]\n       latticelog-server restore --backup <backup-dir> --data <data-dir> --ns <namespace> [--key-file <path>]\n       latticelog-server keygen <key-file> [--rotate]\n       latticelog-server decrypt --key-file <path> <encrypted-file> <output-file>\n(key files can also be given in LATTICELOG_ENCRYPTION_KEY_FILE)";
+const USAGE: &str = "usage: latticelog-server [serve] --data <path> --tokens <path> [--listen <url>] [--cert <pfx>] [--backup-dir <path>] [--archive-dir <path>] [--encryption-key-file <path>] [--remote-backup s3://bucket/prefix] [--metrics-anonymous] [--replicate-to <url>] [--allow-insecure-http] [--max-readers 8]\n       latticelog-server hash-token <secret>\n       latticelog-server admin <command> ...   (latticelog-server admin help)\n       latticelog-server verify-backup <backup-dir> [--key-file <path>]\n       latticelog-server restore --backup <backup-dir> --data <data-dir> --ns <namespace> [--key-file <path>]\n       latticelog-server restore --remote-backup s3://bucket/prefix --backup <name> [--from <namespace>] --data <data-dir> --ns <namespace> [--key-file <path>]\n       latticelog-server keygen <key-file> [--rotate]\n       latticelog-server decrypt --key-file <path> <encrypted-file> <output-file>\n       latticelog-server remote check [--create-bucket] | list <namespace>   [--remote-backup s3://bucket/prefix]\n(environment: LATTICELOG_ENCRYPTION_KEY_FILE; LATTICELOG_REMOTE_BACKUP, LATTICELOG_S3_ENDPOINT, LATTICELOG_S3_REGION,\n LATTICELOG_S3_PATH_STYLE, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN)";
 
 fn main() -> io::Result<()> {
     let mut args = env::args_os().skip(1).peekable();
@@ -39,6 +39,12 @@ fn main() -> io::Result<()> {
         }
         return server::admin_cli::verify_backup(&dir.ok_or_else(input)?, key.as_deref());
     }
+    if args.peek().is_some_and(|arg| arg == "remote") {
+        args.next();
+        return server::admin_cli::remote(
+            args.map(|arg| arg.to_string_lossy().into_owned()).collect(),
+        );
+    }
     if args.peek().is_some_and(|arg| arg == "keygen") {
         args.next();
         let (mut path, mut rotate) = (None, false);
@@ -66,8 +72,11 @@ fn main() -> io::Result<()> {
     if args.peek().is_some_and(|arg| arg == "restore") {
         args.next();
         let (mut backup, mut data, mut ns, mut key) = (None, None, None, key_file_env());
+        let (mut remote, mut from) = (None, None);
         while let Some(arg) = args.next() {
             match arg.to_str() {
+                Some("--remote-backup") => remote = Some(string_arg(&mut args)?),
+                Some("--from") => from = Some(string_arg(&mut args)?),
                 Some("--key-file") => key = Some(PathBuf::from(args.next().ok_or_else(input)?)),
                 Some("--backup") => backup = Some(PathBuf::from(args.next().ok_or_else(input)?)),
                 Some("--data") => data = Some(PathBuf::from(args.next().ok_or_else(input)?)),
@@ -75,11 +84,14 @@ fn main() -> io::Result<()> {
                 _ => return Err(input()),
             }
         }
+        let ns = ns.ok_or_else(input)?;
+        let from = from.unwrap_or_else(|| ns.clone());
         return server::admin_cli::restore(
             &backup.ok_or_else(input)?,
             &data.ok_or_else(input)?,
-            &ns.ok_or_else(input)?,
+            &ns,
             key.as_deref(),
+            remote.as_deref().map(|target| (target, from.as_str())),
         );
     }
     if args.peek().is_some_and(|arg| arg == "serve") {
@@ -99,6 +111,9 @@ fn main() -> io::Result<()> {
     let mut backup = env::var_os("LATTICELOG_BACKUP_DIR").map(PathBuf::from);
     let mut archive = env::var_os("LATTICELOG_ARCHIVE_DIR").map(PathBuf::from);
     let mut encryption_key = key_file_env();
+    let mut remote_backup = env::var("LATTICELOG_REMOTE_BACKUP")
+        .ok()
+        .filter(|value| !value.is_empty());
     let mut replica = env::var("LATTICELOG_REPLICATE_TO").ok();
     let mut options = RunOptions {
         allow_insecure_http: env::var("LATTICELOG_ALLOW_INSECURE_HTTP").as_deref() == Ok("1"),
@@ -116,6 +131,7 @@ fn main() -> io::Result<()> {
             Some("--stdin-shutdown") => options.stdin_shutdown = true,
             Some("--backup-dir") => backup = Some(PathBuf::from(args.next().ok_or_else(input)?)),
             Some("--archive-dir") => archive = Some(PathBuf::from(args.next().ok_or_else(input)?)),
+            Some("--remote-backup") => remote_backup = Some(string_arg(&mut args)?),
             Some("--encryption-key-file") => {
                 encryption_key = Some(PathBuf::from(args.next().ok_or_else(input)?))
             }
@@ -136,6 +152,7 @@ fn main() -> io::Result<()> {
     options.backup_dir = backup;
     options.archive_dir = archive;
     options.encryption_key_file = encryption_key;
+    options.remote_backup = remote_backup;
     if tls {
         options.certificate = Some((
             cert.ok_or_else(|| io::Error::other("HTTPS requires --cert or LATTICELOG_CERT"))?,

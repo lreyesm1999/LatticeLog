@@ -96,6 +96,7 @@ pub async fn whoami(State(server): Shared, headers: HeaderMap) -> ApiResult<Json
             "admin_api": true, "backups": server.backup_dir.is_some(), "archive": server.archive_dir.is_some(),
             "replication": !server.replication.json().is_empty(),
             "encryption_at_rest": false, "encrypted_backups": server.keys.is_some(),
+            "remote_backups": server.remote.is_some(),
             "object_storage": false, "cluster": false,
         },
     })))
@@ -267,6 +268,32 @@ pub struct NsQuery {
     confirm: Option<String>,
     from: Option<String>,
     backup: Option<String>,
+    /// `remote` for the remote copy of a backup (`--remote-backup`).
+    source: Option<String>,
+    /// Remote verification: download every object instead of checking sizes.
+    deep: Option<bool>,
+}
+
+fn remote_source(server: &Server, q: &NsQuery) -> ApiResult<Option<Arc<super::remote::Target>>> {
+    match q.source.as_deref() {
+        None | Some("local") => Ok(None),
+        Some("remote") => server.remote.clone().map(Some).ok_or_else(|| {
+            ApiError::new(
+                StatusCode::CONFLICT,
+                "remote_not_configured",
+                "start the server with --remote-backup",
+            )
+        }),
+        Some(_) => Err(ApiError::invalid("source must be local or remote")),
+    }
+}
+
+fn valid_backup_name(name: &str) -> ApiResult<()> {
+    if name.is_empty() || name.starts_with('.') || name.contains(['/', '\\']) || name.contains("..")
+    {
+        return Err(ApiError::invalid("invalid backup name"));
+    }
+    Ok(())
 }
 
 pub async fn get_namespace(
@@ -1217,6 +1244,7 @@ pub async fn overview(State(server): Shared, headers: HeaderMap) -> ApiResult<Js
             "storage": {
                 "hot": {"bytes": bytes, "disk_free": free, "disk_total": total},
                 "backups": server.backup_dir.is_some(), "archive": server.archive_dir.is_some(),
+                "remote": server.remote.as_ref().map(|target| target.describe()),
                 "encryption": {
                     "backups_and_archives": server.keys.is_some(),
                     "key_id": server.keys.as_ref().map(|keys| keys.active_id()),
@@ -1280,6 +1308,8 @@ fn check_options(kind: JobKind, options: &Value) -> ApiResult<()> {
     let allowed: &[&str] = match kind {
         JobKind::Retention => &["dry_run"],
         JobKind::Backup => &["keep"],
+        JobKind::VerifyBackups => &["deep"],
+        JobKind::RestoreTest => &["source"],
         JobKind::Compact => &["policy", "target_mb"],
         _ => &[],
     };
@@ -1584,29 +1614,46 @@ pub async fn list_backups(
     let (_, ns) = admin_namespace(&server, &headers, q.ns.as_deref())?;
     blocking(move || {
         let root = backups::root(&server)?;
-        let items: Vec<Value> = backups::list(&root, &ns)
-            .map_err(ApiError::storage)?
-            .into_iter()
-            .rev()
-            .map(|(name, _, manifest)| {
-                json!({
-                    "backup": name, "created": manifest["created"], "records": manifest["records"],
-                    "bytes": manifest["bytes"], "reused_bytes": manifest["reused_bytes"],
-                    "last_sequence": manifest["last_sequence"], "segments": manifest["segments"].as_array().map(Vec::len),
-                    "manifest": manifest.is_object(), "key_id": manifest["encryption"]["key_id"],
-                })
+        let remote: Option<Vec<String>> = match server.remote.as_deref() {
+            Some(target) => Some(
+                super::remote::list(target, &ns).map_err(super::remote::remote_error)?,
+            ),
+            None => None,
+        };
+        let describe = |name: &str, manifest: &Value, local: bool| {
+            json!({
+                "backup": name, "created": manifest["created"], "records": manifest["records"],
+                "bytes": manifest["bytes"], "reused_bytes": manifest["reused_bytes"],
+                "last_sequence": manifest["last_sequence"], "segments": manifest["segments"].as_array().map(Vec::len),
+                "manifest": manifest.is_object(), "key_id": manifest["encryption"]["key_id"],
+                "local": local, "remote": remote.as_ref().map(|names| names.iter().any(|n| n == name)),
             })
+        };
+        let local = backups::list(&root, &ns).map_err(ApiError::storage)?;
+        let mut items: Vec<(String, Value)> = local
+            .iter()
+            .map(|(name, _, manifest)| (name.clone(), describe(name, manifest, true)))
             .collect();
-        Ok(Json(json!({"namespace": ns, "backups": items})))
+        if let (Some(target), Some(names)) = (server.remote.as_deref(), &remote) {
+            for name in names.iter().filter(|name| !local.iter().any(|(n, ..)| n == *name)) {
+                let manifest: Value = target
+                    .s3
+                    .get_bytes(&target.s3.key(&format!("{}/backups/{name}/BACKUP.json", ns.replace('/', "~"))))
+                    .ok()
+                    .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+                    .unwrap_or(Value::Null);
+                items.push((name.clone(), describe(name, &manifest, false)));
+            }
+        }
+        items.sort_by(|a, b| b.0.cmp(&a.0));
+        let items: Vec<Value> = items.into_iter().map(|(_, item)| item).collect();
+        Ok(Json(json!({"namespace": ns, "backups": items, "remote": server.remote.as_ref().map(|t| t.s3.target())})))
     })
     .await
 }
 
 fn backup_path(server: &Server, ns: &str, name: &str) -> ApiResult<PathBuf> {
-    if name.is_empty() || name.starts_with('.') || name.contains(['/', '\\']) || name.contains("..")
-    {
-        return Err(ApiError::invalid("invalid backup name"));
-    }
+    valid_backup_name(name)?;
     let path = backups::namespace_dir(&backups::root(server)?, ns).join(name);
     if !backups::is_backup(&path) {
         return Err(not_found("backup_not_found", "backup not found"));
@@ -1621,10 +1668,23 @@ pub async fn verify_backup(
 ) -> ApiResult<Json<Value>> {
     let (token, ns) = admin_namespace(&server, &headers, q.ns.as_deref())?;
     let name = q.backup.clone().unwrap_or_default();
+    let remote = remote_source(&server, &q)?;
+    let deep = q.deep.unwrap_or(false);
     blocking(move || {
-        let path = backup_path(&server, &ns, &name)?;
-        let mut result = backups::verify(&path, server.keys.as_deref(), &server.work_dir())
-            .map_err(ApiError::storage)?;
+        let mut result = if let Some(target) = remote {
+            valid_backup_name(&name)?;
+            super::remote::verify(&target, &ns, &name, deep).map_err(|error| {
+                if error.kind() == std::io::ErrorKind::NotFound {
+                    not_found("backup_not_found", &error.to_string())
+                } else {
+                    super::remote::remote_error(error)
+                }
+            })?
+        } else {
+            let path = backup_path(&server, &ns, &name)?;
+            backups::verify(&path, server.keys.as_deref(), &server.work_dir())
+                .map_err(ApiError::storage)?
+        };
         result["namespace"] = json!(ns);
         result["backup"] = json!(name);
         server.audit.action(
@@ -1651,17 +1711,30 @@ pub async fn restore_backup(
         .namespace(Some(q.from.as_deref().unwrap_or(&ns)))?
         .to_owned();
     let name = q.backup.clone().unwrap_or_default();
+    let remote = remote_source(&server, &q)?;
     blocking(move || {
-        let path = backup_path(&server, &from, &name)?;
+        let path = match &remote {
+            Some(_) => {
+                valid_backup_name(&name)?;
+                PathBuf::new()
+            }
+            None => backup_path(&server, &from, &name)?,
+        };
         if server.control.read().namespaces.get(&ns).is_some_and(|config| config.state != NamespaceState::Active) {
             return Err(conflict("invalid_state", "the namespace is deleted or disabled; purge or recover it first, or restore under another name"));
         }
-        let mut result = backups::restore_into(
-            &path,
-            &server.store_path(&ns),
-            server.keys.as_deref(),
-            &server.work_dir(),
-        )?;
+        let restore = |path: &std::path::Path| {
+            backups::restore_into(
+                path,
+                &server.store_path(&ns),
+                server.keys.as_deref(),
+                &server.work_dir(),
+            )
+        };
+        let mut result = match &remote {
+            Some(target) => super::remote::with_download(&server, target, &from, &name, restore)?,
+            None => restore(&path)?,
+        };
         server.open(&ns, false)?;
         server.control.update(|state| {
             let config = state.namespaces.entry(ns.clone()).or_default();
@@ -1670,7 +1743,7 @@ pub async fn restore_backup(
             }
             Ok::<_, std::io::Error>(())
         })?;
-        server.audit.action(&token, "backup.restore", &name, Some(&ns), json!({"from": from}));
+        server.audit.action(&token, "backup.restore", &name, Some(&ns), json!({"from": from, "source": if remote.is_some() { "remote" } else { "local" }}));
         result["namespace"] = json!(ns);
         result["backup"] = json!(name);
         result["from"] = json!(from);

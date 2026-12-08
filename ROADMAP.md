@@ -42,11 +42,11 @@ Statuses: PASS · CONDITIONAL (gate met with explicit open items) · NOT PASSED 
 | P17 | Query server and multi-tenancy | CONDITIONAL (online admin, retention, Docker image built and smoke-tested in CI; managed namespaces with lifecycle and quotas since the enterprise foundation; other hardware pending) |
 | P18 | Security, privacy and auditability | NOT PASSED (audit, erasure, brake, headers, managed hashed tokens with expiry, rotation and no escalation, legal hold, encrypted backups and archives; no encryption of live data or pentest) |
 | P19 | Horizontal scalability and replication | NOT PASSED (async replica + manual failover; no cluster) |
-| P20 | Tiered storage and object storage | NOT STARTED |
+| P20 | Tiered storage and object storage | NOT STARTED (backups and retention archives can be copied to S3-compatible storage; queries do not read from it) |
 | P21 | SDKs in other languages | CONDITIONAL (Python, Rust, TypeScript/Node.js and PHP; Java/Go out of scope for now) |
 | P22 | Read-only MCP adapter | CONDITIONAL |
 | P23 | Web console | CONDITIONAL (minimal, secure console; browser tests of the main flows in `tests/console`; no user testing) |
-| P24 | Operations, SRE, backup and DR | CONDITIONAL (metrics, verified incremental backups, scheduled jobs with retries and restore tests, runbooks; no remote destinations or real drills) |
+| P24 | Operations, SRE, backup and DR | CONDITIONAL (metrics, verified incremental backups, scheduled jobs with retries and restore tests, runbooks, remote copies on S3-compatible storage tested against SeaweedFS; no real drills) |
 | P25 | Commercial product, licensing and SaaS | N/A (decision: free project under the MIT license; `docs/product/commercial-decisions.md`) |
 | P26 | Quality, chaos and internal certification | NOT PASSED (practices in place; stable hardware missing) |
 | P27 | Launch, documentation and support | CONDITIONAL (public repository under MIT; packages not published) |

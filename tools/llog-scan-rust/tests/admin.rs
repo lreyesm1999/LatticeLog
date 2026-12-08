@@ -55,6 +55,10 @@ impl Server {
     }
 
     fn start_with(root: &Path, extra: &[&std::ffi::OsStr]) -> Self {
+        Self::start_env(root, extra, &[])
+    }
+
+    fn start_env(root: &Path, extra: &[&std::ffi::OsStr], envs: &[(&str, String)]) -> Self {
         let tokens = root.join("tokens.json");
         if !tokens.exists() {
             let file = json!({"tokens": [
@@ -75,6 +79,7 @@ impl Server {
             .arg(root.join("archive"))
             .args(["--listen", "http://127.0.0.1:0", "--stdin-shutdown"])
             .args(extra)
+            .envs(envs.iter().map(|(name, value)| (name, value)))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -1035,4 +1040,473 @@ fn backups_and_archives_are_encrypted_and_survive_key_rotation() {
             .contains("authentication failed"),
         "{checked}"
     );
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Remote backups on S3-compatible storage. These run only with `LATTICELOG_TEST_S3` (the S3 endpoint),
+// `LATTICELOG_TEST_S3_FILER` (a SeaweedFS filer on the same storage, used to damage objects behind the server's
+// back), `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`; see `tests/s3/README.md`.
+
+struct S3Lab {
+    endpoint: String,
+    filer: String,
+    access_key: String,
+    secret_key: String,
+    bucket: &'static str,
+    prefix: String,
+}
+
+impl S3Lab {
+    fn from_env(name: &str) -> Option<Self> {
+        let var = |key: &str| std::env::var(key).ok().filter(|value| !value.is_empty());
+        let Some(endpoint) = var("LATTICELOG_TEST_S3") else {
+            eprintln!("skipped: LATTICELOG_TEST_S3 is not set");
+            return None;
+        };
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        Some(Self {
+            endpoint,
+            filer: var("LATTICELOG_TEST_S3_FILER").expect("LATTICELOG_TEST_S3_FILER"),
+            access_key: var("AWS_ACCESS_KEY_ID").expect("AWS_ACCESS_KEY_ID"),
+            secret_key: var("AWS_SECRET_ACCESS_KEY").expect("AWS_SECRET_ACCESS_KEY"),
+            bucket: "latticelog-tests",
+            prefix: format!("{name}-{}-{nanos}", std::process::id()),
+        })
+    }
+
+    fn target(&self) -> String {
+        format!("s3://{}/{}", self.bucket, self.prefix)
+    }
+
+    /// The environment that points the server at the lab, with `secret` as the secret key.
+    fn env(&self, secret: &str) -> Vec<(&'static str, String)> {
+        vec![
+            ("LATTICELOG_S3_ENDPOINT", self.endpoint.clone()),
+            ("LATTICELOG_S3_REGION", "us-east-1".into()),
+            ("AWS_ACCESS_KEY_ID", self.access_key.clone()),
+            ("AWS_SECRET_ACCESS_KEY", secret.into()),
+            ("LATTICELOG_S3_SWEEP_GRACE", "1s".into()),
+        ]
+    }
+
+    /// Runs `latticelog-server` with the lab's environment.
+    fn command(&self, args: &[&std::ffi::OsStr]) -> (bool, Value, String) {
+        let output = Command::new(env!("CARGO_BIN_EXE_latticelog-server"))
+            .args(args)
+            .envs(self.env(&self.secret_key))
+            .env_remove("LATTICELOG_ENCRYPTION_KEY_FILE")
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&output.stdout);
+        (
+            output.status.success(),
+            serde_json::from_str(&text).unwrap_or(Value::Null),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )
+    }
+
+    /// A request to the filer for `key` under the lab's prefix; returns the status and body.
+    fn filer(&self, method: &str, key: &str, body: &[u8]) -> (u16, Vec<u8>) {
+        let host = self
+            .filer
+            .trim_start_matches("http://")
+            .trim_end_matches('/');
+        let mut stream = TcpStream::connect(host).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(30)))
+            .unwrap();
+        let head = format!(
+            "{method} /buckets/{}/{}/{key} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
+            self.bucket,
+            self.prefix,
+            body.len()
+        );
+        stream.write_all(head.as_bytes()).unwrap();
+        stream.write_all(body).unwrap();
+        let mut reply = Vec::new();
+        stream.read_to_end(&mut reply).unwrap();
+        let split = reply
+            .windows(4)
+            .position(|window| window == b"\r\n\r\n")
+            .unwrap();
+        let head = String::from_utf8_lossy(&reply[..split]).into_owned();
+        let status = head.split(' ').nth(1).unwrap().parse().unwrap();
+        let mut body = reply[split + 4..].to_vec();
+        if head
+            .to_ascii_lowercase()
+            .contains("transfer-encoding: chunked")
+        {
+            body = unchunk(&body);
+        }
+        (status, body)
+    }
+}
+
+fn unchunk(mut data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    loop {
+        let line = data.windows(2).position(|w| w == b"\r\n").unwrap();
+        let size =
+            usize::from_str_radix(std::str::from_utf8(&data[..line]).unwrap().trim(), 16).unwrap();
+        if size == 0 {
+            return out;
+        }
+        out.extend(&data[line + 2..line + 2 + size]);
+        data = &data[line + 4 + size..];
+    }
+}
+
+#[test]
+fn backups_are_copied_to_s3_restored_from_it_and_repaired() {
+    use std::ffi::OsStr;
+    let Some(lab) = S3Lab::from_env("backups") else {
+        return;
+    };
+    let target = lab.target();
+    let (ok, checked, error) = lab.command(&[
+        OsStr::new("remote"),
+        OsStr::new("check"),
+        OsStr::new("--create-bucket"),
+        OsStr::new("--remote-backup"),
+        OsStr::new(&target),
+    ]);
+    assert!(ok && checked["ok"] == true, "{checked} {error}");
+
+    let dir = Dir::new("remote");
+    let remote = [OsStr::new("--remote-backup"), OsStr::new(&target)];
+    let good = lab.env(&lab.secret_key);
+    let ns = "acme/shop";
+    let stored = "acme~shop";
+    let server = Server::start_env(&dir.0, &remote, &good);
+    assert_eq!(
+        server.ok("GET", "/v1/admin/overview", None)["storage"]["remote"]["target"],
+        target.as_str()
+    );
+    assert_eq!(server.ingest(ROOT, ns, 1, 1, 50).0, 200);
+    server.stop();
+    let server = Server::start_env(&dir.0, &remote, &good);
+    assert_eq!(server.ingest(ROOT, ns, 1, 51, 50).0, 200);
+    let job = server.ok(
+        "POST",
+        "/v1/admin/jobs",
+        Some(json!({"kind": "backup", "namespace": ns, "options": {"keep": 3}})),
+    );
+    let job = job["id"].as_str().unwrap().to_owned();
+
+    // The first backup uploads everything; the second reuses the sealed segment already there.
+    let run = server.run_job(&job);
+    assert_eq!(run["state"], "succeeded", "{run}");
+    let first = run["result"]["namespaces"][0].clone();
+    let b1 = first["backup"].as_str().unwrap().to_owned();
+    assert_eq!(first["remote"]["uploaded"], json!([b1]), "{run}");
+    assert!(first["remote"]["uploaded_bytes"].as_u64().unwrap() > 0);
+    let run = server.run_job(&job);
+    let second = run["result"]["namespaces"][0].clone();
+    let b2 = second["backup"].as_str().unwrap().to_owned();
+    assert_eq!(second["remote"]["uploaded"], json!([b2]), "{run}");
+    assert!(
+        second["remote"]["reused_bytes"].as_u64().unwrap() > 0,
+        "the sealed segment is stored once: {run}"
+    );
+    let listed = server.ok("GET", &format!("/v1/admin/backups?ns={ns}"), None);
+    let backups = listed["backups"].as_array().unwrap();
+    assert_eq!(backups.len(), 2, "{listed}");
+    assert!(
+        backups
+            .iter()
+            .all(|b| b["local"] == true && b["remote"] == true),
+        "{listed}"
+    );
+    let (ok, remote_list, error) = lab.command(&[
+        OsStr::new("remote"),
+        OsStr::new("list"),
+        OsStr::new(ns),
+        OsStr::new("--remote-backup"),
+        OsStr::new(&target),
+    ]);
+    assert!(
+        ok && remote_list["backups"] == json!([b1, b2]),
+        "{remote_list} {error}"
+    );
+
+    // Verified remotely (sizes, then every SHA-256), restored from the remote through the API and offline, and
+    // restore-tested from it.
+    let verify = |server: &Server, name: &str, deep: bool| {
+        server.ok(
+            "POST",
+            &format!("/v1/admin/backups/verify?ns={ns}&backup={name}&source=remote&deep={deep}"),
+            None,
+        )
+    };
+    let checked = verify(&server, &b2, true);
+    assert!(
+        checked["ok"] == true && checked["deep"] == true,
+        "{checked}"
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_latticelog-server"))
+        .args([
+            "admin", "backups", "verify", ns, &b2, "--remote", "--deep", "--server",
+        ])
+        .arg(format!("http://{}", server.address))
+        .env("LATTICELOG_ADMIN_TOKEN", ROOT)
+        .output()
+        .unwrap();
+    let shown: Value = serde_json::from_slice(&output.stdout).unwrap_or(Value::Null);
+    assert!(shown["ok"] == true && shown["deep"] == true, "{output:?}");
+    let restored = server.ok(
+        "POST",
+        &format!(
+            "/v1/admin/namespace/restore?ns=shop-copy&from={ns}&backup={b2}&confirm=shop-copy&source=remote"
+        ),
+        None,
+    );
+    assert_eq!(restored["records"], 100, "{restored}");
+    assert_eq!(server.records("shop-copy"), 100);
+    let offline = dir.0.join("offline");
+    let (ok, done, error) = lab.command(&[
+        OsStr::new("restore"),
+        OsStr::new("--remote-backup"),
+        OsStr::new(&target),
+        OsStr::new("--backup"),
+        OsStr::new(&b2),
+        OsStr::new("--from"),
+        OsStr::new(ns),
+        OsStr::new("--data"),
+        offline.as_os_str(),
+        OsStr::new("--ns"),
+        OsStr::new("recovered"),
+    ]);
+    assert!(ok && done["records"] == 100, "{done} {error}");
+    let test_job = server.ok(
+        "POST",
+        "/v1/admin/jobs",
+        Some(json!({"kind": "restore_test", "namespace": ns, "options": {"source": "remote"}})),
+    );
+    let run = server.run_job(test_job["id"].as_str().unwrap());
+    assert_eq!(run["state"], "succeeded", "{run}");
+    assert_eq!(run["result"]["namespaces"][0]["source"], "remote", "{run}");
+
+    // Damage behind the server's back. An object overwritten with the same size passes the size check, fails the
+    // deep one and is refused by a restore; a deleted one fails both.
+    let (status, files) = lab.filer("GET", &format!("{stored}/backups/{b2}/FILES.json"), b"");
+    assert_eq!(status, 200);
+    let files: Value = serde_json::from_slice(&files).unwrap();
+    let segment = files["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|file| file["path"].as_str().unwrap().starts_with("segments/"))
+        .unwrap()
+        .clone();
+    let object = format!("{stored}/objects/{}", segment["sha256"].as_str().unwrap());
+    let (status, mut bytes) = lab.filer("GET", &object, b"");
+    assert_eq!(status, 200);
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 0x01;
+    assert_eq!(lab.filer("PUT", &object, &bytes).0, 201);
+    assert_eq!(
+        verify(&server, &b2, false)["ok"],
+        true,
+        "a size check cannot see it"
+    );
+    let checked = verify(&server, &b2, true);
+    assert_eq!(checked["ok"], false, "{checked}");
+    assert!(
+        checked["issues"].to_string().contains("SHA-256 differs"),
+        "{checked}"
+    );
+    let (status, refused) = server.call(
+        "POST",
+        &format!("/v1/admin/namespace/restore?ns=shop-bad&from={ns}&backup={b2}&confirm=shop-bad&source=remote"),
+        ROOT,
+        None,
+    );
+    assert_eq!(status, 502, "{refused}");
+    assert!(
+        refused["message"]
+            .as_str()
+            .unwrap()
+            .contains("does not match its SHA-256"),
+        "{refused}"
+    );
+    let (status, _) = server.call("GET", "/v1/admin/namespace?ns=shop-bad", ROOT, None);
+    assert_eq!(status, 404, "a refused restore leaves nothing behind");
+    assert_eq!(lab.filer("DELETE", &object, b"").0, 204);
+    let checked = verify(&server, &b2, false);
+    assert!(
+        checked["ok"] == false
+            && checked["issues"]
+                .to_string()
+                .contains("missing on the remote"),
+        "{checked}"
+    );
+    let verify_job = server.ok(
+        "POST",
+        "/v1/admin/jobs",
+        Some(json!({"kind": "verify_backups", "namespace": ns})),
+    );
+    let run = server.run_job(verify_job["id"].as_str().unwrap());
+    assert_eq!(
+        run["state"], "failed",
+        "the scheduled check reports it: {run}"
+    );
+
+    // The next backup uploads the missing object again (objects are shared), which repairs the older backup too.
+    // A backup whose manifest was removed remotely is incomplete, is no longer listed, and is uploaded again.
+    assert_eq!(server.ingest(ROOT, ns, 1, 101, 10).0, 200);
+    let run = server.run_job(&job);
+    let third = run["result"]["namespaces"][0].clone();
+    let b3 = third["backup"].as_str().unwrap().to_owned();
+    assert_eq!(third["remote"]["uploaded"], json!([b3]), "{run}");
+    assert_eq!(verify(&server, &b2, false)["ok"], true);
+    assert_eq!(
+        lab.filer("DELETE", &format!("{stored}/backups/{b3}/BACKUP.json"), b"")
+            .0,
+        204
+    );
+    let listed = server.ok("GET", &format!("/v1/admin/backups?ns={ns}"), None);
+    let entry = listed["backups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["backup"] == b3.as_str())
+        .unwrap()
+        .clone();
+    assert_eq!(entry["remote"], false, "{listed}");
+
+    // Wrong credentials: the local backup is complete, the job fails without showing a secret, and the next run
+    // with the right ones uploads what was missed.
+    server.stop();
+    let wrong = "wrong-secret-for-the-test";
+    let server = Server::start_env(&dir.0, &remote, &lab.env(wrong));
+    let run = server.run_job(&job);
+    assert_eq!(run["state"], "failed", "{run}");
+    let failure = run["error"]["namespaces"][0]["error"].clone();
+    assert_eq!(failure["error"], "remote_backup_failed", "{run}");
+    let b4 = failure["local_backup"].as_str().unwrap().to_owned();
+    assert!(
+        dir.0
+            .join("backups/acme~shop")
+            .join(&b4)
+            .join("BACKUP.json")
+            .exists()
+    );
+    let text = run.to_string();
+    assert!(
+        !text.contains(wrong) && !text.contains(&lab.secret_key),
+        "{text}"
+    );
+    server.stop();
+    // Past the grace period (1 s here; S3 times have a resolution of one second), so the sweep can act.
+    thread::sleep(Duration::from_millis(2500));
+    let server = Server::start_env(&dir.0, &remote, &good);
+    let run = server.run_job(&job);
+    assert_eq!(run["state"], "succeeded", "{run}");
+    let fifth = run["result"]["namespaces"][0].clone();
+    let b5 = fifth["backup"].as_str().unwrap().to_owned();
+    let uploaded = fifth["remote"]["uploaded"].as_array().unwrap();
+    assert!(
+        uploaded.contains(&json!(b3))
+            && uploaded.contains(&json!(b4))
+            && uploaded.contains(&json!(b5)),
+        "the missed backups are caught up: {run}"
+    );
+
+    // keep 3 prunes the remote copy too, and objects only the pruned backups used are swept after the grace period.
+    assert_eq!(fifth["remote"]["remote_backups"], 3, "{run}");
+    let pruned = fifth["remote"]["pruned"].as_array().unwrap();
+    assert!(
+        pruned.contains(&json!(b1)) && pruned.contains(&json!(b2)),
+        "{run}"
+    );
+    assert!(
+        fifth["remote"]["swept_objects"].as_u64().unwrap() > 0,
+        "{run}"
+    );
+    let (status, _) = lab.filer("GET", &format!("{stored}/backups/{b1}/FILES.json"), b"");
+    assert_eq!(status, 404);
+    for name in [&b3, &b4, &b5] {
+        let checked = verify(&server, name, true);
+        assert_eq!(checked["ok"], true, "{name}: {checked}");
+    }
+
+    // Retention archives are uploaded too.
+    server.ok(
+        "PATCH",
+        &format!("/v1/admin/namespace?ns={ns}"),
+        Some(json!({"retention": {"max_age": "30d", "archive": true}})),
+    );
+    let applied = server.ok("POST", &format!("/v1/admin/retention?ns={ns}"), None);
+    assert!(applied["records"].as_u64().unwrap() > 0, "{applied}");
+    let local_log = fs::read(dir.0.join("archive/acme~shop/ARCHIVE.jsonl")).unwrap();
+    let (status, remote_log) = lab.filer("GET", &format!("{stored}/archive/ARCHIVE.jsonl"), b"");
+    assert_eq!(status, 200);
+    assert_eq!(remote_log, local_log);
+    let line: Value =
+        serde_json::from_slice(local_log.split(|b| *b == b'\n').next().unwrap()).unwrap();
+    let (status, segment) = lab.filer(
+        "GET",
+        &format!(
+            "{stored}/archive/segments/{}",
+            line["file"].as_str().unwrap()
+        ),
+        b"",
+    );
+    assert_eq!(status, 200);
+    assert!(!segment.is_empty());
+}
+
+#[cfg(feature = "encryption")]
+#[test]
+fn remote_copies_of_encrypted_backups_are_ciphertext() {
+    use std::ffi::OsStr;
+    let Some(lab) = S3Lab::from_env("encrypted") else {
+        return;
+    };
+    let target = lab.target();
+    let dir = Dir::new("remote-encrypted");
+    let key = dir.0.join("backup.key");
+    let (ok, created, error) = lab.command(&[OsStr::new("keygen"), key.as_os_str()]);
+    assert!(ok, "{created} {error}");
+    let args = [
+        OsStr::new("--remote-backup"),
+        OsStr::new(&target),
+        OsStr::new("--encryption-key-file"),
+        key.as_os_str(),
+    ];
+    let server = Server::start_env(&dir.0, &args, &lab.env(&lab.secret_key));
+    assert_eq!(server.ingest(ROOT, "vault", 1, 1, 40).0, 200);
+    let made = server.ok("POST", "/v1/admin/backup?ns=vault", None);
+    let name = made["backup"].as_str().unwrap().to_owned();
+    assert_eq!(made["remote"]["uploaded"], json!([name]), "{made}");
+    let (status, files) = lab.filer("GET", &format!("vault/backups/{name}/FILES.json"), b"");
+    assert_eq!(status, 200);
+    let files: Value = serde_json::from_slice(&files).unwrap();
+    for file in files["files"].as_array().unwrap() {
+        let path = file["path"].as_str().unwrap();
+        assert!(path.ends_with(".enc"), "{path}");
+        let (status, bytes) = lab.filer(
+            "GET",
+            &format!("vault/objects/{}", file["sha256"].as_str().unwrap()),
+            b"",
+        );
+        assert_eq!(status, 200);
+        assert_eq!(&bytes[..8], b"LLENC\x00\x01\x00", "{path}");
+        assert!(!String::from_utf8_lossy(&bytes).contains("order"), "{path}");
+    }
+    let restored = server.ok(
+        "POST",
+        &format!("/v1/admin/namespace/restore?ns=vault-copy&from=vault&backup={name}&confirm=vault-copy&source=remote"),
+        None,
+    );
+    assert_eq!(restored["records"], 40, "{restored}");
+    let checked = server.ok(
+        "POST",
+        &format!("/v1/admin/backups/verify?ns=vault&backup={name}&source=remote&deep=true"),
+        None,
+    );
+    assert_eq!(checked["ok"], true, "{checked}");
 }

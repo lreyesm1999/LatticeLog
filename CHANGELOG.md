@@ -49,6 +49,26 @@ behaves as before. The only new dependencies are the optional `chacha20poly1305`
   authenticated and every segment read back. Restoring without the key is refused (`encryption_key_missing`).
 - The container image and CI builds include the feature; live data is not encrypted (use disk encryption).
 
+### Server: remote copies on S3-compatible storage
+
+- `--remote-backup s3://bucket/prefix` (or `LATTICELOG_REMOTE_BACKUP`) copies every backup, after it is verified
+  locally, and every retention archive to S3 or a compatible store (ADR-0016). Our own AWS Signature Version 4 client
+  on the existing `ureq`, `hmac` and `sha2` crates: no AWS SDK, no new dependency. Credentials and endpoint come from
+  the environment (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `LATTICELOG_S3_ENDPOINT`,
+  `LATTICELOG_S3_REGION`, `LATTICELOG_S3_PATH_STYLE`) and never appear in responses, errors or the audit log.
+- Files are stored once by SHA-256, so a sealed segment shared by many backups is uploaded once; each backup's
+  manifest is uploaded last and marks it complete. A failed upload fails the backup with `remote_backup_failed`
+  (naming the complete local backup) and is caught up by the next backup.
+- `keep` applies to the remote copies; objects no backup uses are deleted after a grace period
+  (`LATTICELOG_S3_SWEEP_GRACE`, default 24 h).
+- Verification of remote copies (`source=remote`, sizes; `deep=true`, every SHA-256), restore from the remote
+  (`source=remote`; offline `latticelog-server restore --remote-backup … --backup <name>`), and restore drills from the
+  remote (`restore_test` with `source: remote`). `latticelog-server remote check [--create-bucket]` and
+  `remote list <ns>` check a target. `admin backups verify|restore --remote [--deep]` and jobs with `--remote`/`--deep`.
+- Integration tests against SeaweedFS with signatures enforced, including objects overwritten or deleted behind the
+  server's back, a removed remote manifest, wrong credentials and the sweep (`tests/s3/`). Other providers were not
+  tested.
+
 ### Console: Admin tab
 
 - Shown only to admin tokens: overview, namespaces, access (tokens and audit), storage, retention, backup and

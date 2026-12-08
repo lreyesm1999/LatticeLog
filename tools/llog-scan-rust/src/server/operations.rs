@@ -506,8 +506,14 @@ fn execute(server: &Server, job: &Job, cancel: &AtomicBool) -> Result<Value, Val
                 let keep = job.options["keep"].as_u64().map(|keep| keep as usize);
                 with_admin_lock(server, &ns, |_| backups::create(server, &ns, keep))
             }
-            JobKind::VerifyBackups => verify_backups(server, &ns),
-            JobKind::RestoreTest => backups::restore_test(server, &ns),
+            JobKind::VerifyBackups => {
+                verify_backups(server, &ns, job.options["deep"].as_bool().unwrap_or(false))
+            }
+            JobKind::RestoreTest => backups::restore_test(
+                server,
+                &ns,
+                job.options["source"].as_str() == Some("remote"),
+            ),
             JobKind::Compact => compact(
                 server,
                 &ns,
@@ -629,6 +635,7 @@ pub fn retention(
                     &server.store_path(ns),
                     &segments,
                     server.keys.as_deref(),
+                    server.remote.as_deref(),
                 )
                 .map_err(ApiError::storage)?,
             );
@@ -668,7 +675,9 @@ pub fn verify(server: &Server, ns: &str) -> ApiResult<Value> {
     }
 }
 
-fn verify_backups(server: &Server, ns: &str) -> ApiResult<Value> {
+/// Verifies every local backup of `ns` and, with a remote target, every remote one (object sizes; with `deep`, a
+/// download of every object to compare its SHA-256).
+fn verify_backups(server: &Server, ns: &str, deep: bool) -> ApiResult<Value> {
     let root = backups::root(server)?;
     let mut checked = Vec::new();
     let mut bad = 0;
@@ -678,7 +687,17 @@ fn verify_backups(server: &Server, ns: &str) -> ApiResult<Value> {
         bad += usize::from(!result["ok"].as_bool().unwrap_or(false));
         checked.push(json!({"backup": name, "ok": result["ok"], "records": result["records"], "issues": result["issues"]}));
     }
-    let result = json!({"namespace": ns, "backups": checked});
+    let mut remote_checked = Vec::new();
+    if let Some(target) = server.remote.as_deref() {
+        let names = super::remote::list(target, ns).map_err(super::remote::remote_error)?;
+        for name in names {
+            let result = super::remote::verify(target, ns, &name, deep)
+                .map_err(super::remote::remote_error)?;
+            bad += usize::from(!result["ok"].as_bool().unwrap_or(false));
+            remote_checked.push(result);
+        }
+    }
+    let result = json!({"namespace": ns, "backups": checked, "remote_backups": remote_checked});
     if bad == 0 {
         Ok(result)
     } else {

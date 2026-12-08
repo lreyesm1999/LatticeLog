@@ -16,6 +16,7 @@ This guide covers namespaces, tokens, retention, backups and scheduled jobs. The
 | `--backup-dir` | one directory per backup, `BACKUP.json` manifest | backups |
 | `--archive-dir` | segments archived by retention, `ARCHIVE.jsonl` | retention with `archive` |
 | `--encryption-key-file` | keys that encrypt backups and archives (optional) | `latticelog-server keygen` |
+| `--remote-backup s3://…` | remote copies of backups and archives (optional) | backups, retention with `archive` |
 | `data/ops/work` | scratch space for verification and the active segment's copy | backups, verification |
 
 If `control.json` does not parse, the server refuses to start rather than run with an empty configuration. Restore it
@@ -103,8 +104,9 @@ latticelog-server admin backups restore shop/prod/orders-restored <backup> --fro
 - `BACKUP.json` records size, records and SHA-256 per file. `verify` recomputes all of it.
 - Restore never overwrites: it restores into a namespace that does not exist. Offline, with the server stopped:
   `latticelog-server verify-backup <dir>` and `latticelog-server restore --backup <dir> --data <data> --ns <ns>`.
-- **Not available**: remote destinations (S3) and bandwidth limits. Copy the backup directory off the machine with
-  your own tools (`rsync`, `rclone`); a hard-linked file copied elsewhere becomes an ordinary file, which is fine.
+- Copies off the machine: see *Remote copies on S3-compatible storage* below, or copy the backup directory with your
+  own tools (`rsync`, `rclone`); a hard-linked file copied elsewhere becomes an ordinary file, which is fine.
+- **Not available**: bandwidth limits for backups and uploads.
 
 ### Encrypted backups and archives
 
@@ -133,6 +135,41 @@ latticelog-server serve --data /var/lib/latticelog --tokens tokens.json --backup
 - On Unix the key file must be readable by its owner only, or the server refuses to start.
 - **Not encrypted**: the data directory itself (segments, indexes, `control.json`). Use disk encryption (LUKS,
   BitLocker, encrypted cloud volumes) for it.
+
+### Remote copies on S3-compatible storage
+
+With `--remote-backup s3://bucket/prefix`, every backup is also copied to S3 or a compatible store, and so are
+retention archives (ADR-0016). The local backup stays the primary copy: it is made and verified first.
+
+```sh
+export LATTICELOG_S3_ENDPOINT=https://s3.example.internal    # omit for AWS S3 (virtual-hosted addressing)
+export AWS_ACCESS_KEY_ID=… AWS_SECRET_ACCESS_KEY=…            # environment only, never arguments
+latticelog-server remote check --remote-backup s3://backups/latticelog     # writes, reads and deletes a probe
+latticelog-server serve … --backup-dir /backups --remote-backup s3://backups/latticelog
+```
+
+- **What is uploaded**: after each backup, every local backup of the namespace that is not complete remotely. Files are
+  stored once by SHA-256 (`<ns>/objects/<sha256>`), so a sealed segment shared by many backups is uploaded once. The
+  manifest goes last; a backup without it is incomplete and nobody restores it.
+- **Failures**: if the upload fails (network, credentials, permissions), the backup request or job fails with
+  `remote_backup_failed` and names the local backup, which is complete. The job's retries, or the next backup, upload
+  what was missed. Error messages carry the S3 error code, never the credentials.
+- **Encryption**: with `--encryption-key-file` the uploaded files are the encrypted ones; the storage provider sees
+  ciphertext, the manifest (names, counts, sizes, hashes) and the key ID. Without it, the provider can read your logs.
+- **Retention of remote copies**: the backup job's `keep` applies to both copies. Objects that no remaining backup uses
+  are deleted once older than `LATTICELOG_S3_SWEEP_GRACE` (default `24h`). One server writes to a namespace's prefix
+  at a time; two servers sharing a prefix for the same namespace are not supported.
+- **Checking**: `admin backups verify <ns> <backup> --remote` checks that every object exists with its size;
+  `--deep` downloads each one and compares its SHA-256. An upload is not re-checked later, so schedule a
+  `verify_backups` job with `--deep` (and a `restore_test` with `--remote` to measure a restore from the remote).
+- **Restoring**: `admin backups restore <ns> <backup> --confirm <ns> --remote`, or the console's *Restore…*. With the
+  server down or on a new machine:
+  `latticelog-server restore --remote-backup s3://… --backup <name> --from <ns> --data <dir> --ns <ns> [--key-file …]`.
+  Every file is checked against its SHA-256 as it arrives; a mismatch stops the restore.
+- **Tested against** SeaweedFS 4.57 (`tests/s3/`), with SigV4 signatures enforced. Other providers (AWS S3, MinIO,
+  Ceph, Cloudflare R2, Backblaze B2) use the same protocol but were not tested; run `remote check` and a restore
+  drill before you rely on one. Multipart upload is not implemented: one object is at most 5 GiB (the S3 limit for a
+  single PUT). Compaction aims at 4 GiB per segment at most; a larger file fails to upload with the provider's error.
 
 ### RPO and RTO, honestly
 - **RPO** without a replica: the time since the last backup, minus what producers still hold in their spools. With a
@@ -167,5 +204,6 @@ latticelog-server admin jobs runs --limit 20
 outcome). Lines whose checksum does not match are shown as tampered. The audit records who did what, never secrets.
 
 ## Not available (see `docs/enterprise/README.md`)
-Encryption of live data (ADR-0015; use disk encryption), object storage and tiers (ADR-0016), automatic failover and
+Encryption of live data (ADR-0015; use disk encryption), storage tiers that queries read from S3 (ADR-0016; backups
+and archives can be copied there), automatic failover and
 a replicated control plane (ADR-0017), selective retention, CPU/IO throttling of jobs, a KMS or HSM for keys.

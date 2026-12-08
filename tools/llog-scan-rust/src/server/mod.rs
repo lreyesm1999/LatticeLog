@@ -23,10 +23,12 @@ mod operations;
 mod ops;
 mod query;
 mod read;
+mod remote;
 mod replica;
 mod reports;
 #[cfg(test)]
 mod rewrite_tests;
+mod s3;
 mod store;
 mod transport;
 mod wire;
@@ -164,6 +166,8 @@ struct Server {
     archive_dir: Option<PathBuf>,
     /// Encrypts backups and archives when set (`--encryption-key-file`).
     keys: Option<Arc<crypt::Keyring>>,
+    /// Copies backups and archives to S3-compatible storage when set (`--remote-backup`).
+    remote: Option<Arc<remote::Target>>,
     replication: replica::Statuses,
     metrics_anonymous: bool,
     control: control::Control,
@@ -448,6 +452,8 @@ pub struct RunOptions {
     pub archive_dir: Option<PathBuf>,
     /// Key file that encrypts backups and retention archives (`crypt`).
     pub encryption_key_file: Option<PathBuf>,
+    /// `s3://bucket/prefix` for remote copies of backups and archives; endpoint and credentials from the environment.
+    pub remote_backup: Option<String>,
     pub replica_target: Option<(String, String)>,
     pub certificate: Option<(PathBuf, String)>,
     pub allow_insecure_http: bool,
@@ -465,6 +471,7 @@ impl Default for RunOptions {
             backup_dir: None,
             archive_dir: None,
             encryption_key_file: None,
+            remote_backup: None,
             replica_target: None,
             certificate: None,
             allow_insecure_http: false,
@@ -574,6 +581,17 @@ fn serve(
         })?)),
         None => None,
     };
+    let remote = match &options.remote_backup {
+        Some(target) => {
+            if options.backup_dir.is_none() {
+                return Err(crate::invalid(
+                    "--remote-backup needs --backup-dir (backups are made locally first)",
+                ));
+            }
+            Some(Arc::new(remote::Target::from_env(target)?))
+        }
+        None => None,
+    };
     let scheduled = control.persistent();
     let operations = operations::Engine::new(scheduled.then_some(options.data.as_path()));
     let state = Arc::new(Server {
@@ -592,6 +610,7 @@ fn serve(
         backup_dir: options.backup_dir,
         archive_dir: options.archive_dir,
         keys,
+        remote,
         replication: replica::Statuses::default(),
         metrics_anonymous: options.metrics_anonymous,
         control,

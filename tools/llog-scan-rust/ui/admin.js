@@ -378,20 +378,32 @@ async function renderBackups() {
   const pick = h("select", { "aria-label": "Namespace" }, ...live.map((n) => h("option", { value: n.name, text: n.name })));
   if (adm.backupNs && live.some((n) => n.name === adm.backupNs)) pick.value = adm.backupNs;
   const holder = h("div", {});
+  const remoteNote = h("p", { class: "muted small" });
   const load = async () => {
     adm.backupNs = pick.value;
     if (!pick.value) { holder.replaceChildren(h("div", { class: "card adm-empty muted", text: "No namespaces." })); return; }
     holder.replaceChildren(h("div", { class: "loading" }, h("span", { class: "spinner" }), "Loading…"));
     const ns = pick.value;
-    const { backups } = await adminApi("GET", "/v1/admin/backups", { ns });
-    holder.replaceChildren(table(["Backup", "Created", "Encrypted", "#Records", "#Size", "#Reused", ""], backups.map((b) => h("tr", {},
-      h("td", { class: "mono small", text: b.backup }), h("td", { class: "small", text: when(b.created) }),
+    const { backups, remote } = await adminApi("GET", "/v1/admin/backups", { ns });
+    const verify = async (b, source) => {
+      try {
+        const r = await adminApi("POST", "/v1/admin/backups/verify", source === "remote" ? { ns, backup: b.backup, source, deep: true } : { ns, backup: b.backup });
+        toast(!r.ok ? `Verification failed: ${r.issues.length} issue(s): ${r.issues.map((i) => i.message).join("; ")}`
+          : source === "remote" ? `Remote copy verified: ${r.files} files, every SHA-256 matches`
+          : r.encrypted && !r.contents_checked ? "Hashes match; the key for this backup is not loaded, so its contents were not checked" : `Verified: ${num(r.records)} records`);
+      } catch (err) { toast(err.message); }
+    };
+    const copies = (b) => h("td", { class: "small" }, b.local ? badge("local", "ok") : null, b.remote ? badge("remote", "ok") : remote && b.local ? badge("not uploaded", "warn") : null);
+    remoteNote.textContent = remote ? `Remote copy: ${remote}. Each backup is uploaded after it is verified; a failed upload is retried by the next backup.` : "No remote copy (start the server with --remote-backup to copy backups to S3-compatible storage).";
+    holder.replaceChildren(table(["Backup", "Created", "Copies", "Encrypted", "#Records", "#Size", "#Reused", ""], backups.map((b) => h("tr", {},
+      h("td", { class: "mono small", text: b.backup }), h("td", { class: "small", text: when(b.created) }), copies(b),
       h("td", { class: "small" }, b.key_id ? h("span", { class: "mono", title: "Key ID", text: b.key_id }) : badge("no", "warn")),
       h("td", { class: "num", text: b.records === null || b.records === undefined ? "" : num(b.records) }), h("td", { class: "num", text: bytes(b.bytes) }),
       h("td", { class: "num", text: b.reused_bytes ? bytes(b.reused_bytes) : "" }),
       h("td", { class: "row-end" },
-        h("button", { type: "button", class: "small", onclick: async () => { try { const r = await adminApi("POST", "/v1/admin/backups/verify", { ns, backup: b.backup }); toast(!r.ok ? `Verification failed: ${r.issues.length} issue(s)` : r.encrypted && !r.contents_checked ? "Hashes match; the key for this backup is not loaded, so its contents were not checked" : `Verified: ${num(r.records)} records`); } catch (err) { toast(err.message); } } }, "Verify"),
-        h("button", { type: "button", class: "small", onclick: () => restoreDialog(ns, b.backup) }, "Restore…")))), "No backups of this namespace yet."));
+        b.local ? h("button", { type: "button", class: "small", onclick: () => verify(b, "local") }, "Verify") : null,
+        b.remote ? h("button", { type: "button", class: "small", title: "Downloads every file of the remote copy and checks its SHA-256", onclick: () => verify(b, "remote") }, "Verify remote") : null,
+        h("button", { type: "button", class: "small", onclick: () => restoreDialog(ns, b.backup, b.local, b.remote) }, "Restore…")))), "No backups of this namespace yet."));
   };
   pick.addEventListener("change", () => load().catch((err) => toast(err.message)));
   const toolbar = h("div", { class: "toolbar" }, pick,
@@ -399,17 +411,25 @@ async function renderBackups() {
     h("span", { class: "muted small", text: "Schedule backups, checks and restore drills from Operations." }));
   queueMicrotask(() => load().catch((err) => toast(err.message)));
   return section("Backup & recovery", "Backups copy every segment and verify it by reading it back; segments already in the previous backup are shared, not copied again. Each backup is complete on its own.",
-    toolbar, holder,
+    toolbar, holder, remoteNote,
     h("p", { class: "muted small", text: "RPO without a replica is the time since the last backup (plus what producers still hold in their queues). The restore drill job measures the restore time of the newest backup." }));
 }
 
-function restoreDialog(from, backup) {
+function restoreDialog(from, backup, local = true, remote = false) {
   const target = input({ value: `${from}-restored`, "aria-label": "Restore as namespace" });
+  const source = h("select", { "aria-label": "Restore from" },
+    local ? h("option", { value: "local", text: "Local copy" }) : null,
+    remote ? h("option", { value: "remote", text: "Remote copy (downloaded, every SHA-256 checked)" }) : null);
   const go = h("button", { type: "button", class: "primary" }, "Restore");
   const d = dialog("Restore a backup", h("div", { class: "adm-form" },
     h("p", { text: `Backup ${backup} of ${from} is verified, then copied in as a new namespace. An existing namespace is never overwritten: delete it first to restore under its own name.` }),
-    field("Restore as", target)), [h("button", { type: "button", class: "ghost", onclick: () => d.close() }, "Cancel"), go]);
-  go.addEventListener("click", () => { const ns = target.value.trim(); d.close(); confirmTyped("Restore", `${ns} is created from the backup.`, ns, "Restore", () => act("Backup restored", () => adminApi("POST", "/v1/admin/namespace/restore", { ns, from, backup, confirm: ns }))); });
+    field("Restore as", target), field("Restore from", source)), [h("button", { type: "button", class: "ghost", onclick: () => d.close() }, "Cancel"), go]);
+  go.addEventListener("click", () => {
+    const ns = target.value.trim();
+    const query = source.value === "remote" ? { ns, from, backup, confirm: ns, source: "remote" } : { ns, from, backup, confirm: ns };
+    d.close();
+    confirmTyped("Restore", `${ns} is created from the backup.`, ns, "Restore", () => act("Backup restored", () => adminApi("POST", "/v1/admin/namespace/restore", query)));
+  });
 }
 
 // ------------------------------------------------------------------ operations
@@ -441,11 +461,17 @@ async function renderOperations() {
   const when_ = input({ value: "1d", "aria-label": "Interval or cron expression" });
   mode.addEventListener("change", () => { when_.disabled = mode.value === "manual"; when_.value = mode.value === "cron" ? "30 2 * * *" : mode.value === "every" ? "1d" : ""; });
   const keep = input({ type: "number", min: "1", placeholder: "backups to keep" });
-  const create = form("Schedule a job", [h("div", { class: "adm-grid" }, field("Kind", kind), field("Namespace", nsSel), field("Schedule", mode), field("Interval or cron", when_, "1d, 6h, 15m · or five cron fields"), field("Keep (backups)", keep))],
+  const remoteOn = adm.me.features.remote_backups;
+  const drill = h("select", { "aria-label": "Restore drill source", disabled: !remoteOn }, h("option", { value: "local", text: "Local copy" }), h("option", { value: "remote", text: "Remote copy" }));
+  const depth = h("select", { "aria-label": "Remote verification", disabled: !remoteOn }, h("option", { value: "sizes", text: "Every object exists with its size" }), h("option", { value: "deep", text: "Download and check every SHA-256" }));
+  const create = form("Schedule a job", [h("div", { class: "adm-grid" }, field("Kind", kind), field("Namespace", nsSel), field("Schedule", mode), field("Interval or cron", when_, "1d, 6h, 15m · or five cron fields"), field("Keep (backups)", keep, "local and remote"),
+    field("Restore drill from", drill, remoteOn ? "" : "no remote copy configured"), field("Remote backup check", depth, remoteOn ? "verify-backups jobs" : "no remote copy configured"))],
     "Create job", () => {
       const body = { kind: kind.value, namespace: kind.value === "purge_trash" ? "*" : nsSel.value };
       if (mode.value !== "manual") body[mode.value] = when_.value.trim();
       if (kind.value === "backup" && keep.value) body.options = { keep: Number(keep.value) };
+      if (kind.value === "restore_test" && drill.value === "remote") body.options = { source: "remote" };
+      if (kind.value === "verify_backups" && depth.value === "deep") body.options = { deep: true };
       return act("Job created", () => adminApi("POST", "/v1/admin/jobs", {}, body));
     });
   return section("Operations", "Jobs run one at a time by default, outside the ingestion path. A run interrupted by a restart is recorded and retried; failures retry with backoff (30 s, 1 min, 2 min…) and then raise an alert.",
@@ -465,13 +491,15 @@ async function renderStorage() {
     return h("div", { class: "row", tabindex: "0", title: n.name }, h("span", { class: "key", text: n.name }), h("span", { class: "track" }, fill),
       h("span", { class: "n", text: bytes(n.usage.bytes) }), h("span", { class: "pct", text: `${n.usage.segments} seg` }));
   }));
-  return section("Storage", "Only the hot tier exists today: segments on this server's disk.",
+  const remote = o.storage.remote;
+  return section("Storage", "Only the hot tier is queried: segments on this server's disk. Backups and retention archives can also be copied to S3-compatible storage.",
     h("div", { class: "cards" },
       statCard("Hot (local disk)", bytes(o.namespaces.bytes), o.storage.hot.disk_free === null ? "" : `${bytes(o.storage.hot.disk_free)} free`),
       statCard("Archive directory", adm.me.features.archive ? "Configured" : "Off", "retention copies segments here first", adm.me.features.archive ? "" : "warn"),
-      statCard("Backups", adm.me.features.backups ? "Configured" : "Off", "see Backup & recovery", adm.me.features.backups ? "" : "warn")),
+      statCard("Backups", adm.me.features.backups ? "Configured" : "Off", "see Backup & recovery", adm.me.features.backups ? "" : "warn"),
+      statCard("Remote copies (S3)", remote ? "Configured" : "Off", remote ? remote.location : "start the server with --remote-backup", remote ? "" : "warn")),
     live.length ? bars : h("div", { class: "card adm-empty muted", text: "No data stored yet." }),
-    notAvailable("Warm and cold tiers (S3-compatible object storage)", "Not implemented. Archived segments are kept in the archive directory and can be read with the command-line tools, but the server does not query them. The design is in docs/enterprise."));
+    notAvailable("Warm and cold tiers (S3-compatible object storage)", "Not implemented. Archived segments are kept in the archive directory (and copied to the remote target when one is configured) and can be read with the command-line tools, but the server does not query them. The design is in docs/enterprise."));
 }
 
 async function renderAvailability() {
