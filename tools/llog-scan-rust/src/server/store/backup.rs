@@ -281,24 +281,28 @@ pub fn copy_backup_encrypted(
         ".latticelog-backup-{}",
         hex(&super::super::new_key()?[..8])
     ));
-    fs::create_dir(&staging)?;
-    fs::create_dir_all(work)?;
+    fs::create_dir(&staging).map_err(at("create staging", &staging))?;
+    fs::create_dir_all(work).map_err(at("create work directory", work))?;
     let scratch = work.join(format!("backup-{}", hex(&super::super::new_key()?[..8])));
     let key_id = keys.active_id();
     let result = (|| {
         let segments_dir = staging.join("segments");
-        fs::create_dir(&segments_dir)?;
+        fs::create_dir(&segments_dir).map_err(at("create", &segments_dir))?;
         let metadata = staging.join(format!("STORE.json{SUFFIX}"));
-        let plain = keys.encrypt_file(&source.join("STORE.json"), &metadata)?;
-        if keys.check_file(&metadata)? != plain {
+        let plain = keys
+            .encrypt_file(&source.join("STORE.json"), &metadata)
+            .map_err(at("encrypt", &metadata))?;
+        if keys.check_file(&metadata).map_err(at("check", &metadata))? != plain {
             return Err(invalid(
                 "encrypted STORE.json did not decrypt to its plaintext",
             ));
         }
         if let Some(checkpoint) = checkpoint {
             let path = staging.join(format!("INGEST-CHECKPOINT.json{SUFFIX}"));
-            let plain = keys.encrypt_bytes_to(checkpoint, &path)?;
-            if keys.check_file(&path)? != plain {
+            let plain = keys
+                .encrypt_bytes_to(checkpoint, &path)
+                .map_err(at("encrypt", &path))?;
+            if keys.check_file(&path).map_err(at("check", &path))? != plain {
                 return Err(invalid(
                     "encrypted checkpoint did not decrypt to its plaintext",
                 ));
@@ -352,7 +356,7 @@ pub fn copy_backup_encrypted(
                         reused["reused"] = json!(true);
                         entry = Some(reused);
                     }
-                    _ => fs::remove_file(&path)?,
+                    _ => fs::remove_file(&path).map_err(at("remove", &path))?,
                 }
             }
             let entry = match entry {
@@ -365,19 +369,26 @@ pub fn copy_backup_encrypted(
                             &mut scanner,
                             &mut HashMap::new(),
                             None,
-                        )?;
+                        )
+                        .map_err(at("read", &segment.path))?;
                         let mut output = io::BufWriter::new(
                             OpenOptions::new()
                                 .write(true)
                                 .create_new(true)
-                                .open(&path)?,
+                                .open(&path)
+                                .map_err(at("create", &path))?,
                         );
+                        let mut input =
+                            File::open(&segment.path).map_err(at("open", &segment.path))?;
                         let digest = keys
-                            .encrypt(&mut File::open(&segment.path)?.take(length), &mut output)?;
+                            .encrypt(&mut (&mut input).take(length), &mut output)
+                            .map_err(at("encrypt", &path))?;
+                        drop(input);
                         output
                             .into_inner()
-                            .map_err(|error| error.into_error())?
-                            .sync_all()?;
+                            .map_err(|error| error.into_error())
+                            .and_then(|file| file.sync_all())
+                            .map_err(at("flush", &path))?;
                         if digest.bytes != length {
                             return Err(invalid(
                                 "backup source changed before encryption finished",
@@ -388,27 +399,36 @@ pub fn copy_backup_encrypted(
                         let mut output = OpenOptions::new()
                             .create_new(true)
                             .write(true)
-                            .open(&scratch)?;
-                        if io::copy(&mut File::open(&segment.path)?.take(length), &mut output)?
+                            .open(&scratch)
+                            .map_err(at("create", &scratch))?;
+                        let mut input =
+                            File::open(&segment.path).map_err(at("open", &segment.path))?;
+                        if io::copy(&mut (&mut input).take(length), &mut output)
+                            .map_err(at("copy to", &scratch))?
                             != length
                         {
                             return Err(invalid("backup source changed before copy finished"));
                         }
-                        output.sync_all()?;
+                        drop(input);
+                        output.sync_all().map_err(at("flush", &scratch))?;
                         drop(output);
-                        recover_segment(&scratch, true, &mut scanner, &mut HashMap::new(), None)?;
+                        recover_segment(&scratch, true, &mut scanner, &mut HashMap::new(), None)
+                            .map_err(at("seal", &scratch))?;
                         let checked = recover_segment(
                             &scratch,
                             false,
                             &mut scanner,
                             &mut HashMap::new(),
                             None,
-                        )?;
-                        let digest = keys.encrypt_file(&scratch, &path)?;
-                        fs::remove_file(&scratch)?;
+                        )
+                        .map_err(at("read", &scratch))?;
+                        let digest = keys
+                            .encrypt_file(&scratch, &path)
+                            .map_err(at("encrypt", &path))?;
+                        fs::remove_file(&scratch).map_err(at("remove", &scratch))?;
                         (digest, checked.records())
                     };
-                    if keys.check_file(&path)? != plain {
+                    if keys.check_file(&path).map_err(at("check", &path))? != plain {
                         return Err(io::Error::new(
                             io::ErrorKind::InvalidData,
                             format!("encrypted {name} did not decrypt to its plaintext"),
@@ -439,25 +459,28 @@ pub fn copy_backup_encrypted(
             json!({"algorithm": crate::server::crypt::ALGORITHM, "key_id": key_id});
         document["segments"] = json!(copy.files);
         let bytes = serde_json::to_vec_pretty(&document)?;
-        let mut output = File::create(staging.join("BACKUP.json"))?;
-        output.write_all(&bytes)?;
-        output.sync_all()?;
+        let manifest_path = staging.join("BACKUP.json");
+        let mut output = File::create(&manifest_path).map_err(at("create", &manifest_path))?;
+        output
+            .write_all(&bytes)
+            .and_then(|()| output.sync_all())
+            .map_err(at("write", &manifest_path))?;
+        drop(output);
         // The same manifest under the backup's key: whoever can write where backups are kept, but has no key,
         // cannot change names, counts or hashes (and so cannot swap, drop or replace encrypted files) unnoticed.
-        keys.encrypt_bytes_to(
-            &bytes,
-            &staging.join(crate::server::backups::AUTHENTICATED_MANIFEST),
-        )?;
-        sync_dir(&segments_dir)?;
-        sync_dir(&staging)?;
+        let authenticated = staging.join(crate::server::backups::AUTHENTICATED_MANIFEST);
+        keys.encrypt_bytes_to(&bytes, &authenticated)
+            .map_err(at("encrypt", &authenticated))?;
+        sync_dir(&segments_dir).map_err(at("sync", &segments_dir))?;
+        sync_dir(&staging).map_err(at("sync", &staging))?;
         if destination.exists() {
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
                 "backup destination already exists",
             ));
         }
-        fs::rename(&staging, &destination)?;
-        sync_dir(parent)?;
+        fs::rename(&staging, &destination).map_err(at("rename", &staging))?;
+        sync_dir(parent).map_err(at("sync", parent))?;
         Ok(copy)
     })();
     let _ = fs::remove_file(&scratch);
@@ -537,4 +560,10 @@ pub(super) fn verify_active(segment: &Segment, scanner: &mut Scanner) -> Result<
         }
     }
     Ok(count)
+}
+
+/// Adds what was being done, and to which path, to an error. It reaches only the server's log: the API answers a
+/// storage error with a generic message.
+fn at<'a>(step: &'static str, path: &'a Path) -> impl FnOnce(io::Error) -> io::Error + 'a {
+    move |error| io::Error::new(error.kind(), format!("{step} {}: {error}", path.display()))
 }
