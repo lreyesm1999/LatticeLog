@@ -355,7 +355,13 @@ I18N.add({
   "{n} administrator tokens never expire": "{n} tokens de administrador no caducan nunca",
   "{n} control in order": "{n} control en orden",
   "{n} controls in order": "{n} controles en orden",
-  "{n} files uploaded ({size}); {reused} already there": "{n} archivos subidos ({size}); {reused} ya estaban",
+  "Remote unknown": "Remoto desconocido",
+  "The remote copy could not be listed": "No se pudo listar la copia remota",
+  "Remote copy unreachable": "Copia remota inaccesible",
+  "The local backups are listed and can still be restored. Uploads resume with the next backup of each namespace once it answers. {error}": "Los backups locales se listan y se pueden restaurar. Las subidas se reanudan con el próximo backup de cada namespace cuando responda. {error}",
+  "The local backups are listed and can be restored; whether each one is also on the remote copy is unknown until it answers. {error}": "Los backups locales se listan y se pueden restaurar; si cada uno está también en la copia remota no se sabe hasta que responda. {error}",
+  "{n} backup uploaded ({size}); {reused} already there": "{n} backup subido ({size}); {reused} ya estaban",
+  "{n} backups uploaded ({size}); {reused} already there": "{n} backups subidos ({size}); {reused} ya estaban",
   "{n} namespace has no backup": "{n} namespace no tiene backup",
   "{n} namespace has no backup from the last 48 h": "{n} namespace no tiene backup de las últimas 48 h",
   "{n} namespace is not protected": "{n} namespace no está protegido",
@@ -454,7 +460,7 @@ async function backupsOf(ns, force = false) {
   let entry;
   try {
     const d = await adminApi("GET", "/v1/admin/backups", { ns });
-    entry = { at: Date.now(), list: d.backups || [], remote: d.remote ?? null };
+    entry = { at: Date.now(), list: d.backups || [], remote: d.remote ?? null, remoteError: d.remote_error || null };
   } catch (err) {
     entry = { at: Date.now(), error: err.message || String(err) };
   }
@@ -472,6 +478,7 @@ function protectionOf(entry, remoteOn) {
   if (!Number.isFinite(ms)) return { tone: "unknown", kind: "unknown", text: tx("No information"), title: tx("The newest backup has no manifest with its time") };
   if (Date.now() - ms > STALE_MS) return { tone: "warn", kind: "stale", text: tx("Older than 48 h") };
   if (remoteOn && latest.remote === false) return { tone: "warn", kind: "remote", text: tx("Not on the remote copy") };
+  if (remoteOn && entry.remoteError) return { tone: "warn", kind: "unreachable", text: tx("Remote copy unreachable"), title: entry.remoteError };
   return { tone: "ok", kind: "ok", text: tx("Protected") };
 }
 
@@ -500,7 +507,8 @@ function backupsBadge() {
 
 const copiesCell = (b) => h("span", {},
   b.local ? ui.status("ok", tx("Local")) : null,
-  b.remote === true ? ui.status("ok", tx("Remote")) : b.remote === false ? ui.status("warn", tx("Not uploaded"), { title: tx("The next backup of this namespace uploads it") }) : null);
+  b.remote === true ? ui.status("ok", tx("Remote")) : b.remote === false ? ui.status("warn", tx("Not uploaded"), { title: tx("The next backup of this namespace uploads it") })
+    : b.remote === null ? ui.status("unknown", tx("Remote unknown"), { title: tx("The remote copy could not be listed") }) : null);
 
 const encryptionCell = (b) => (b.key_id
   ? ui.status("ok", tx("Encrypted"), { title: tx("Encrypted with key {id}", { id: b.key_id }) })
@@ -581,7 +589,7 @@ async function backupNow(ns) {
         [tx("Verified"), r.verified ? ui.status("ok", tx("Read back and verified")) : ui.status("warn", tx("No"))],
         [tx("Encryption"), r.encrypted ? h("span", {}, ui.status("ok", tx("Encrypted")), " ", h("span", { class: "mono", text: r.key_id || "" })) : ui.status("warn", tx("Not encrypted"))],
         [tx("Older backups removed"), r.removed?.length ? r.removed.join(", ") : null],
-        [tx("Remote copy"), r.remote ? tx("{n} files uploaded ({size}); {reused} already there", { n: num(r.remote.uploaded?.length ?? r.remote.uploaded ?? 0), size: bytes(r.remote.uploaded_bytes ?? 0), reused: bytes(r.remote.reused_bytes ?? 0) }) : null],
+        [tx("Remote copy"), r.remote ? txn("{n} backup uploaded ({size}); {reused} already there", "{n} backups uploaded ({size}); {reused} already there", r.remote.uploaded?.length ?? r.remote.uploaded ?? 0, { n: num(r.remote.uploaded?.length ?? r.remote.uploaded ?? 0), size: bytes(r.remote.uploaded_bytes ?? 0), reused: bytes(r.remote.reused_bytes ?? 0) }) : null],
         [tx("Old backups kept"), r.pruning_skipped === "legal_hold" ? tx("Nothing pruned: the namespace is under legal hold") : null],
       ])), [h("button", { type: "button", class: "primary", onclick: (ev) => ev.target.closest("dialog").close() }, tx("Close"))]);
   } catch (err) {
@@ -852,7 +860,10 @@ function remotePanel(o) {
 function backupsTable(ns, entry, remoteOn, known) {
   if (entry.error) return ui.empty({ kind: "error", title: tx("The backups of this namespace could not be listed"), text: entry.error });
   const rows = entry.list.map((b) => ({ ...b, _check: checkCell(ns, b) }));
-  return ui.table({
+  const down = entry.remoteError
+    ? ui.notice("warn", tx("The remote copy cannot be reached"), tx("The local backups are listed and can be restored; whether each one is also on the remote copy is unknown until it answers. {error}", { error: entry.remoteError }))
+    : null;
+  return h("div", {}, down, ui.table({
     id: "prot-backups", rows, search: (b) => b.backup, pageSize: 10, caption: tx("Backups of {ns}", { ns }),
     empty: { kind: "none", title: tx("No backups of this namespace yet"), text: tx("Press Back up now, or schedule backups.") },
     columns: [
@@ -868,7 +879,7 @@ function backupsTable(ns, entry, remoteOn, known) {
         h("button", { type: "button", class: "small", onclick: () => restoreDrawer(ns, entry.list, b.backup, known) }, tx("Restore…")),
         ui.menu([{ label: tx("Verify…"), run: () => verifyDialog(ns, b, b._check) }])] },
     ].filter(Boolean),
-  });
+  }));
 }
 
 async function renderBackups(arg) {
@@ -906,13 +917,16 @@ async function renderBackups(arg) {
   // The status strip: what needs action on this page, worst first.
   const ofKind = (k) => sumRows.filter((r) => r.p.kind === k);
   const openFirst = (rows) => ({ label: tx("Open {ns}", { ns: rows[0].ns }), run: () => openBackups(rows[0].ns) });
-  const noBackup = ofKind("none"); const stale = ofKind("stale"); const notUp = ofKind("remote");
+  const noBackup = ofKind("none"); const stale = ofKind("stale"); const notUp = ofKind("remote"); const unreachable = ofKind("unreachable");
   const enabled = new Set((jobs || []).filter((j) => j.enabled && JOB_LABEL[j.kind]).map((j) => j.kind));
   const failedJobs = (jobs || []).filter((j) => JOB_LABEL[j.kind] && j.status?.last_outcome === "failed");
   const upload = o?.storage?.remote?.last_upload;
   const uploadFailed = remoteOn && upload && upload.ok === false;
   const items = [
-    uploadFailed ? { tone: "bad", title: tx("The last upload to the remote copy failed"), text: [upload.namespace, upload.error].filter(Boolean).join(": "),
+    unreachable.length ? { tone: "bad", title: tx("The remote copy cannot be reached"),
+      text: tx("The local backups are listed and can still be restored. Uploads resume with the next backup of each namespace once it answers. {error}", { error: unreachable[0].p.title || "" }),
+      action: { label: tx("Check the remote copy"), run: () => openBackups(arg, "remote") } } : null,
+    uploadFailed && !unreachable.length ? { tone: "bad", title: tx("The last upload to the remote copy failed"), text: [upload.namespace, upload.error].filter(Boolean).join(": "),
       action: { label: tx("Check the remote copy"), run: () => openBackups(arg, "remote") } } : null,
     failedJobs.length ? { tone: "bad", title: txn("{n} protection job failed on its last run", "{n} protection jobs failed on their last run", failedJobs.length, { n: num(failedJobs.length) }),
       text: fewNames(failedJobs.map((j) => `${JOB_LABEL[j.kind]} · ${j.namespace}`)), action: { label: tx("Open the schedule"), run: () => openBackups(arg, "schedule") } } : null,

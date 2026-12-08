@@ -3154,3 +3154,43 @@ fn without_a_control_plane_the_history_says_the_scheduler_is_off() {
     let _ = process.kill();
     let _ = process.wait();
 }
+
+/// An unreachable remote copy must not hide the local backups: they are the ones to restore from while it is down.
+#[test]
+fn local_backups_stay_listed_when_the_remote_copy_is_unreachable() {
+    use std::ffi::OsStr;
+    let dir = Dir::new("remote-down");
+    let secret = "not-a-real-secret-remote-down";
+    let env = vec![
+        ("LATTICELOG_S3_ENDPOINT", "http://127.0.0.1:1".to_owned()),
+        ("LATTICELOG_S3_REGION", "us-east-1".to_owned()),
+        ("AWS_ACCESS_KEY_ID", "remote-down-access".to_owned()),
+        ("AWS_SECRET_ACCESS_KEY", secret.to_owned()),
+    ];
+    let server = Server::start_env(
+        &dir.0,
+        &[
+            OsStr::new("--remote-backup"),
+            OsStr::new("s3://nowhere/llog"),
+        ],
+        &env,
+    );
+    let ns = "acme/shop";
+    assert_eq!(server.ingest(ROOT, ns, 1, 1, 20).0, 200);
+    let (status, body) = server.call("POST", "/v1/admin/backup?ns=acme%2Fshop", ROOT, None);
+    assert_eq!(status, 502, "{body}");
+    assert_eq!(body["error"], "remote_backup_failed", "{body}");
+    let (status, listed) = server.call("GET", "/v1/admin/backups?ns=acme%2Fshop", ROOT, None);
+    assert_eq!(status, 200, "{listed}");
+    let backups = listed["backups"].as_array().unwrap();
+    assert_eq!(backups.len(), 1, "{listed}");
+    assert_eq!(backups[0]["local"], true);
+    assert!(backups[0]["remote"].is_null(), "{listed}");
+    assert!(
+        listed["remote_error"]
+            .as_str()
+            .is_some_and(|e| !e.is_empty()),
+        "{listed}"
+    );
+    assert!(!listed.to_string().contains(secret), "{listed}");
+}

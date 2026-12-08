@@ -140,6 +140,9 @@ A review of everything above, with a test for each finding (`docs/enterprise/REA
   uptime, TLS state, refused requests by reason and directory sizes in the overview.
 - Compaction and erasure by filter are written to the audit log (`namespace.compact`, `namespace.erase` with its
   filter); before, neither left an entry.
+- `GET /v1/admin/backups` still lists the local backups when the remote copy cannot be reached (`remote` null per
+  backup, the reason in `remote_error`); before, the whole request failed and nothing could be restored from the
+  console while the remote copy was down.
 
 ### Console: English and Spanish
 

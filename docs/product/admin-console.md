@@ -164,6 +164,20 @@ Documented in `specs/server-api.md` and `docs/operations/administration.md`.
   alternating runs): records/s −0.4 % (os ack) and −1.6 % (fsync ack) against the previous build, inside the 2–6 %
   noise measured between two identical builds. No slowdown is measurable. The console polls no faster than every
   10 s and pauses in hidden tabs.
+- End to end in a browser, every action driven through the console as an operator would (headless Chrome over
+  CDP against a seeded server): namespaces, data, retention, backups, restore, tokens, jobs, settings, Activity
+  and a restricted token, 63 checks. Then, against a server with a remote copy on SeaweedFS and a replica:
+  - Compaction: three sealed segments merged into one, every record kept, `namespace.compact` in the audit.
+  - Remote copy: Check connection; Back up now uploads; the last upload shown; deep verify (every SHA-256);
+    restore from the remote copy with the same record count and `source: remote` in the audit; no S3 credential
+    in the page, the overview, the audit or the backup list.
+  - Remote copy down: the check and the backup explain it, the local backups stay listed and restorable
+    (`remote_error`, covered by a Rust test), and the next backup after it returns uploads the pending ones.
+  - High availability: replication with no lag and the same counts on both servers; promotion from the
+    replica's console behind a typed confirmation (epoch 1 → 2, `ha.promote` audited); the old primary fenced
+    within seconds, refusing ingestion and changes (409) and explaining how to rejoin.
+  Defects found this way and fixed: the local backups hidden while the remote copy was unreachable, a backup
+  count shown as files, and the explorer showing 0 events for every namespace of a server.
 
 ## 7. Accessibility
 

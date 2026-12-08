@@ -1874,11 +1874,14 @@ pub async fn list_backups(
     let (_, ns) = admin_namespace(&server, &headers, q.ns.as_deref())?;
     blocking(move || {
         let root = backups::root(&server)?;
-        let remote: Option<Vec<String>> = match server.remote.as_deref() {
-            Some(target) => Some(
-                super::remote::list(target, &ns).map_err(super::remote::remote_error)?,
-            ),
-            None => None,
+        // An unreachable remote copy must not hide the local backups, the ones to restore from while it is down:
+        // they are listed with "remote": null (unknown) and the reason in "remote_error".
+        let (remote, remote_error): (Option<Vec<String>>, Option<String>) = match server.remote.as_deref() {
+            Some(target) => match super::remote::list(target, &ns) {
+                Ok(names) => (Some(names), None),
+                Err(error) => (None, Some(error.to_string())),
+            },
+            None => (None, None),
         };
         let describe = |name: &str, manifest: &Value, local: bool| {
             json!({
@@ -1907,7 +1910,11 @@ pub async fn list_backups(
         }
         items.sort_by(|a, b| b.0.cmp(&a.0));
         let items: Vec<Value> = items.into_iter().map(|(_, item)| item).collect();
-        Ok(Json(json!({"namespace": ns, "backups": items, "remote": server.remote.as_ref().map(|t| t.s3.target())})))
+        let mut body = json!({"namespace": ns, "backups": items, "remote": server.remote.as_ref().map(|t| t.s3.target())});
+        if let Some(error) = remote_error {
+            body["remote_error"] = json!(error);
+        }
+        Ok(Json(body))
     })
     .await
 }
