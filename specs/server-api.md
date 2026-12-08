@@ -99,9 +99,9 @@ written to the audit log. Requests are serialized per namespace (one admin opera
 | endpoint | parameters | effect |
 |---|---|---|
 | `POST /v1/admin/retention` | `max_age` (`30d`, `12h`…) and/or `max_mb`; `dry_run=true` | deletes whole **sealed** segments, oldest first, entirely older than the cutoff / until under the size. The deletion is journaled (`segment_deleted`) before the file goes. Never touches the active segment. |
-| `POST /v1/admin/compact` | `policy=fast\|balanced\|compact` | rewrites sealed segments into fewer, larger ones, and a single segment of small blocks once, merging blocks of up to 4,096 records; every record is compared with its source before the originals go; sequences and references stay valid. 409 `compaction_refused` when there is nothing to do or no space. |
+| `POST /v1/admin/compact` | `policy=fast\|balanced\|compact` | rewrites sealed segments into fewer, larger ones, and a single segment of small blocks once, merging blocks of up to 4,096 records; every record is compared with its source before the originals go; sequences and references stay valid. 409 `compaction_refused` when there is nothing to do or no space. Audited as `namespace.compact`. |
 | `POST /v1/admin/verify` | — | full read of the namespace; returns records and issues. Uses a query slot (503 `overloaded` when none). |
-| `POST /v1/admin/erase` | `where=<filter>` (required, must not match everything); `dry_run=true` | privacy erasure (P18-T12): rewrites every segment that holds a match without those records; the active segment is sealed first. The rewritten files contain no trace of the erased values. Resends of the erased batches are answered as duplicates, so they do not come back. |
+| `POST /v1/admin/erase` | `where=<filter>` (required, must not match everything); `dry_run=true` | privacy erasure (P18-T12): rewrites every segment that holds a match without those records; the active segment is sealed first. The rewritten files contain no trace of the erased values. Resends of the erased batches are answered as duplicates, so they do not come back. An erasure (not a dry run) is audited as `namespace.erase` with its filter and the number of records. |
 | `POST /v1/admin/backup` | — | hot backup into the server's configured backup directory (`--backup-dir`; the client never names a path): sealed segments as they are, the active one up to its last complete block, verified by reading it back. Sealed segments already in the previous backup of the same store are hard-linked instead of copied (`reused_bytes`), and `BACKUP.json` lists every file with its SHA-256. 409 `backup_not_configured` without a directory. |
 
 Erasure and backups: an erase does not reach backups taken before it, nor the producers' local spools, nor a replica
@@ -122,25 +122,28 @@ replication status are for administrators of `*` only.
 | endpoint | body / parameters | effect |
 |---|---|---|
 | `GET /v1/whoami` | any valid token | its id, scopes, namespaces, expiry, and which features this server has |
-| `GET /v1/admin/overview` | — | health, ingest rate (last minute), namespaces, disk, replication, alerts, latest job runs |
+| `GET /v1/admin/overview` | — | health, ingest rate (last minute), namespaces, disk, replication, alerts, latest job runs; see *Console measurements* below |
 | `GET /v1/admin/namespaces` | — | every reachable namespace with state, configuration and usage (records, bytes, segments, producers, quota use) |
 | `POST /v1/admin/namespaces` | `{name, description?, labels?, quota?, retention?, legal_hold?}` | creates a namespace (adopts an existing store with that name) |
-| `GET`/`PATCH /v1/admin/namespace?ns=` | `{description?, labels?, quota?: {max_mb?, records_per_second?}, retention?: {max_age?, max_mb?, archive?}, clear_retention?, legal_hold?}` | reads / changes one namespace. Only `*` administrators may raise or remove a quota or lift a legal hold (403 `forbidden`); others may only tighten |
+| `GET`/`PATCH /v1/admin/namespace?ns=` | `{description?, labels?, quota?: {max_mb?, records_per_second?}, retention?: {max_age?, max_mb?, archive?}, clear_retention?, legal_hold?, legal_hold_reason?}` | reads / changes one namespace. Only `*` administrators may raise or remove a quota or lift a legal hold (403 `forbidden`); others may only tighten. Turning the hold on records `legal_hold_since` (time), `legal_hold_by` (token id) and `legal_hold_reason` (≤ 500 characters, only with `legal_hold: true`, else 400); setting it again only replaces the reason; lifting it clears the three (null in the answer, absent from `control.json`). The audit entry's detail includes `legal_hold_reason` |
 | `POST /v1/admin/namespace/disable`, `/enable` | `ns` | a disabled namespace refuses ingestion (403 `namespace_disabled`); reads keep working |
 | `POST /v1/admin/namespace/delete` | `ns`, `confirm=<ns>` | 428 without the confirmation; 409 `legal_hold`. Closes the store and moves it to `data/trash/`; ingestion answers 410 `namespace_deleted` |
 | `POST /v1/admin/namespace/recover` | `ns` | moves it back from the trash |
 | `POST /v1/admin/namespace/purge` | `ns`, `confirm=<ns>` | removes a deleted namespace for good (also the `purge_trash` job after `trash_days`). On a primary, 409 `replica_behind` until the replica has applied the deletion |
 | `POST /v1/admin/namespace/restore` | `ns`, `backup`, `from` (default `ns`), `confirm=<ns>`, `source` (`local` \| `remote`) | verifies a backup and restores it as `ns`, which must not exist; `source=remote` downloads it first (every SHA-256 checked, no object larger than its manifest says; a mismatch is 502 and creates nothing). 409 `plaintext_backup` for an unencrypted backup on a server with a key unless `allow_plaintext=true`; a backup whose manifest names another namespace than `from` is refused |
-| `GET`/`POST /v1/admin/tokens` | `{scopes, namespaces, producers?, records_per_second?, expires_in?, description?}` | lists / issues a managed token. The secret (`llog_…`) is in the creation response only |
+| `GET`/`POST /v1/admin/tokens` | `{scopes, namespaces, producers?, records_per_second?, expires_in?, description?}` | lists / issues a managed token. The secret (`llog_…`) is in the creation response only. The list is `{tokens, last_used_since}`; every token (managed and file) has `last_used`: its last successful authentication in this process, to the minute (rewritten at most once a minute), or null. `last_used_since` is when the process started: the value is in memory only |
 | `POST /v1/admin/tokens/{id}/revoke` | — | the token stops working at once (409 for tokens of the tokens file) |
 | `POST /v1/admin/tokens/{id}/rotate` | `{grace?: "1h"}` | issues a new secret with the same rights; the old one stops now or after `grace` |
 | `GET`/`PUT /v1/admin/settings` | `{require_explicit_namespaces, default_retention, min_free_mb, trash_days, max_concurrent_jobs}` | server-wide settings (`*` administrators) |
-| `GET /v1/admin/audit` | `limit` | newest audit entries; a line whose CRC does not match is returned as `{"tampered": true}` |
+| `GET /v1/admin/audit` | `limit` (default 200, max 2000), `kind` (`action` \| `request`), `action` (exact, or a prefix ending with `.` such as `token.`), `actor`, `namespace`, `since`, `until`, `before` (RFC 3339) | newest audit entries first, filtered while the files are read (only the daily files in the range). `before` returns entries strictly older than that time; the answer's `next_before` is the time of its last entry when `limit` entries were returned (more may exist), else null. Without filters a line whose CRC does not match is returned as `{"tampered": true}`; with any filter it is left out and counted in `tampered`. A restricted administrator only sees actions on its namespaces (no requests). 400 for an unknown `kind` or a time that is not RFC 3339 |
 | `GET`/`POST /v1/admin/jobs` | `{kind, namespace ("*" = all in the creator's scope), every? \| cron?, enabled?, max_retries?, options?}` | lists / creates scheduled jobs (`retention`, `verify`, `backup` (`keep`; not applied under legal hold: `pruning_skipped: "legal_hold"`), `verify_backups`, `restore_test`, `compact` (`policy`, `target_mb`), `purge_trash`). A job runs with its creator's rights; once a managed creator is revoked or expired (following rotations) its runs fail with `creator_revoked`. Runs of deleted jobs are listed to `*` administrators only |
 | `PATCH`/`DELETE /v1/admin/jobs/{id}` | `{enabled?, every?, cron?, max_retries?, options?}` | changes / removes a job (409 while it runs) |
 | `POST /v1/admin/jobs/{id}/run`, `/cancel` | — | runs now; cancel stops a running job before its next namespace, or drops a pending retry |
 | `GET /v1/admin/runs` | `job`, `limit` | run history (`ops/runs.jsonl`): started, succeeded, failed, cancelled, interrupted |
-| `GET /v1/admin/backups` | `ns` | backups of a namespace with their manifests (`key_id` when encrypted), `local` and `remote` (null without a remote target) per backup, and the `remote` target |
+| `GET /v1/admin/schedule/preview` | `cron` (five fields, UTC) or `every` (duration); `count` (1–20, default 5); `from` (RFC 3339, default now) | `{valid: true, timezone: "UTC", next: [RFC 3339…], normalized}` computed with the scheduler's own parser and next-run code (each time from the previous one; fewer than `count` when a cron stops matching within five years). 400 `invalid_schedule` with a message for an invalid or missing schedule; 400 `invalid_request` for `count` or `from` |
+| `GET /v1/admin/metrics/history` | `range` = `5m` \| `1h` (default) \| `24h` \| `7d`; `*` administrators (else 403 `global_admin_required`) | `{range, step_seconds, collecting_since, points}`. Points `{t, records_per_second, accepted, rejected, hot_bytes, disk_free, failed_namespaces}`, oldest first: 10 s steps for `5m`/`1h`, 5 min steps for `24h`/`7d`. Rates and deltas cover the step ending at `t` (`rejected` sums every reason of `ingest.rejected`); the others are read at `t`. Kept in memory: at most 360 + 2,016 points. Without a persistent control plane: `{points: [], collecting_since: null, reason: "scheduler_off"}` |
+| `POST /v1/admin/remote/check` | `*` administrators (403 `global_admin_required`); 409 `remote_not_configured` without `--remote-backup` | writes, reads back and deletes a probe object, as `latticelog-server remote check`: `{ok, target, location, checked_at, error}` (200 also when the check fails: `ok: false`, `error` without credentials). Audited as `remote.check`; allowed on a replica |
+| `GET /v1/admin/backups` | `ns` | backups of a namespace with their manifests (`key_id` when encrypted), `local` and `remote` (null without a remote target, or when the remote copy cannot be listed) per backup, the `remote` target, and `remote_error` when the remote copy could not be listed (the local backups are still returned) |
 | `POST /v1/admin/backups/verify` | `ns`, `backup`, `source`, `deep` | `source=remote` checks the remote copy: every object exists with its size, and with `deep=true` every object is downloaded and its SHA-256 compared (`issues` lists what differs). Otherwise checks sizes, SHA-256 of every segment against `BACKUP.json`, readability and record count; for an encrypted backup also `encrypted`, `key_id` and `contents_checked` (false when the server lacks that key: only sizes and hashes were checked) |
 
 **Encrypted backups and archives** (cargo feature `encryption`, server option `--encryption-key-file` /
@@ -203,6 +206,25 @@ responses, errors or the audit log.
 - 503 `replication_timeout` after the timeout; the batch is durable on the primary, and a retry is deduplicated;
 - 409 `replication_not_configured` on a server without `--replicate-to`;
 - 409 `fenced`.
+
+**Console measurements** (`GET /v1/admin/overview`, in memory since the process started). Added to the fields above:
+
+- `server`: `started` (RFC 3339), `uptime_seconds`, `tls` (`--certificate` given), `insecure_http_allowed`
+  (`--allow-insecure-http`), `scheduler` (`running`, or `off` without a persistent control plane).
+- `ingest.accepted_records`: records stored by ingestion since start (duplicates excluded). `ingest.rejected`: ingest
+  requests refused since start, by reason: `rate_limited` (429), `quota_exceeded` (507), `forbidden` (403),
+  `unauthorized` (401), `invalid` (400, 408, 413, 415), `unavailable` (503), `namespace_disabled`, `namespace_deleted`,
+  `namespace_not_found`, `conflict` (409, e.g. `sequence_gap`, `not_primary`), `auth_rate_limited` (the brute-force
+  brake), `other`. Requests, not records. Both are null for administrators of only some namespaces.
+- Each alert: `id` (`kind:target`, target empty when there is none), `since` (first time this process saw the alert;
+  forgotten when it clears) and `section` (`overview`, `namespaces`, `access`, `retention`, `backups`, `operations`,
+  `storage`, `availability`, `security`).
+- `storage.dirs`: `{backups, archive, trash: {bytes, files} | null, measured_at}`, walked in the background at start
+  and every 5 minutes; null when the directory is not configured; `measured_at` null before the first walk; a directory
+  that cannot be read gives `{bytes: null, files: null, error}`. Hard links count once on Unix, once per link
+  elsewhere. Null for administrators of only some namespaces.
+- `storage.remote.last_upload` (`*` administrators): `{time, ok, backup, namespace, error}` of the last upload by a
+  backup, or null.
 
 `whoami.features.ha_role` reports the role. `overview.alerts` gains `fenced` (critical) and
 `control_replication_failed` (warning). Offline: `latticelog-server ha rejoin --data <dir>` (refused while a server

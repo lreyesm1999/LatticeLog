@@ -94,32 +94,32 @@ function cachedApi(path, params = {}) {
 const dropStatsCache = () => statsCache.clear();
 
 const toMs = (iso) => Date.parse(String(iso).replace(/(\.\d{3})\d+/, "$1"));
-const NUM = new Intl.NumberFormat(); // one formatter: toLocaleString() builds a new one on every call
+const NUM = new Intl.NumberFormat(I18N.lang); // one formatter: toLocaleString() builds a new one on every call
 const num = (n) => NUM.format(Number(n ?? 0));
 const pad = (n, w = 2) => String(n).padStart(w, "0");
 const baseLevel = (s) => String(s || "").replace(/\d+$/, "");
 const DAY = 864e5;
 
 function isToday(d) { const n = new Date(); return d.getFullYear() === n.getFullYear() && d.getMonth() === n.getMonth() && d.getDate() === n.getDate(); }
-function fmtDate(d) { return d.toLocaleDateString(undefined, { month: "short", day: "numeric", year: d.getFullYear() === new Date().getFullYear() ? undefined : "numeric" }); }
+function fmtDate(d) { return d.toLocaleDateString(I18N.lang, { month: "short", day: "numeric", year: d.getFullYear() === new Date().getFullYear() ? undefined : "numeric" }); }
 function fmtClock(d, ms = true) { return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}` + (ms ? `.${pad(d.getMilliseconds(), 3)}` : ""); }
 function fmtShort(ms) { const d = new Date(ms); return isToday(d) ? fmtClock(d, false).slice(0, 5) : `${fmtDate(d)} ${fmtClock(d, false).slice(0, 5)}`; }
 function fmtFull(ms) { const d = new Date(ms); return `${fmtDate(d)} ${fmtClock(d)}`; }
 function ago(ms) {
   const s = Math.round((Date.now() - ms) / 1000);
-  if (s < 0) return "in the future";
-  if (s < 45) return "just now";
-  if (s < 3600) return `${Math.round(s / 60)} min ago`;
-  if (s < 86400) return `${Math.round(s / 3600)} h ago`;
+  if (s < 0) return tx("in the future");
+  if (s < 45) return tx("just now");
+  if (s < 3600) return tx("{n} min ago", { n: Math.round(s / 60) });
+  if (s < 86400) return tx("{n} h ago", { n: Math.round(s / 3600) });
   const d = Math.round(s / 86400);
-  return d === 1 ? "yesterday" : `${d} days ago`;
+  return d === 1 ? tx("yesterday") : tx("{n} days ago", { n: d });
 }
 function duration(ms) {
   const s = ms / 1000;
   if (s < 60) return `${Math.round(s)} s`;
   if (s < 3600) return `${Math.round(s / 60)} min`;
-  if (s < 2 * 86400) return `${Math.round(s / 3600)} hours`;
-  return `${Math.round(s / 86400)} days`;
+  if (s < 2 * 86400) return tx("{n} hours", { n: Math.round(s / 3600) });
+  return tx("{n} days", { n: Math.round(s / 86400) });
 }
 function bytes(n) {
   if (n === undefined || n === null) return "";
@@ -139,7 +139,7 @@ function toast(text) {
 // ------------------------------------------------------------------ filters
 
 const RANGES = { "15m": 15 * 60e3, "1h": 3600e3, "6h": 6 * 3600e3, "24h": DAY, "7d": 7 * DAY, "30d": 30 * DAY };
-const RANGE_LABEL = { "15m": "the last 15 minutes", "1h": "the last hour", "6h": "the last 6 hours", "24h": "the last 24 hours", "7d": "the last 7 days", "30d": "the last 30 days", all: "all time" };
+const RANGE_LABEL = { "15m": tx("the last 15 minutes"), "1h": tx("the last hour"), "6h": tx("the last 6 hours"), "24h": tx("the last 24 hours"), "7d": tx("the last 7 days"), "30d": tx("the last 30 days"), all: tx("all time") };
 
 function parseSince(text) {
   const m = /^(\d+(?:\.\d+)?)([smhd])$/.exec(text.trim());
@@ -161,11 +161,16 @@ function timeScope() {
 
 function rangeText() {
   if (state.zoom) return `${fmtShort(state.zoom.from)} – ${fmtShort(state.zoom.to)}`;
-  if (state.range === "custom") return `since ${$("since-custom").value.trim() || "the beginning"}`;
+  if (state.range === "custom") return tx("since {when}", { when: $("since-custom").value.trim() || tx("the beginning") });
   return RANGE_LABEL[state.range];
 }
 
 const quote = (s) => `'${String(s).replace(/'/g, "''")}'`;
+/** A group key as shown: the server names a missing value "(none)" or "(missing)"; anything else is log data, shown as it is. */
+function groupLabel(key) {
+  return key === "(none)" || key === "(missing)" ? tx("(none)") : key;
+}
+
 const fieldName = (k) => (/^[A-Za-z_][A-Za-z0-9_]*$/.test(k) ? k : "`" + k.replace(/`/g, "") + "`");
 function literal(v) {
   if (typeof v === "number" || typeof v === "boolean") return String(v);
@@ -204,26 +209,26 @@ function renderChips() {
   const box = $("chips");
   box.replaceChildren();
   if (state.zoom) {
-    box.append(h("span", { class: "chip", title: "Time window picked on the chart" }, `time ${rangeText()}`,
-      h("button", { type: "button", "aria-label": "Remove time window", onclick: () => { state.zoom = null; renderChips(); runSearch(); } }, "×")));
+    box.append(h("span", { class: "chip", title: tx("Time window picked on the chart") }, tx("time {range}", { range: rangeText() }),
+      h("button", { type: "button", "aria-label": tx("Remove time window"), onclick: () => { state.zoom = null; renderChips(); runSearch(); } }, "×")));
   }
   for (const c of state.chips) {
     const [field, value] = chipLabel(c.expr);
     box.append(h("span", { class: "chip", title: c.expr }, field ? h("span", { class: "chip-k", text: field }) : null, h("span", { class: value === c.expr ? "chip-x" : "chip-v", text: value }),
-      h("button", { type: "button", "aria-label": `Remove filter ${c.expr}`, onclick: () => { state.chips = state.chips.filter((x) => x !== c); renderChips(); refreshView(); } }, "×")));
+      h("button", { type: "button", "aria-label": tx("Remove filter {expr}", { expr: c.expr }), onclick: () => { state.chips = state.chips.filter((x) => x !== c); renderChips(); refreshView(); } }, "×")));
   }
 }
 /** A filter in words: "service = 'gateway'" → ["Service", "gateway"]; anything else is shown as written. */
-const FIELD_LABEL = { service: "Service", event: "Event", level: "Level", "exception.type": "Exception", trace_id: "Trace", message: "Message", text: "Text" };
+const FIELD_LABEL = { service: tx("Service"), event: tx("Event"), level: tx("Level"), "exception.type": tx("Exception"), trace_id: tx("Trace"), message: tx("Message"), text: tx("Text") };
 function chipLabel(expr) {
-  if (/^EXISTS\(trace_id\)$/i.test(expr)) return ["", "Has a trace"];
-  if (/^EXISTS\(exception\.type\)$/i.test(expr)) return ["", "Has an exception"];
+  if (/^EXISTS\(trace_id\)$/i.test(expr)) return ["", tx("Has a trace")];
+  if (/^EXISTS\(exception\.type\)$/i.test(expr)) return ["", tx("Has an exception")];
   let m = /^([A-Za-z_][\w.]*|`[^`]+`) = '((?:[^']|'')*)'$/.exec(expr);
   if (m) { const f = m[1].replace(/`/g, ""); return [FIELD_LABEL[f] || f, m[2].replace(/''/g, "'")]; }
   m = /^([A-Za-z_][\w.]*|`[^`]+`) IS NULL$/.exec(expr);
-  if (m) { const f = m[1].replace(/`/g, ""); return [FIELD_LABEL[f] || f, "(none)"]; }
+  if (m) { const f = m[1].replace(/`/g, ""); return [FIELD_LABEL[f] || f, tx("(none)")]; }
   m = /^level (=|>=) (\w+)$/.exec(expr);
-  if (m) return ["Level", m[1] === "=" ? m[2] : `${m[2]} and above`];
+  if (m) return [tx("Level"), m[1] === "=" ? m[2] : tx("{level} and above", { level: m[2] })];
   return ["", expr];
 }
 
@@ -294,6 +299,29 @@ async function loadSources(refresh = false) {
   }
   state.namespaces = state.sources.filter(hasData).map((s) => s.name);
   buildTree();
+  if (state.fallback) fillFromCatalog(state.sources);
+}
+
+/** A server lists only names: each namespace's events, size and dates come from its catalog, a few at a time.
+ *  Until they arrive the explorer leaves those cells empty rather than showing 0. */
+async function fillFromCatalog(sources) {
+  const queue = [...sources];
+  const one = async () => {
+    for (let s = queue.shift(); s; s = queue.shift()) {
+      try {
+        const res = await api("/v1/catalog", { ns: s.name });
+        let records = 0; let size = 0; let min = Infinity; let max = -Infinity;
+        for (const g of res.segments || []) {
+          records += g.records || 0; size += g.bytes || 0;
+          if (g.min_time) min = Math.min(min, toMs(g.min_time));
+          if (g.max_time) max = Math.max(max, toMs(g.max_time));
+        }
+        Object.assign(s, { records, bytes: size, first_time: Number.isFinite(min) ? new Date(min).toISOString() : null, last_time: Number.isFinite(max) ? new Date(max).toISOString() : null });
+      } catch { /* no access or gone: keep the cells empty */ }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(4, queue.length) }, one));
+  if (state.sources === sources && state.view === "sources") renderExplorerParts();
 }
 
 async function connect() {
@@ -316,8 +344,8 @@ async function connect() {
     else await sourceChanged();
     startLive();
   } catch (err) {
-    setStatus("Not connected", "bad");
-    showConnect(err.status === 401 || err.status === 403 ? "That token was not accepted. Check it and try again." : `Could not reach LatticeLog: ${err.message}`);
+    setStatus(tx("Not connected"), "bad");
+    showConnect(err.status === 401 || err.status === 403 ? tx("That token was not accepted. Check it and try again.") : tx("Could not reach LatticeLog: {error}", { error: err.message }));
   }
 }
 
@@ -336,6 +364,7 @@ function loadSpan() {
 
 async function readSpan(ns, isCurrent) {
   state.span = null;
+  state.spanError = null;
   $("source-span").textContent = "";
   if (!ns) return true;
   try {
@@ -354,9 +383,9 @@ async function readSpan(ns, isCurrent) {
     state.span = { min: Number.isFinite(min) ? min : null, max: Number.isFinite(max) ? max : null, records, bytes: size, segments: res.segments.length, sealed, services, raw: res };
     const sp = state.span;
     $("source-span").textContent = sp.max === null
-      ? `${ns}: no indexed events yet (events still being written appear in searches).`
-      : `${ns}: ${num(sp.records)} events from ${fmtShort(sp.min)} to ${fmtShort(sp.max)} · newest ${ago(sp.max)} · ${bytes(sp.bytes)} on disk`;
-  } catch { /* the catalog is optional context */ }
+      ? tx("{ns}: no indexed events yet (events still being written appear in searches).", { ns })
+      : tx("{ns}: {count} events from {from} to {to} · newest {ago} · {size} on disk", { ns, count: num(sp.records), from: fmtShort(sp.min), to: fmtShort(sp.max), ago: ago(sp.max), size: bytes(sp.bytes) });
+  } catch (err) { state.spanError = err; /* optional context for Search; Storage explains it */ }
   return isCurrent();
 }
 
@@ -369,7 +398,7 @@ function fitRange() {
   const before = state.range;
   const fit = Object.keys(RANGES).find((k) => RANGES[k] >= age) || "all";
   setRange(fit);
-  return `Nothing in ${RANGE_LABEL[before]} (newest event ${ago(sp.max)}), so this shows ${RANGE_LABEL[fit]}.`;
+  return tx("Nothing in {before} (newest event {ago}), so this shows {fit}.", { before: RANGE_LABEL[before], ago: ago(sp.max), fit: RANGE_LABEL[fit] });
 }
 
 async function sourceChanged() {
@@ -392,12 +421,46 @@ function showNoSource() {
   feedEnd();
   $("loading").hidden = true;
   if (state.namespaces.length) {
-    showEmpty("Choose a source", `${num(state.namespaces.length)} sources have logs. Pick one in the explorer, or press Ctrl+K and type its name.`,
-      [["Browse sources", () => switchView("sources"), true], ["Jump to one…", openPalette]]);
+    showEmpty(tx("Choose a source"), txn("{n} source has logs. Pick it in the explorer, or press Ctrl+K and type its name.", "{n} sources have logs. Pick one in the explorer, or press Ctrl+K and type its name.", state.namespaces.length, { n: num(state.namespaces.length) }),
+      [[tx("Browse sources"), () => switchView("sources"), true], [tx("Jump to one…"), openPalette]]);
     return;
   }
-  showEmpty("No logs yet",
-    "No source has data. On this PC, register the folder your services log into (llog roots add <folder>) or convert an old log file (llog migrate <file> --name <name>), then reload this page.", []);
+  showEmpty(tx("No logs yet"),
+    tx("No source has data. On this PC, register the folder your services log into (llog roots add <folder>) or convert an old log file (llog migrate <file> --name <name>), then reload this page."), []);
+}
+
+/**
+ * What Overview and Storage show instead of their content: no source chosen, the chosen one is gone (deleted, or the
+ * server restarted with other data), or it could not be read. A picture, what happened, and where to go next.
+ */
+function viewState(err) {
+  const gone = err && (err.status === 404 || /does not exist|not found/i.test(err.message || ""));
+  const isAdmin = !$("tabs").querySelector('[data-view="admin"]').hidden;
+  const choose = () => { state.ns = ""; sessionStorage.setItem("ll-ns", ""); renderSourceButton(); switchView("sources"); };
+  let icon; let title; let text; let actions;
+  if (gone) {
+    icon = "dotnet";
+    title = tx("{ns} is no longer here", { ns: state.ns });
+    text = tx("It was deleted, or the server now holds other data. Choose another source to continue.");
+    actions = [[tx("Choose another source"), choose, true]];
+  } else if (err) {
+    icon = "alert";
+    title = tx("Could not read {ns}", { ns: state.ns });
+    text = err.message;
+    actions = [[tx("Try again"), () => refreshView(), true], [tx("Browse sources"), () => switchView("sources")]];
+  } else if (state.namespaces.length) {
+    icon = "all";
+    title = tx("Choose a source");
+    text = txn("{n} source has logs. Pick it in the explorer, or press Ctrl+K and type its name.", "{n} sources have logs. Pick one in the explorer, or press Ctrl+K and type its name.", state.namespaces.length, { n: num(state.namespaces.length) });
+    actions = [[tx("Browse sources"), () => switchView("sources"), true]];
+  } else {
+    icon = "dotnet";
+    title = tx("No logs yet");
+    text = isAdmin ? tx("No namespace holds events yet. Create one and give a service a token to send its logs.") : tx("No source has data yet. Events appear here as soon as a service sends them.");
+    actions = isAdmin && typeof ui !== "undefined" ? [[tx("Create a namespace"), () => ui.go("namespaces"), true]] : [];
+  }
+  return h("div", { class: "empty view-state", role: "status" }, appIcon(icon), h("h2", { text: title }), h("p", { class: "muted", text }),
+    actions.length ? h("div", { class: "empty-actions" }, ...actions.map(([label, fn, primary]) => h("button", { type: "button", class: primary ? "primary" : "", onclick: fn }, label))) : null);
 }
 
 // ------------------------------------------------------------------ search
@@ -459,11 +522,11 @@ async function runSearch(more = false, note = null, quiet = false) {
     tbody.append(...rows);
     const c = res.coverage;
     state.cursor = c.next_cursor || null;
-    if (!state.histTotal) $("summary-count").textContent = `${num(state.events.length)} event${state.events.length === 1 ? "" : "s"}${state.cursor ? "+" : ""}`;
+    if (!state.histTotal) $("summary-count").textContent = txn("{n} event", "{n} events", state.events.length, { n: num(state.events.length) + (state.cursor ? "+" : "") });
     $("summary-meta").textContent = `${rangeText()} · ${res.stats.elapsed_ms} ms`;
     const warn = [];
-    if (c.partial_results) warn.push(`Results may be incomplete: ${c.partial_reason}.`);
-    if (c.storage_issues) warn.push(`${c.storage_issues} storage issue(s) while reading.`);
+    if (c.partial_results) warn.push(tx("Results may be incomplete: {reason}.", { reason: c.partial_reason }));
+    if (c.storage_issues) warn.push(tx("{n} storage issue(s) while reading.", { n: c.storage_issues }));
     if (warn.length) notice(warn.join(" "));
     if (!more && state.events.length === 0) emptyResults();
     if (state.selected >= 0 && more) selectEvent(state.selected + 1);
@@ -471,14 +534,14 @@ async function runSearch(more = false, note = null, quiet = false) {
   } catch (err) {
     if (seq !== state.seq) return;
     for (const r of pending) r.remove();
-    if (more) { feedEnd(`Could not load more events: ${err.message}`); return; }
+    if (more) { feedEnd(tx("Could not load more events: {error}", { error: err.message })); return; }
     tbody.replaceChildren();
-    if (err.status === 401) { showConnect("The token is no longer accepted."); return; }
+    if (err.status === 401) { showConnect(tx("The token is no longer accepted.")); return; }
     const text = $("where").value.trim();
     const actions = [];
-    if (text && looksLikeFilter(text)) actions.push([`Search "${text.length > 40 ? text.slice(0, 40) + "…" : text}" as plain text`, () => { $("where").value = `text CONTAINS ${quote(text)}`; runSearch(); }]);
-    actions.push(["Syntax help", () => { $("help").hidden = false; }, true]);
-    showEmpty("This search could not run", err.message, actions);
+    if (text && looksLikeFilter(text)) actions.push([tx("Search “{text}” as plain text", { text: text.length > 40 ? text.slice(0, 40) + "…" : text }), () => { $("where").value = `text CONTAINS ${quote(text)}`; runSearch(); }]);
+    actions.push([tx("Syntax help"), () => { $("help").hidden = false; }, true]);
+    showEmpty(tx("This search could not run"), err.message, actions);
   } finally {
     if (more) state.loadingMore = false;
     // The page may still not fill the screen (or the user kept scrolling): keep going while the end is in view.
@@ -491,13 +554,13 @@ function feedEnd(error = null) {
   const box = $("feed-end");
   box.classList.toggle("error", Boolean(error));
   if (error) {
-    box.replaceChildren(h("span", { text: error }), h("button", { type: "button", class: "small", onclick: () => { feedEnd(); runSearch(true); } }, "Retry"));
+    box.replaceChildren(h("span", { text: error }), h("button", { type: "button", class: "small", onclick: () => { feedEnd(); runSearch(true); } }, tx("Retry")));
     return;
   }
   const n = state.events.length;
   if (state.cursor || n < 30 || state.loadingMore) { box.replaceChildren(); return; }
-  box.replaceChildren(h("span", { class: "end-line", text: `End of results · ${num(n)} event${n === 1 ? "" : "s"}` }),
-    h("button", { type: "button", class: "ghost small", onclick: scrollToTop }, "Back to top"));
+  box.replaceChildren(h("span", { class: "end-line", text: txn("End of results · {n} event", "End of results · {n} events", n, { n: num(n) }) }),
+    h("button", { type: "button", class: "ghost small", onclick: scrollToTop }, tx("Back to top")));
 }
 
 /** Loads the next page when the end of the list is within about a screen of the viewport. */
@@ -520,19 +583,19 @@ function emptyResults() {
   const scope = timeScope();
   const actions = [];
   if (sp && sp.max === null && sp.records === 0) {
-    showEmpty("This source has no events yet", "Events appear here as soon as your service writes them.", []);
+    showEmpty(tx("This source has no events yet"), tx("Events appear here as soon as your service writes them."), []);
     return;
   }
   if (sp && sp.max !== null && scope.from !== null && sp.max < scope.from) {
-    actions.push(["Search all time", () => { setRange("all"); runSearch(); }, true]);
-    if (hasFilters()) actions.push(["Clear filters", () => { clearFilters(); runSearch(); }]);
-    showEmpty(`No events in ${rangeText()}`, `The newest event in ${state.ns} is from ${fmtFull(sp.max)} (${ago(sp.max)}).`, actions);
+    actions.push([tx("Search all time"), () => { setRange("all"); runSearch(); }, true]);
+    if (hasFilters()) actions.push([tx("Clear filters"), () => { clearFilters(); runSearch(); }]);
+    showEmpty(tx("No events in {range}", { range: rangeText() }), tx("The newest event in {ns} is from {date} ({ago}).", { ns: state.ns, date: fmtFull(sp.max), ago: ago(sp.max) }), actions);
     return;
   }
-  if (hasFilters()) actions.push(["Clear filters", () => { clearFilters(); runSearch(); }, true]);
-  if (state.range !== "all" || state.zoom) actions.push(["Search all time", () => { setRange("all"); runSearch(); }, !hasFilters()]);
-  showEmpty(hasFilters() ? "No events match" : `No events in ${rangeText()}`,
-    hasFilters() ? "Try fewer filters or a wider time range." : "Try a wider time range.", actions);
+  if (hasFilters()) actions.push([tx("Clear filters"), () => { clearFilters(); runSearch(); }, true]);
+  if (state.range !== "all" || state.zoom) actions.push([tx("Search all time"), () => { setRange("all"); runSearch(); }, !hasFilters()]);
+  showEmpty(hasFilters() ? tx("No events match") : tx("No events in {range}", { range: rangeText() }),
+    hasFilters() ? tx("Try fewer filters or a wider time range.") : tx("Try a wider time range."), actions);
 }
 
 function eventText(e) {
@@ -563,7 +626,7 @@ function eventRow(e, i) {
     time,
     // Plain-text logs often carry no level: a dash keeps the narrow column readable ("UNSPECIFIED" does not fit).
     h("td", {}, e.severity === "UNSPECIFIED"
-      ? h("span", { class: "pill none", title: "No level in the source", text: "—" })
+      ? h("span", { class: "pill none", title: tx("No level in the source"), text: "—" })
       : h("span", { class: `pill ${lvl}`, text: e.severity })),
     h("td", { class: "s", title: e.service || "" }, e.service || ""),
     h("td", { class: "e", title: e.event || "" }, e.event || ""),
@@ -573,10 +636,10 @@ function eventRow(e, i) {
 
 // ------------------------------------------------------------------ histogram
 
-const BUCKETS = [[1e3, "1s", "1 second"], [5e3, "5s", "5 seconds"], [10e3, "10s", "10 seconds"], [30e3, "30s", "30 seconds"],
-  [60e3, "1m", "1 minute"], [300e3, "5m", "5 minutes"], [600e3, "10m", "10 minutes"], [900e3, "15m", "15 minutes"],
-  [1800e3, "30m", "30 minutes"], [3600e3, "1h", "1 hour"], [3 * 3600e3, "3h", "3 hours"], [6 * 3600e3, "6h", "6 hours"],
-  [12 * 3600e3, "12h", "12 hours"], [DAY, "1d", "1 day"], [7 * DAY, "7d", "7 days"], [30 * DAY, "30d", "30 days"]];
+const BUCKETS = [[1e3, "1s", tx("1 second")], [5e3, "5s", tx("5 seconds")], [10e3, "10s", tx("10 seconds")], [30e3, "30s", tx("30 seconds")],
+  [60e3, "1m", tx("1 minute")], [300e3, "5m", tx("5 minutes")], [600e3, "10m", tx("10 minutes")], [900e3, "15m", tx("15 minutes")],
+  [1800e3, "30m", tx("30 minutes")], [3600e3, "1h", tx("1 hour")], [3 * 3600e3, "3h", tx("3 hours")], [6 * 3600e3, "6h", tx("6 hours")],
+  [12 * 3600e3, "12h", tx("12 hours")], [DAY, "1d", tx("1 day")], [7 * DAY, "7d", tx("7 days")], [30 * DAY, "30d", tx("30 days")]];
 
 async function histogram(where, scope, seq) {
   state.histTotal = false;
@@ -623,15 +686,15 @@ async function histogram(where, scope, seq) {
       tick.style.left = `${((i + 0.5) / bars.length) * 100}%`;
       return tick;
     }));
-    $("hist-title").textContent = `Events over time · ${label} per bar`;
+    $("hist-title").textContent = tx("Events over time · {label} per bar", { label });
     $("hist-scale").hidden = !log;
-    $("hist-peak").textContent = peak.n ? `Busiest: ${fmtBucket(peak.t, width)} (${compact(peak.n)})` : "";
-    $("hist-errors").textContent = errorsOnly ? "" : "Errors: counting…";
+    $("hist-peak").textContent = peak.n ? tx("Busiest: {when} ({n})", { when: fmtBucket(peak.t, width), n: compact(peak.n) }) : "";
+    $("hist-errors").textContent = errorsOnly ? "" : tx("Errors: counting…");
     $("hist-errors").className = "hist-errors";
     $("hist-legend").hidden = errorsOnly;
     box.hidden = false;
     state.histTotal = true;
-    $("summary-count").textContent = `${num(res.total)} matching event${res.total === 1 ? "" : "s"}`;
+    $("summary-count").textContent = txn("{n} matching event", "{n} matching events", res.total, { n: num(res.total) });
     if (!errP) return;
     const errs = await errP;
     if (seq !== state.seq) return;
@@ -649,7 +712,7 @@ async function histogram(where, scope, seq) {
       cells[i].classList.toggle("all-err", b.e > 0 && b.e === b.n);
     });
     hist.errors = total;
-    $("hist-errors").textContent = total ? `Errors: ${compact(total)}` : "No errors";
+    $("hist-errors").textContent = total ? tx("Errors: {n}", { n: compact(total) }) : tx("No errors");
     $("hist-errors").className = "hist-errors " + (total ? "bad" : "ok");
   } catch { if (seq === state.seq) box.hidden = true; }
 }
@@ -679,10 +742,10 @@ function histAxis(max, log) {
 function fmtBucket(t, width) {
   if (width < DAY) return fmtShort(t);
   const d = new Date(t);
-  return d.toLocaleDateString(undefined, { month: "short", day: "numeric", timeZone: "UTC", year: d.getUTCFullYear() === new Date().getUTCFullYear() ? undefined : "numeric" });
+  return d.toLocaleDateString(I18N.lang, { month: "short", day: "numeric", timeZone: "UTC", year: d.getUTCFullYear() === new Date().getUTCFullYear() ? undefined : "numeric" });
 }
 function bucketRange(t, width) {
-  if (width === DAY) return `${fmtBucket(t, width)} (UTC day)`;
+  if (width === DAY) return tx("{date} (UTC day)", { date: fmtBucket(t, width) });
   if (width > DAY) return `${fmtBucket(t, width)} – ${fmtBucket(t + width - 1, width)} (UTC)`;
   return `${fmtShort(t)} – ${fmtShort(t + width)}`;
 }
@@ -694,9 +757,9 @@ function histTip(ev) {
   if (!b) return;
   tip.replaceChildren(
     h("b", { text: bucketRange(b.t, hist.width) }),
-    h("span", { text: `${num(b.n)} event${b.n === 1 ? "" : "s"}` }),
-    hist.errors === null ? null : h("span", { class: b.e ? "bad" : "muted", text: hist.errors === undefined ? "errors: counting…" : `${num(b.e)} error${b.e === 1 ? "" : "s"}` }),
-    b.n ? h("span", { class: "muted", text: "Click to see only this period" }) : null);
+    h("span", { text: txn("{n} event", "{n} events", b.n, { n: num(b.n) }) }),
+    hist.errors === null ? null : h("span", { class: b.e ? "bad" : "muted", text: hist.errors === undefined ? tx("errors: counting…") : txn("{n} error", "{n} errors", b.e, { n: num(b.e) }) }),
+    b.n ? h("span", { class: "muted", text: tx("Click to see only this period") }) : null);
   tip.hidden = false;
   const box = $("histogram").getBoundingClientRect();
   const r = cell.getBoundingClientRect();
@@ -712,7 +775,7 @@ $("hist-bars").addEventListener("click", (ev) => {
 // The chart can be folded away (remembered per browser).
 function setHistFolded(folded) {
   $("histogram").classList.toggle("folded", folded);
-  $("hist-fold").textContent = folded ? "Show chart" : "Hide";
+  $("hist-fold").textContent = folded ? tx("Show chart") : tx("Hide");
   $("hist-fold").setAttribute("aria-expanded", String(!folded));
   try { localStorage.setItem("ll-hist-folded", folded ? "1" : ""); } catch { /* private mode: not remembered */ }
 }
@@ -751,7 +814,7 @@ function display(v) { return typeof v === "string" ? v : JSON.stringify(v); }
 
 function kvRow(key, value, filterExpr) {
   const dd = h("dd", {}, h("span", { text: display(value) }));
-  if (filterExpr) dd.append(h("button", { type: "button", class: "ghost", title: `Add filter ${filterExpr}`, onclick: () => { addChip(filterExpr); toast("Filter added"); runSearch(); } }, "+ filter"));
+  if (filterExpr) dd.append(h("button", { type: "button", class: "ghost", title: tx("Add filter {expr}", { expr: filterExpr }), onclick: () => { addChip(filterExpr); toast(tx("Filter added")); runSearch(); } }, tx("+ filter")));
   return [h("dt", { text: key }), dd];
 }
 
@@ -769,7 +832,7 @@ function showEvent(e) {
   $("detail").hidden = false;
   $("detail-level").className = `pill ${lvl}`;
   $("detail-level").textContent = e.severity;
-  $("detail-title").textContent = e.event || "(no event name)";
+  $("detail-title").textContent = e.event || tx("(no event name)");
   $("detail-time").textContent = `${fmtFull(t)} · ${ago(t)} · ${e.time}`;
   $("detail-message").textContent = eventText(e);
 
@@ -789,10 +852,10 @@ function showEvent(e) {
   }
 
   const actions = [];
-  if (e.trace_id) actions.push(h("button", { type: "button", class: "primary", onclick: () => showTrace(e.trace_id) }, "Show whole trace"));
-  if (e.service) actions.push(h("button", { type: "button", onclick: () => { addChip(`service = ${quote(e.service)}`); runSearch(); } }, "Only this service"));
-  if (e.event) actions.push(h("button", { type: "button", onclick: () => { addChip(`event = ${quote(e.event)}`); runSearch(); } }, "Only this event"));
-  actions.push(h("button", { type: "button", title: "Everything from every service 5 minutes before and after", onclick: () => around(t) }, "What happened around it"));
+  if (e.trace_id) actions.push(h("button", { type: "button", class: "primary", onclick: () => showTrace(e.trace_id) }, tx("Show whole trace")));
+  if (e.service) actions.push(h("button", { type: "button", onclick: () => { addChip(`service = ${quote(e.service)}`); runSearch(); } }, tx("Only this service")));
+  if (e.event) actions.push(h("button", { type: "button", onclick: () => { addChip(`event = ${quote(e.event)}`); runSearch(); } }, tx("Only this event")));
+  actions.push(h("button", { type: "button", title: tx("Everything from every service 5 minutes before and after"), onclick: () => around(t) }, tx("What happened around it")));
   $("detail-actions").replaceChildren(...actions);
 
   const fields = [];
@@ -821,7 +884,7 @@ function showTrace(traceId) {
   setRange("all");
   $("order").value = "asc";
   closeDetail();
-  runSearch(false, "Showing every event of this trace, oldest first.");
+  runSearch(false, tx("Showing every event of this trace, oldest first."));
 }
 
 function around(t) {
@@ -844,12 +907,12 @@ async function stats(quiet = false) {
   const box = $("bars");
   const cards = $("stat-cards");
   for (const b of $("groupby").children) b.classList.toggle("active", b.dataset.by === state.statsBy);
-  if (!state.ns) { box.replaceChildren(h("div", { class: "none", text: "No source has data yet." })); cards.replaceChildren(); return; }
+  if (!state.ns) { box.replaceChildren(viewState()); cards.replaceChildren(); return; }
   // The level buttons refine Search; the overview always counts every level so its cards add up.
   const where = buildWhere({ withLevel: false });
   const scope = timeScope();
-  $("stats-range").textContent = `${rangeText()}${where ? ` · filter: ${where}` : ""}`;
-  if (!quiet) box.replaceChildren(h("div", { class: "loading" }, h("span", { class: "spinner" }), "Counting…"));
+  $("stats-range").textContent = where ? tx("{range} · filter: {where}", { range: rangeText(), where }) : rangeText();
+  if (!quiet) box.replaceChildren(h("div", { class: "loading" }, h("span", { class: "spinner" }), tx("Counting…")));
   const seq = ++state.seq;
   const by = state.statsBy;
   // Three counts in parallel, each drawn as soon as it arrives: level and event counts usually come from the
@@ -866,34 +929,34 @@ async function stats(quiet = false) {
     for (const g of byLevel.groups) lv[baseLevel(g.key)] = (lv[baseLevel(g.key)] || 0) + g.count;
     const errors = (lv.ERROR || 0) + (lv.FATAL || 0);
     const goSearch = (fn) => () => { fn(); switchView("search"); };
-    const servicesCard = statCard("Services", "…", "counting");
+    const servicesCard = statCard(tx("Services"), "…", tx("counting"));
     cards.replaceChildren(
-      statCard("Events", num(byLevel.total), rangeText()),
-      statCard("Errors", num(errors), byLevel.total ? `${((100 * errors) / byLevel.total).toFixed(1)}% of events` : "", errors ? "error" : "", errors ? goSearch(() => setLevel("ERROR")) : null),
-      statCard("Warnings", num(lv.WARN || 0), "", lv.WARN ? "warn" : "", lv.WARN ? goSearch(() => setLevel("WARN")) : null),
+      statCard(tx("Events"), num(byLevel.total), rangeText()),
+      statCard(tx("Errors"), num(errors), byLevel.total ? tx("{pct}% of events", { pct: ((100 * errors) / byLevel.total).toFixed(1) }) : "", errors ? "error" : "", errors ? goSearch(() => setLevel("ERROR")) : null),
+      statCard(tx("Warnings"), num(lv.WARN || 0), "", lv.WARN ? "warn" : "", lv.WARN ? goSearch(() => setLevel("WARN")) : null),
       servicesCard);
     const main = await mainP;
     if (seq !== state.seq) return;
     statBars(box, main, by);
     const byService = await byServiceP;
     if (seq !== state.seq) return;
-    servicesCard.replaceWith(statCard("Services", num(byService.groups.length), byService.groups.slice(0, 3).map((g) => g.key).join(", ")));
+    servicesCard.replaceWith(statCard(tx("Services"), num(byService.groups.length), byService.groups.slice(0, 3).map((g) => groupLabel(g.key)).join(", ")));
   } catch (err) {
     if (seq !== state.seq) return;
     cards.replaceChildren();
-    box.replaceChildren(h("div", { class: "none", text: err.message }));
+    box.replaceChildren(viewState(err));
   }
 }
 
 function statBars(box, res, by) {
   const groups = by === "service" ? res.groups.slice(0, 50) : res.groups;
-  if (!groups.length) { box.replaceChildren(h("div", { class: "none", text: `No events in ${rangeText()}.` })); return; }
+  if (!groups.length) { box.replaceChildren(h("div", { class: "none", text: tx("No events in {range}.", { range: rangeText() }) })); return; }
   const max = Math.max(1, ...groups.map((g) => g.count));
   box.replaceChildren(...groups.map((g) => {
     const fill = h("span", { class: `fill ${by === "level" ? baseLevel(g.key) : ""}` });
     fill.style.width = `${(100 * g.count) / max}%`;
-    return h("div", { class: "row", title: `Show these events`, onclick: () => drill(g.key) },
-      h("span", { class: "key", title: g.key, text: g.key }),
+    return h("div", { class: "row", title: tx("Show these events"), onclick: () => drill(g.key) },
+      h("span", { class: "key", title: groupLabel(g.key), text: groupLabel(g.key) }),
       h("span", { class: "track" }, fill),
       h("span", { class: "n", text: num(g.count) }),
       h("span", { class: "pct", text: res.total ? `${((100 * g.count) / res.total).toFixed(1)}%` : "" }));
@@ -918,29 +981,32 @@ async function catalog() {
   cards.replaceChildren();
   $("catalog-problems").textContent = "";
   const sp = state.span;
-  if (!sp) { $("catalog-problems").textContent = state.ns ? "Could not read the catalog." : "No source has data yet."; return; }
+  const wrap = $("segments").closest(".table-wrap");
+  wrap.hidden = !sp;
+  $("catalog-state").hidden = !!sp;
+  if (!sp) { $("catalog-state").replaceChildren(viewState(state.ns ? state.spanError || new Error(tx("Could not read the catalog.")) : null)); return; }
   cards.append(
-    statCard("Events stored", num(sp.records), `${state.ns}`),
-    statCard("Size on disk", bytes(sp.bytes), sp.records ? `${Math.max(1, Math.round(sp.bytes / sp.records))} bytes per event` : ""),
-    statCard("Segments", num(sp.segments), `${sp.sealed} sealed · ${sp.segments - sp.sealed} being written`),
-    statCard("Time span", sp.max === null ? "–" : duration(sp.max - sp.min),sp.max === null ? "" : `${fmtShort(sp.min)} → ${fmtShort(sp.max)}`));
+    statCard(tx("Events stored"), num(sp.records), `${state.ns}`),
+    statCard(tx("Size on disk"), bytes(sp.bytes), sp.records ? tx("{n} bytes per event", { n: Math.max(1, Math.round(sp.bytes / sp.records)) }) : ""),
+    statCard(tx("Segments"), num(sp.segments), tx("{sealed} sealed · {open} being written", { sealed: sp.sealed, open: sp.segments - sp.sealed })),
+    statCard(tx("Time span"), sp.max === null ? "–" : duration(sp.max - sp.min),sp.max === null ? "" : `${fmtShort(sp.min)} → ${fmtShort(sp.max)}`));
   for (const s of [...sp.raw.segments].reverse()) {
     tbody.append(h("tr", {},
       h("td", { class: "mono", text: s.id }),
-      h("td", {}, h("span", { class: s.sealed ? "badge" : "badge live", text: s.sealed ? "sealed" : "being written" })),
+      h("td", {}, h("span", { class: s.sealed ? "badge" : "badge live", text: s.sealed ? tx("sealed") : tx("being written") })),
       h("td", { class: "num", text: s.records === undefined ? "" : num(s.records) }),
       h("td", { title: s.min_time || "", text: s.min_time ? fmtFull(toMs(s.min_time)) : "" }),
       h("td", { title: s.max_time || "", text: s.max_time ? fmtFull(toMs(s.max_time)) : "" }),
       h("td", { class: "num", text: bytes(s.bytes) })));
   }
   const problems = sp.raw.manifest_problems || [];
-  if (problems.length) $("catalog-problems").textContent = `Manifest problems: ${problems.join("; ")}`;
+  if (problems.length) $("catalog-problems").textContent = tx("Manifest problems: {list}", { list: problems.join("; ") });
 }
 
 // ------------------------------------------------------------------ source explorer
 
 const SVG_NS = "http://www.w3.org/2000/svg";
-const ICONS = {
+const APP_ICONS = {
   folder: "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z",
   drive: "M3 13h18v5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1zM5 13l2.5-7h9L19 13M7 16h.01M10 16h.01",
   project: "M5 3h9l5 5v13H5zM14 3v5h5M8 13h8M8 17h5",
@@ -956,16 +1022,17 @@ const ICONS = {
   sun: "M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4",
   moon: "M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5z",
   system: "M3 5h18v11H3zM8 20h8M12 16v4",
+  alert: "M12 9v4M12 17h.01M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z",
 };
 
 // ------------------------------------------------------------------ theme (system, light or dark; remembered per browser)
 
-const THEMES = { system: ["system", "follows the system"], light: ["sun", "light"], dark: ["moon", "dark"] };
+const THEMES = { system: ["system", tx("follows the system")], light: ["sun", tx("light")], dark: ["moon", tx("dark")] };
 function applyTheme(theme) {
   const t = theme in THEMES ? theme : "system";
   if (t === "system") delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = t;
-  const label = `Theme: ${THEMES[t][1]} (click to change)`;
-  $("theme-btn").replaceChildren(icon(THEMES[t][0]));
+  const label = tx("Theme: {name} (click to change)", { name: THEMES[t][1] });
+  $("theme-btn").replaceChildren(appIcon(THEMES[t][0]));
   $("theme-btn").title = label;
   $("theme-btn").setAttribute("aria-label", label);
   return t;
@@ -975,42 +1042,42 @@ $("theme-btn").addEventListener("click", () => {
   const order = ["system", "light", "dark"];
   theme = applyTheme(order[(order.indexOf(theme) + 1) % order.length]);
   try { localStorage.setItem("ll-theme", theme); } catch { /* private mode: not remembered */ }
-  toast(`Theme: ${THEMES[theme][1]}`);
+  toast(tx("Theme: {name}", { name: THEMES[theme][1] }));
 });
-function icon(name, cls = "") {
+function appIcon(name, cls = "") {
   const svg = document.createElementNS(SVG_NS, "svg");
   svg.setAttribute("viewBox", "0 0 24 24");
   svg.setAttribute("aria-hidden", "true");
   svg.setAttribute("class", ("ic " + cls).trim());
   const p = document.createElementNS(SVG_NS, "path");
-  p.setAttribute("d", ICONS[name] || ICONS.folder);
+  p.setAttribute("d", APP_ICONS[name] || APP_ICONS.folder);
   svg.append(p);
   return svg;
 }
 
 const KINDS = {
-  "python-local": { icon: "python", label: "Service (Python)" },
-  "rust-local": { icon: "python", label: "Service (Rust)" },
-  "typescript-local": { icon: "python", label: "Service (Node.js)" },
-  "dotnet-store": { icon: "dotnet", label: "Service (.NET)" },
-  migrated: { icon: "migrated", label: "Migrated log" },
-  store: { icon: "dotnet", label: "Source" },
+  "python-local": { icon: "python", label: tx("Service (Python)") },
+  "rust-local": { icon: "python", label: tx("Service (Rust)") },
+  "typescript-local": { icon: "python", label: tx("Service (Node.js)") },
+  "dotnet-store": { icon: "dotnet", label: tx("Service (.NET)") },
+  migrated: { icon: "migrated", label: tx("Migrated log") },
+  store: { icon: "dotnet", label: tx("Source") },
 };
 const kindOf = (s) => KINDS[s.kind] || KINDS.store;
-const kindLabel = (s) => (s.kind === "migrated" && s.follow ? "Migrated log (following)" : kindOf(s).label);
+const kindLabel = (s) => (s.kind === "migrated" && s.follow ? tx("Migrated log (following)") : kindOf(s).label);
 const hasData = (s) => s.status === "ok";
 const lastMs = (s) => { const d = ex.derived.get(s.name); return d && d.time === s.last_time ? d.last : (s.last_time ? toMs(s.last_time) : null); };
-const COMPACT = (() => { try { return new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 1 }); } catch { return null; } })(); // older engines: plain numbers
+const COMPACT = (() => { try { return new Intl.NumberFormat(I18N.lang, { notation: "compact", maximumFractionDigits: 1 }); } catch { return null; } })(); // older engines: plain numbers
 const compact = (n) => (COMPACT ? COMPACT.format(n || 0) : num(n));
 const byName = (name) => state.sources.find((s) => s.name === name);
 
 /** live: new events in the last 15 minutes; idle: older; none: nothing indexed yet; bad: the service failed to index it. */
 function activity(s) {
-  if (s.last_error) return ["bad", `Indexing failed: ${s.last_error}`];
-  if (!hasData(s)) return ["none", s.status && s.status !== "ok" ? cap(s.status) : "No events yet"];
+  if (s.last_error) return ["bad", tx("Indexing failed: {error}", { error: s.last_error })];
+  if (!hasData(s)) return ["none", s.status && s.status !== "ok" ? cap(s.status) : tx("No events yet")];
   const newest = Math.max(lastMs(s) || 0, s.last_new_records ? toMs(s.last_new_records) : 0);
-  if (newest && Date.now() - newest < 15 * 60e3) return ["live", "Active: new events in the last 15 minutes"];
-  return ["idle", newest ? `Idle: newest event ${ago(newest)}` : "Idle"];
+  if (newest && Date.now() - newest < 15 * 60e3) return ["live", tx("Active: new events in the last 15 minutes")];
+  return ["idle", newest ? tx("Idle: newest event {ago}", { ago: ago(newest) }) : tx("Idle")];
 }
 const cap = (t) => String(t).charAt(0).toUpperCase() + String(t).slice(1);
 
@@ -1065,7 +1132,7 @@ function buildTree() {
     }
     return c;
   };
-  for (const v of [["all", "All sources", "all"], ["pinned", "Pinned", "star"], ["recent", "Recent", "clock"]]) make(v[0], v[1], v[2], null, null).virtual = v[0];
+  for (const v of [["all", tx("All sources"), "all"], ["pinned", tx("Pinned"), "star"], ["recent", tx("Recent"), "clock"]]) make(v[0], v[1], v[2], null, null).virtual = v[0];
   const location = (id, path, iconName, label) => nodes.get(id) || Object.assign(make(id, label || leafOf(path) || path, iconName, null, path), { top: true });
   for (const r of state.roots) location("loc:" + trimSep(r).toLowerCase(), r, "drive");
   for (const s of state.sources) {
@@ -1080,11 +1147,11 @@ function buildTree() {
       folder = location("proj:" + dir.toLowerCase(), dir, "project");
       if (isUnder(s.path, dir)) for (const part of relParts(s.path, dir).slice(0, -1)) folder = child(folder, part);
     } else if (s.kind === "migrated") {
-      folder = location("migrated", null, "migrated", "Migrated logs");
+      folder = location("migrated", null, "migrated", tx("Migrated logs"));
       const from = (s.migrated_from || [])[0];
       if (from) folder = child(folder, dirOf(from).toLowerCase(), dirOf(from));
     } else {
-      folder = location("other", null, "folder", state.fallback ? "Namespaces" : "Other sources");
+      folder = location("other", null, "folder", state.fallback ? tx("Namespaces") : tx("Other sources"));
     }
     folder.sources.push(s);
     locOf.set(s.name, folder);
@@ -1216,7 +1283,7 @@ const FOLDER_SORTS = {
   last: (a, b) => (aggregate(a).newest || 0) - (aggregate(b).newest || 0),
 };
 
-const COLUMNS = [["name", "Name"], ["loc", "Folder"], ["type", "Type"], ["records", "Events", "num"], ["bytes", "Size", "num"], ["last", "Newest event"]];
+const COLUMNS = [["name", tx("Name")], ["loc", tx("Folder")], ["type", tx("Type")], ["records", tx("Events"), "num"], ["bytes", tx("Size"), "num"], ["last", tx("Newest event")]];
 
 function renderHead(flat) {
   $("ex-list").classList.toggle("flat", flat);
@@ -1245,19 +1312,19 @@ function renderList() {
   if (empty) {
     const node = ex.nodes.get(ex.node);
     const [title, text] = ex.filter.trim()
-      ? [`No source matches “${ex.filter.trim()}”`, "The search looks at names, services, environments and folders."]
+      ? [tx("No source matches “{filter}”", { filter: ex.filter.trim() }), tx("The search looks at names, services, environments and folders.")]
       : state.sources.length === 0
-        ? ["No sources yet", "Register the folder your services log into (llog roots add <folder>) or convert an old log file (llog migrate <file> --name <name>). Then press the rescan button."]
-        : node?.virtual === "pinned" ? ["Nothing pinned", "Select a source and press Pin to keep it here."]
-          : node?.virtual === "recent" ? ["Nothing opened yet", "Sources you open appear here."]
-            : ["No sources in this folder yet", "Services that log into this folder with LatticeLog appear here on the next rescan."];
+        ? [tx("No sources yet"), tx("Register the folder your services log into (llog roots add <folder>) or convert an old log file (llog migrate <file> --name <name>). Then press the rescan button.")]
+        : node?.virtual === "pinned" ? [tx("Nothing pinned"), tx("Select a source and press Pin to keep it here.")]
+          : node?.virtual === "recent" ? [tx("Nothing opened yet"), tx("Sources you open appear here.")]
+            : [tx("No sources in this folder yet"), tx("Services that log into this folder with LatticeLog appear here on the next rescan.")];
     $("ex-empty-title").textContent = title;
     $("ex-empty-text").textContent = text;
   }
   const total = ex.rows.length;
   const recs = sources.reduce((n, s) => n + (s.records || 0), 0) + folders.reduce((n, f) => n + aggregate(f).records, 0);
   const size = sources.reduce((n, s) => n + (s.bytes || 0), 0) + folders.reduce((n, f) => n + aggregate(f).bytes, 0);
-  $("ex-status").textContent = total ? `${num(total)} item${total === 1 ? "" : "s"} · ${num(recs)} events · ${bytes(size)}` : "";
+  $("ex-status").textContent = total ? txn("{n} item · {events} events · {size}", "{n} items · {events} events · {size}", total, { n: num(total), events: num(recs), size: bytes(size) }) : "";
 }
 
 /**
@@ -1309,9 +1376,9 @@ function nameCell(iconEl, name, sub, dotKind, dotTitle) {
 function folderRow(f, i) {
   const a = aggregate(f);
   return h("tr", { class: "folder", "data-i": i, onclick: () => selectRow(i), ondblclick: () => goFolder(f.id), title: f.title },
-    nameCell(icon(f.icon, "k-folder"), folderName(f), `${num(a.sources)} source${a.sources === 1 ? "" : "s"}${a.live ? ` · ${a.live} active` : ""}`, a.live ? "live" : null, a.live ? `${a.live} active source(s)` : null),
+    nameCell(appIcon(f.icon, "k-folder"), folderName(f), txn("{n} source", "{n} sources", a.sources, { n: num(a.sources) }) + (a.live ? " · " + tx("{n} active", { n: a.live }) : ""), a.live ? "live" : null, a.live ? tx("{n} active source(s)", { n: a.live }) : null),
     h("td", { class: "loc" }),
-    h("td", { class: "type muted", text: "Folder" }),
+    h("td", { class: "type muted", text: tx("Folder") }),
     h("td", { class: "num", text: a.records ? num(a.records) : "" }),
     h("td", { class: "num", text: a.bytes ? bytes(a.bytes) : "" }),
     h("td", { class: "last", title: a.newest ? fmtFull(a.newest) : null, text: a.newest ? ago(a.newest) : "" }));
@@ -1322,12 +1389,12 @@ function sourceRow(s, i) {
   const sub = [s.service && s.service !== s.name ? s.service : null, s.environment].filter(Boolean).join(" · ");
   const t = lastMs(s);
   return h("tr", { class: "source" + (hasData(s) ? "" : " nodata") + (s.name === state.ns ? " current" : ""), "data-i": i, onclick: () => selectRow(i), ondblclick: () => hasData(s) && openSource(s.name), title: s.path || s.name },
-    nameCell(icon(kindOf(s).icon, "k-" + (s.kind || "store")), s.name, sub || null, act, actText),
+    nameCell(appIcon(kindOf(s).icon, "k-" + (s.kind || "store")), s.name, sub || null, act, actText),
     h("td", { class: "loc", text: locationText(s) }),
     h("td", { class: "type", text: kindLabel(s) }),
-    h("td", { class: "num", text: hasData(s) ? num(s.records) : "–" }),
+    h("td", { class: "num", text: !hasData(s) ? "–" : s.records === undefined ? "" : num(s.records) }),
     h("td", { class: "num", text: s.bytes ? bytes(s.bytes) : "" }),
-    h("td", { class: "last", title: t ? fmtFull(t) : null, text: t ? ago(t) : (hasData(s) ? "" : "no events yet") }));
+    h("td", { class: "last", title: t ? fmtFull(t) : null, text: t ? ago(t) : (hasData(s) ? "" : tx("no events yet")) }));
 }
 
 function selectRow(i, scroll = false) {
@@ -1371,7 +1438,7 @@ function goUp() {
 function renderCrumbs() {
   const box = $("ex-crumbs");
   if (ex.filter.trim()) {
-    box.replaceChildren(h("span", { class: "crumb here" }, `Search results for “${ex.filter.trim()}”`));
+    box.replaceChildren(h("span", { class: "crumb here" }, tx("Search results for “{filter}”", { filter: ex.filter.trim() })));
     $("ex-up").disabled = false;
     return;
   }
@@ -1379,9 +1446,9 @@ function renderCrumbs() {
   for (let n = ex.nodes.get(ex.node); n; n = n.parent) chain.unshift(n);
   const parts = [];
   chain.forEach((n, i) => {
-    if (i) parts.push(icon("chevron", "sep"));
+    if (i) parts.push(appIcon("chevron", "sep"));
     const last = i === chain.length - 1;
-    parts.push(h("button", { type: "button", class: "crumb" + (last ? " here" : ""), title: n.title, onclick: () => goFolder(n.id) }, i === 0 ? icon(n.icon) : null, folderName(n)));
+    parts.push(h("button", { type: "button", class: "crumb" + (last ? " here" : ""), title: n.title, onclick: () => goFolder(n.id) }, i === 0 ? appIcon(n.icon) : null, folderName(n)));
   });
   box.replaceChildren(...parts);
   $("ex-up").disabled = !chain.length || !chain[chain.length - 1].parent;
@@ -1395,8 +1462,8 @@ function renderTree() {
     const a = aggregate(node);
     const row = h("div", { class: "tn" + (ex.node === node.id && !ex.filter.trim() ? " active" : ""), role: "treeitem", tabindex: "0", title: node.title, "aria-expanded": kids.length ? String(open) : null,
       onclick: () => goFolder(node.id), onkeydown: (ev) => { if (ev.key === "Enter") goFolder(node.id); else if (ev.key === "ArrowRight" && kids.length && !open) toggleOpen(node.id); else if (ev.key === "ArrowLeft" && open) toggleOpen(node.id); } },
-    kids.length ? h("button", { type: "button", class: "tw" + (open ? " open" : ""), tabindex: "-1", "aria-label": open ? "Collapse" : "Expand", onclick: (ev) => { ev.stopPropagation(); toggleOpen(node.id); } }, icon("chevron")) : h("span", { class: "tw" }),
-    icon(node.icon, "k-" + node.icon), h("span", { class: "tl" }, node.label, node.hint ? h("span", { class: "th", text: node.hint }) : null), h("span", { class: "tc", text: a.sources ? num(a.sources) : "" }));
+    kids.length ? h("button", { type: "button", class: "tw" + (open ? " open" : ""), tabindex: "-1", "aria-label": open ? tx("Collapse") : tx("Expand"), onclick: (ev) => { ev.stopPropagation(); toggleOpen(node.id); } }, appIcon("chevron")) : h("span", { class: "tw" }),
+    appIcon(node.icon, "k-" + node.icon), h("span", { class: "tl" }, node.label, node.hint ? h("span", { class: "th", text: node.hint }) : null), h("span", { class: "tc", text: a.sources ? num(a.sources) : "" }));
     row.style.paddingLeft = `${6 + depth * 14}px`;
     const out = [row];
     if (open) for (const k of kids) out.push(...item(k, depth + 1));
@@ -1407,9 +1474,9 @@ function renderTree() {
   tops.sort((a, b) => order(a) - order(b) || COLL.compare(folderName(a), folderName(b)));
   const section = (title, nodes) => nodes.length ? [h("div", { class: "tsec", text: title }), ...nodes.flatMap((n) => item(n, 0))] : [];
   tree.replaceChildren(
-    ...section("Quick access", ["all", "pinned", "recent"].map((id) => ex.nodes.get(id))),
-    ...section("Folders", tops.filter((n) => order(n) < 2)),
-    ...section("Other", tops.filter((n) => order(n) >= 2)));
+    ...section(tx("Quick access"), ["all", "pinned", "recent"].map((id) => ex.nodes.get(id))),
+    ...section(tx("Folders"), tops.filter((n) => order(n) < 2)),
+    ...section(tx("Other"), tops.filter((n) => order(n) >= 2)));
 }
 
 function toggleOpen(id) {
@@ -1422,9 +1489,9 @@ function kv(rows) {
 }
 
 function copyButton(text) {
-  return h("button", { type: "button", class: "ghost small", title: "Copy", onclick: async () => {
-    try { await navigator.clipboard.writeText(text); toast("Copied"); } catch { toast("Copy is not available here"); }
-  } }, "Copy");
+  return h("button", { type: "button", class: "ghost small", title: tx("Copy"), onclick: async () => {
+    try { await navigator.clipboard.writeText(text); toast(tx("Copied")); } catch { toast(tx("Copy is not available here")); }
+  } }, tx("Copy"));
 }
 
 function renderPreview() {
@@ -1435,15 +1502,15 @@ function renderPreview() {
   const node = r?.type === "folder" ? r.node : ex.nodes.get(ex.node);
   if (!node) { box.replaceChildren(); return; }
   const a = ex.filter.trim() ? null : aggregate(node);
-  if (!a) { box.replaceChildren(h("p", { class: "muted small pv-hint", text: "Select a source to see its details." })); return; }
+  if (!a) { box.replaceChildren(h("p", { class: "muted small pv-hint", text: tx("Select a source to see its details.") })); return; }
   box.replaceChildren(...[
-    h("div", { class: "pv-head" }, h("div", { class: "pv-icon" }, icon(node.icon)), h("div", { class: "pv-title" }, h("h2", { text: folderName(node) }), h("span", { class: "muted small", text: node.virtual ? "Collection" : "Folder" }))),
-    r?.type === "folder" ? h("div", { class: "pv-actions" }, h("button", { type: "button", class: "primary", onclick: () => goFolder(node.id) }, "Open folder")) : null,
+    h("div", { class: "pv-head" }, h("div", { class: "pv-icon" }, appIcon(node.icon)), h("div", { class: "pv-title" }, h("h2", { text: folderName(node) }), h("span", { class: "muted small", text: node.virtual ? tx("Collection") : tx("Folder") }))),
+    r?.type === "folder" ? h("div", { class: "pv-actions" }, h("button", { type: "button", class: "primary", onclick: () => goFolder(node.id) }, tx("Open folder"))) : null,
     h("div", { class: "pv-cards" },
-      miniStat("Sources", num(a.sources)), miniStat("Active now", num(a.live)),
-      miniStat("Events", compact(a.records)), miniStat("On disk", bytes(a.bytes))),
-    kv([["Newest event", a.newest ? `${ago(a.newest)} (${fmtFull(a.newest)})` : null], ["Path", node.path, node.path ? copyButton(node.path) : null]]),
-    h("p", { class: "muted small pv-hint", text: "Double-click a source (or select it and press Enter) to search its logs." })].filter(Boolean));
+      miniStat(tx("Sources"), num(a.sources)), miniStat(tx("Active now"), num(a.live)),
+      miniStat(tx("Events"), compact(a.records)), miniStat(tx("On disk"), bytes(a.bytes))),
+    kv([[tx("Newest event"), a.newest ? `${ago(a.newest)} (${fmtFull(a.newest)})` : null], [tx("Path"), node.path, node.path ? copyButton(node.path) : null]]),
+    h("p", { class: "muted small pv-hint", text: tx("Double-click a source (or select it and press Enter) to search its logs.") })].filter(Boolean));
 }
 
 function miniStat(label, value) { return h("div", { class: "mini" }, h("span", { class: "mini-v", text: value }), h("span", { class: "mini-l", text: label })); }
@@ -1452,36 +1519,36 @@ function sourcePreview(box, s) {
   const [act, actText] = activity(s);
   // Redrawn for the same source (a live update): keep its chart until the new one is ready instead of a spinner.
   const prev = $("pv-chart");
-  const chart = prev && prev.dataset.src === s.name ? [...prev.childNodes] : [h("div", { class: "loading small" }, h("span", { class: "spinner" }), "Reading…")];
+  const chart = prev && prev.dataset.src === s.name ? [...prev.childNodes] : [h("div", { class: "loading small" }, h("span", { class: "spinner" }), tx("Reading…"))];
   const pinned = lib.pins.includes(s.name);
   const can = hasData(s);
   const first = s.first_time ? toMs(s.first_time) : null;
   const last = lastMs(s);
   box.replaceChildren(...[
     h("div", { class: "pv-head" },
-      h("div", { class: "pv-icon k-" + (s.kind || "store") }, icon(kindOf(s).icon)),
+      h("div", { class: "pv-icon k-" + (s.kind || "store") }, appIcon(kindOf(s).icon)),
       h("div", { class: "pv-title" }, h("h2", { text: s.name }), h("span", { class: "muted small", text: kindLabel(s) })),
-      h("button", { type: "button", class: "ghost icon-btn pin" + (pinned ? " on" : ""), title: pinned ? "Unpin" : "Pin to Quick access", "aria-pressed": String(pinned), onclick: () => togglePin(s.name) }, icon("star"))),
+      h("button", { type: "button", class: "ghost icon-btn pin" + (pinned ? " on" : ""), title: pinned ? tx("Unpin") : tx("Pin to Quick access"), "aria-pressed": String(pinned), onclick: () => togglePin(s.name) }, appIcon("star"))),
     h("p", { class: "pv-activity " + act }, h("span", { class: "dot " + act }), actText),
     h("div", { class: "pv-actions" },
-      h("button", { type: "button", class: "primary", disabled: !can, onclick: () => openSource(s.name) }, "Open logs"),
-      h("button", { type: "button", disabled: !can, onclick: () => openSource(s.name, "search", () => setLevel("ERROR")) }, "Errors"),
-      h("button", { type: "button", disabled: !can, onclick: () => openSource(s.name, "stats") }, "Overview")),
+      h("button", { type: "button", class: "primary", disabled: !can, onclick: () => openSource(s.name) }, tx("Open logs")),
+      h("button", { type: "button", disabled: !can, onclick: () => openSource(s.name, "search", () => setLevel("ERROR")) }, tx("Errors")),
+      h("button", { type: "button", disabled: !can, onclick: () => openSource(s.name, "stats") }, tx("Overview"))),
     can ? h("div", { class: "pv-chart", id: "pv-chart", "data-src": s.name }, ...chart) : null,
     kv([
-      ["Events", can ? num(s.records) : "none yet"],
-      ["Size", s.bytes ? bytes(s.bytes) : null],
-      ["From", first ? fmtFull(first) : null],
-      ["To", last ? `${fmtFull(last)} (${ago(last)})` : null],
-      ["Service", s.service && s.service !== s.name ? s.service : null],
-      ["Environment", s.environment],
-      ["Processes", ["python-local", "rust-local", "typescript-local"].includes(s.kind) ? s.processes : null],
-      ["Retention", s.retention],
-      ["Indexed", s.last_indexed ? ago(toMs(s.last_indexed)) : null],
-      ["Last error", s.last_error],
-      ["Folder", s.path, s.path ? copyButton(s.path) : null],
-      ["Migrated from", (s.migrated_from || []).join("\n") || null],
-      ["Note", s.records_note],
+      [tx("Events"), !can ? tx("none yet") : s.records === undefined ? null : num(s.records)],
+      [tx("Size"), s.bytes ? bytes(s.bytes) : null],
+      [tx("From"), first ? fmtFull(first) : null],
+      [tx("To"), last ? `${fmtFull(last)} (${ago(last)})` : null],
+      [tx("Service"), s.service && s.service !== s.name ? s.service : null],
+      [tx("Environment"), s.environment],
+      [tx("Processes"), ["python-local", "rust-local", "typescript-local"].includes(s.kind) ? s.processes : null],
+      [tx("Retention"), s.retention],
+      [tx("Indexed"), s.last_indexed ? ago(toMs(s.last_indexed)) : null],
+      [tx("Last error"), s.last_error],
+      [tx("Folder"), s.path, s.path ? copyButton(s.path) : null],
+      [tx("Migrated from"), (s.migrated_from || []).join("\n") || null],
+      [tx("Note"), s.records_note],
     ])].filter(Boolean));
   // Holding an arrow key passes many rows: count only for the row the selection stops on (cached ones draw at once).
   clearTimeout(ex.pvTimer);
@@ -1506,7 +1573,7 @@ async function previewStats(s) {
       data = { levels, time, bucket, first, last };
       ex.stats.set(key, data);
     } catch (err) {
-      if (seq === ex.seq && $("pv-chart")) $("pv-chart").replaceChildren(h("p", { class: "muted small", text: `Could not read it: ${err.message}` }));
+      if (seq === ex.seq && $("pv-chart")) $("pv-chart").replaceChildren(h("p", { class: "muted small", text: tx("Could not read it: {error}", { error: err.message }) }));
       return;
     }
   }
@@ -1524,14 +1591,14 @@ async function previewStats(s) {
     const bars = [];
     for (let t = start; t <= data.last && bars.length < 60; t += width) bars.push([t, counts.get(t) || 0]);
     const max = Math.max(1, ...bars.map((b) => b[1]));
-    parts.push(h("div", { class: "pv-label muted small", text: `Events over time · ${data.bucket[2]} per bar` }),
-      h("div", { class: "spark" }, ...bars.map(([t, n]) => { const sp = h("span", { title: `${fmtShort(t)}: ${num(n)} event${n === 1 ? "" : "s"}` }); sp.style.height = n ? `${Math.max(4, (100 * n) / max)}%` : "0"; return sp; })),
+    parts.push(h("div", { class: "pv-label muted small", text: tx("Events over time · {label} per bar", { label: data.bucket[2] }) }),
+      h("div", { class: "spark" }, ...bars.map(([t, n]) => { const sp = h("span", { title: txn("{when}: {n} event", "{when}: {n} events", n, { when: fmtShort(t), n: num(n) }) }); sp.style.height = n ? `${Math.max(4, (100 * n) / max)}%` : "0"; return sp; })),
       h("div", { class: "hist-axis" }, h("span", { text: fmtShort(start) }), h("span", { text: fmtShort(data.last) })));
   }
-  parts.push(h("div", { class: "pv-label muted small", text: "Levels" }),
+  parts.push(h("div", { class: "pv-label muted small", text: tx("Levels") }),
     h("div", { class: "lvlbar" }, ...levels.map(([k, n]) => { const sp = h("span", { class: k, title: `${k}: ${num(n)}` }); sp.style.width = `${(100 * n) / total}%`; return sp; })),
-    h("div", { class: "lvl-legend" }, ...levels.map(([k, n]) => h("button", { type: "button", class: "lg", title: `Search ${k} events`, onclick: () => openSource(s.name, "search", () => setLevel(order.includes(k) ? k : "")) },
-      h("span", { class: "sw " + k }), h("span", { text: k }), h("b", { text: compact(n) })))));
+    h("div", { class: "lvl-legend" }, ...levels.map(([k, n]) => h("button", { type: "button", class: "lg", title: tx("Search {level} events", { level: groupLabel(k) }), onclick: () => openSource(s.name, "search", () => setLevel(order.includes(k) ? k : "")) },
+      h("span", { class: "sw " + k }), h("span", { text: groupLabel(k) }), h("b", { text: compact(n) })))));
   $("pv-chart").replaceChildren(...parts);
 }
 
@@ -1554,7 +1621,7 @@ async function renderExplorer(mode = "local") {
       $("source-btn").hidden = state.sources.length === 0;
     }
   } catch (err) {
-    toast(`Could not rescan: ${err.message}`);
+    toast(tx("Could not rescan: {error}", { error: err.message }));
   } finally {
     $("ex-refresh").classList.remove("spinning");
   }
@@ -1584,9 +1651,9 @@ async function openSource(name, view = "search", setup = null) {
 function renderSourceButton() {
   const s = byName(state.ns);
   $("source-btn").replaceChildren(
-    icon(s ? kindOf(s).icon : "folder", "sb-ic"),
-    h("span", { class: "sb-name", text: s ? s.name : "Choose a source" }),
-    icon("chevron", "sb-chev"));
+    appIcon(s ? kindOf(s).icon : "folder", "sb-ic"),
+    h("span", { class: "sb-name", text: s ? s.name : tx("Choose a source") }),
+    appIcon("chevron", "sb-chev"));
 }
 
 // ------------------------------------------------------------------ quick switcher (Ctrl+K)
@@ -1619,12 +1686,12 @@ function renderPalette() {
   $("pal-list").replaceChildren(...(pal.items.length ? pal.items.map((s, i) => {
     const t = lastMs(s);
     return h("li", { class: "pal-item" + (hasData(s) ? "" : " dim"), role: "option", id: "pal-" + i, onclick: () => palPick(i), onmousemove: () => { if (pal.sel !== i) { pal.sel = i; markPalette(); } } },
-      icon(kindOf(s).icon, "k-" + (s.kind || "store")),
+      appIcon(kindOf(s).icon, "k-" + (s.kind || "store")),
       h("span", { class: "pal-name", text: s.name }),
       h("span", { class: "pal-loc", text: locationText(s) }),
-      h("span", { class: "pal-meta", text: hasData(s) ? `${compact(s.records)} · ${t ? ago(t) : ""}` : "no events yet" }),
-      !words.length && lib.recent.includes(s.name) ? h("span", { class: "badge", text: s.name === state.ns ? "current" : "recent" }) : null);
-  }) : [h("li", { class: "pal-none muted", text: "No source matches." })]));
+      h("span", { class: "pal-meta", text: hasData(s) ? `${compact(s.records)} · ${t ? ago(t) : ""}` : tx("no events yet") }),
+      !words.length && lib.recent.includes(s.name) ? h("span", { class: "badge", text: s.name === state.ns ? tx("current") : tx("recent") }) : null);
+  }) : [h("li", { class: "pal-none muted", text: tx("No source matches.") })]));
   markPalette();
 }
 
@@ -1660,8 +1727,8 @@ const live = { ctrl: null, on: false, retry: 1000, timer: 0, version: -1, pendin
 
 function connectedStatus() {
   const n = state.sources.length;
-  setStatus(`${live.on ? "Live" : "Connected"} · ${n === 1 ? "1 source" : `${num(n)} sources`}`, "ok");
-  $("status").title = live.on ? "Updates arrive by themselves: no need to reload." : "";
+  setStatus(live.on ? txn("Live · {n} source", "Live · {n} sources", n, { n: num(n) }) : txn("Connected · {n} source", "Connected · {n} sources", n, { n: num(n) }), "ok");
+  $("status").title = live.on ? tx("Updates arrive by themselves: no need to reload.") : "";
 }
 
 function stopLive() {
@@ -1695,11 +1762,11 @@ async function startLive() {
   if (status === 404) { connectedStatus(); return; } // a server or an older service: no live route
   if (status === 401 || status === 403) {
     // The service makes a new token each time it starts (after an update or a restart): this page's one is over.
-    setStatus("Not connected", "bad");
-    showConnect("LatticeLog restarted, so this page needs the new token. Run llog ui to open the console again.");
+    setStatus(tx("Not connected"), "bad");
+    showConnect(tx("LatticeLog restarted, so this page needs the new token. Run llog ui to open the console again."));
     return;
   }
-  setStatus("Reconnecting…", "");
+  setStatus(tx("Reconnecting…"), "");
   live.timer = setTimeout(startLive, live.retry);
   live.retry = Math.min(live.retry * 2, 15000);
 }
@@ -1811,12 +1878,12 @@ function refreshView(note) {
 
 // Quick searches: plain-language buttons that set the level, a filter or the time range (no syntax shown).
 const QUICK = [
-  ["Only errors", "Errors and fatal errors", () => setLevel("ERROR")],
-  ["Errors and warnings", "Anything that looks wrong", () => setLevel("WARN")],
-  ["With an exception", "Events that carry a stack trace", () => addChip("EXISTS(exception.type)")],
-  ["Part of a trace", "Events linked to a request trace", () => addChip("EXISTS(trace_id)")],
-  ["Last hour", "Only the last 60 minutes", () => setRange("1h")],
-  ["Start over", "No filters, all time", () => { clearFilters(); setRange("all"); }],
+  [tx("Only errors"), tx("Errors and fatal errors"), () => setLevel("ERROR")],
+  [tx("Errors and warnings"), tx("Anything that looks wrong"), () => setLevel("WARN")],
+  [tx("With an exception"), tx("Events that carry a stack trace"), () => addChip("EXISTS(exception.type)")],
+  [tx("Part of a trace"), tx("Events linked to a request trace"), () => addChip("EXISTS(trace_id)")],
+  [tx("Last hour"), tx("Only the last 60 minutes"), () => setRange("1h")],
+  [tx("Start over"), tx("No filters, all time"), () => { clearFilters(); setRange("all"); }],
 ];
 function closeHelp() { $("help").hidden = true; $("help-toggle").setAttribute("aria-expanded", "false"); }
 $("quick").replaceChildren(...QUICK.map(([label, hint, fn]) => h("button", { type: "button", class: "quick-btn", onclick: () => { fn(); closeHelp(); runSearch(); } },
@@ -1824,25 +1891,25 @@ $("quick").replaceChildren(...QUICK.map(([label, hint, fn]) => h("button", { typ
 
 // For experts: what to type for common needs, each with a Try button.
 const RECIPES = [
-  ["A word anywhere", "timeout"],
-  ["An exact phrase", "\"connection refused\""],
-  ["One service", "service = 'orders-api'"],
-  ["Leave a service out", "NOT service = 'health-check'"],
-  ["Text in the message", "message CONTAINS 'payment'"],
-  ["Two conditions at once", "level >= WARN AND service = 'orders-api'"],
+  [tx("A word anywhere"), "timeout"],
+  [tx("An exact phrase"), "\"connection refused\""],
+  [tx("One service"), "service = 'orders-api'"],
+  [tx("Leave a service out"), "NOT service = 'health-check'"],
+  [tx("Text in the message"), "message CONTAINS 'payment'"],
+  [tx("Two conditions at once"), "level >= WARN AND service = 'orders-api'"],
 ];
 $("recipes").replaceChildren(...RECIPES.map(([what, q]) => h("tr", {},
   h("td", { class: "rc-what", text: what }), h("td", {}, h("code", { text: q })),
-  h("td", { class: "rc-try" }, h("button", { type: "button", class: "ghost small", onclick: () => { $("where").value = q; syncClear(); closeHelp(); runSearch(); } }, "Try")))));
+  h("td", { class: "rc-try" }, h("button", { type: "button", class: "ghost small", onclick: () => { $("where").value = q; syncClear(); closeHelp(); runSearch(); } }, tx("Try"))))));
 
 // ------------------------------------------------------------------ guided filters (+ Filter)
 
 // Pick a field, then one of the values present in the current results (with counts): no query syntax needed.
 const FILTER_FIELDS = [
-  { label: "Service", by: "service", field: "service", hint: "Which service wrote the event" },
-  { label: "Event", by: "event", field: "event", hint: "The event name" },
-  { label: "Exception type", by: "exception.type", field: "exception.type", hint: "Events that carry an exception" },
-  { label: "Has a trace", expr: "EXISTS(trace_id)", hint: "Events that belong to a distributed trace" },
+  { label: tx("Service"), by: "service", field: "service", hint: tx("Which service wrote the event") },
+  { label: tx("Event"), by: "event", field: "event", hint: tx("The event name") },
+  { label: tx("Exception type"), by: "exception.type", field: "exception.type", hint: tx("Events that carry an exception") },
+  { label: tx("Has a trace"), expr: "EXISTS(trace_id)", hint: tx("Events that belong to a distributed trace") },
 ];
 const fmenu = { field: null, values: [], sel: 0 };
 
@@ -1860,17 +1927,17 @@ function closeFilterMenu() {
 function renderFilterMenu() {
   const box = $("filter-menu");
   if (!fmenu.field) {
-    box.replaceChildren(h("div", { class: "fm-title", text: "Filter by" }),
+    box.replaceChildren(h("div", { class: "fm-title", text: tx("Filter by") }),
       ...FILTER_FIELDS.map((f) => h("button", { type: "button", class: "fm-field", onclick: () => pickFilterField(f) },
         h("span", { class: "fm-name", text: f.label }), h("span", { class: "fm-hint", text: f.hint }))));
     box.querySelector("button")?.focus();
     return;
   }
   const f = fmenu.field;
-  const input = h("input", { class: "fm-search", placeholder: "Type to narrow the list…", spellcheck: "false", "aria-label": `Find a value of ${f.label}` });
-  const list = h("div", { class: "fm-list", role: "listbox" }, h("div", { class: "loading small" }, h("span", { class: "spinner" }), "Counting…"));
+  const input = h("input", { class: "fm-search", placeholder: tx("Type to narrow the list…"), spellcheck: "false", "aria-label": tx("Find a value of {field}", { field: f.label }) });
+  const list = h("div", { class: "fm-list", role: "listbox" }, h("div", { class: "loading small" }, h("span", { class: "spinner" }), tx("Counting…")));
   box.replaceChildren(
-    h("div", { class: "fm-head" }, h("button", { type: "button", class: "ghost icon-btn small", "aria-label": "Back", onclick: () => { fmenu.field = null; renderFilterMenu(); } }, "‹"),
+    h("div", { class: "fm-head" }, h("button", { type: "button", class: "ghost icon-btn small", "aria-label": tx("Back"), onclick: () => { fmenu.field = null; renderFilterMenu(); } }, "‹"),
       h("span", { class: "fm-title", text: f.label })),
     input, list);
   input.addEventListener("input", () => { fmenu.sel = 0; renderFilterValues(list, input.value); });
@@ -1887,7 +1954,7 @@ function renderFilterMenu() {
     fmenu.values = res.groups;
     fmenu.total = res.total;
     renderFilterValues(list, input.value);
-  }).catch((err) => { if (fmenu.field === f) list.replaceChildren(h("p", { class: "muted small fm-empty", text: `Could not count: ${err.message}` })); });
+  }).catch((err) => { if (fmenu.field === f) list.replaceChildren(h("p", { class: "muted small fm-empty", text: tx("Could not count: {error}", { error: err.message }) })); });
 }
 
 function pickFilterField(f) {
@@ -1901,7 +1968,7 @@ function renderFilterValues(list, q) {
   const words = q.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const values = fmenu.values.filter((g) => words.every((w) => String(g.key).toLowerCase().includes(w)));
   if (!values.length) {
-    list.replaceChildren(h("p", { class: "muted small fm-empty", text: fmenu.values.length ? "Nothing matches." : `No ${f.label.toLowerCase()} in these results.` }));
+    list.replaceChildren(h("p", { class: "muted small fm-empty", text: fmenu.values.length ? tx("Nothing matches.") : tx("No {field} in these results.", { field: f.label.toLowerCase() }) }));
     return;
   }
   const max = Math.max(1, ...values.map((g) => g.count));
@@ -1913,7 +1980,7 @@ function renderFilterValues(list, q) {
       closeFilterMenu();
       addChip(none ? `${f.field} IS NULL` : `${f.field} = ${quote(g.key)}`); // the fields above are plain query names
       runSearch();
-    } }, fill, h("span", { class: "fm-v" + (none ? " muted" : ""), text: none ? "(none)" : g.key }), h("span", { class: "fm-n", text: compact(g.count) }));
+    } }, fill, h("span", { class: "fm-v" + (none ? " muted" : ""), text: groupLabel(g.key) }), h("span", { class: "fm-n", text: compact(g.count) }));
   }));
   markFilterValues(list);
 }
@@ -1927,16 +1994,16 @@ document.addEventListener("mousedown", (ev) => { if (!$("filter-menu").hidden &&
 
 $("auth").addEventListener("submit", (ev) => {
   ev.preventDefault();
-  const t = $("token").value.trim();
-  if (!t) { $("connect-error").textContent = "Paste a token first."; return; }
-  state.token = t;
-  sessionStorage.setItem("ll-token", t);
+  const token = $("token").value.trim();
+  if (!token) { $("connect-error").textContent = tx("Paste a token first."); return; }
+  state.token = token;
+  sessionStorage.setItem("ll-token", token);
   $("token").value = "";
   connect();
 });
 $("change-token").addEventListener("click", () => showConnect("", true));
 // A new /ui#token=... opened in a tab that already shows the console (the service restarted with a new token).
-window.addEventListener("hashchange", () => { const t = takeHashToken(); if (t) { state.token = t; connect(); } });
+window.addEventListener("hashchange", () => { const token = takeHashToken(); if (token) { state.token = token; connect(); } });
 $("cancel-token").addEventListener("click", () => showApp());
 $("source-btn").addEventListener("click", () => { if (state.view !== "sources") switchView("sources"); });
 $("ex-up").addEventListener("click", goUp);
@@ -2020,7 +2087,7 @@ $("prev").addEventListener("click", () => selectEvent(state.selected - 1));
 $("next").addEventListener("click", () => selectEvent(state.selected + 1));
 $("copy-json").addEventListener("click", async (ev) => {
   ev.preventDefault();
-  try { await navigator.clipboard.writeText($("detail-json").textContent); toast("JSON copied"); } catch { toast("Copy is not available here"); }
+  try { await navigator.clipboard.writeText($("detail-json").textContent); toast(tx("JSON copied")); } catch { toast(tx("Copy is not available here")); }
 });
 
 document.addEventListener("keydown", (ev) => {
@@ -2059,4 +2126,4 @@ document.addEventListener("keydown", (ev) => {
 $("order").value = prefs.order === "asc" ? "asc" : "desc";
 setRange(state.range in RANGES || state.range === "all" ? state.range : "24h");
 setLevel("");
-if (state.token) connect(); else { setStatus("Not connected", "bad"); showConnect(""); }
+if (state.token) connect(); else { setStatus(tx("Not connected"), "bad"); showConnect(""); }

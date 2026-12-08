@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0-alpha.3 — 2026-12-08
 
 Enterprise administration, phase 1 (`docs/enterprise/README.md`). Everything is optional: a server started as before
 behaves as before. The only new dependencies are the optional `chacha20poly1305` and `aead-stream` (feature
@@ -127,9 +127,28 @@ A review of everything above, with a test for each finding (`docs/enterprise/REA
 
 ### Console: Admin tab
 
-- Shown only to admin tokens: overview, namespaces, access (tokens and audit), storage, retention, backup and
-  recovery, operations, high availability (role, epoch, replication, promotion) and security. Destructive actions ask
-  for the namespace name, and promotion for `promote`.
+- Shown only to admin tokens and grouped as System (overview, alerts, activity, high availability), Data management
+  (namespaces, storage, retention), Protection (backup and recovery, security, access) and Automation (operations).
+  Each page has its own address (`#admin/<section>/<namespace>`), states its scope, and has a keyboard shortcut
+  (`g` then a key; `?` lists them). Record of the redesign: `docs/product/admin-console.md`.
+- Overview with health per component and its reason, ingest and refused-request history kept in memory since the
+  server started, alerts with why they matter and what to do, a namespace detail page, retention preview before
+  applying, protection by namespace with a three-step restore, token profiles with last use and rotation with a grace
+  period, a schedule builder with the next runs, and runs diagnostics. Destructive actions ask for the resource name.
+- New, additive server endpoints and fields: `GET /v1/admin/metrics/history`, `GET /v1/admin/schedule/preview`,
+  `POST /v1/admin/remote/check`, audit filters and paging, token `last_used`, legal hold reason, author and time,
+  uptime, TLS state, refused requests by reason and directory sizes in the overview.
+- Compaction and erasure by filter are written to the audit log (`namespace.compact`, `namespace.erase` with its
+  filter); before, neither left an entry.
+- `GET /v1/admin/backups` still lists the local backups when the remote copy cannot be reached (`remote` null per
+  backup, the reason in `remote_error`); before, the whole request failed and nothing could be restored from the
+  console while the remote copy was down.
+
+### Console: English and Spanish
+
+- The whole console, including the Admin tab, is translated into Spanish. The language follows the browser until the
+  **EN/ES** button picks one; dates and numbers follow it too. Log data and the server's own messages stay as they
+  are. A test checks that every text of the console has its translation and that the catalog holds nothing unused.
 
 ### Not in this release
 

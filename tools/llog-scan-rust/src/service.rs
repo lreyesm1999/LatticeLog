@@ -1011,10 +1011,7 @@ impl Host {
         }
         let asset = match request.path.as_str() {
             "/" | "/ui" | "/ui/" => Some("index.html"),
-            "/ui/app.js" => Some("app.js"),
-            "/ui/admin.js" => Some("admin.js"),
-            "/ui/app.css" => Some("app.css"),
-            _ => None,
+            path => path.strip_prefix("/ui/"),
         };
         if let Some((content_type, body)) = asset.and_then(local::console_asset) {
             let extra = format!(

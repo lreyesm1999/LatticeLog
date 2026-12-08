@@ -157,10 +157,14 @@ pub fn create(server: &Server, ns: &str, keep: Option<usize>) -> ApiResult<Value
     }
     // Uploads this backup and any earlier one a failed upload left behind; prunes and sweeps the remote copy.
     let remote = match server.remote.as_deref() {
-        Some(target) => Some(
-            super::remote::sync(server, target, ns, keep)
-                .map_err(|error| super::remote::failed(error, &name))?,
-        ),
+        Some(target) => {
+            let synced = super::remote::sync(server, target, ns, keep);
+            // The client's error text names the operation, host and S3 code, never credentials.
+            server
+                .insight
+                .uploaded(ns, &name, synced.as_ref().err().map(ToString::to_string));
+            Some(synced.map_err(|error| super::remote::failed(error, &name))?)
+        }
         None => None,
     };
     Ok(json!({

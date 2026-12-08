@@ -306,6 +306,7 @@ pub fn admin_allowed(server: &Server, method: &axum::http::Method, path: &str) -
         "/v1/admin/erase",
         "/v1/admin/retention",
         "/v1/admin/compact",
+        "/v1/admin/remote/check",
     ];
     if local.iter().any(|prefix| path.starts_with(prefix)) {
         return None;
