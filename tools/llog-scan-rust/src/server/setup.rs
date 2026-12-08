@@ -356,8 +356,8 @@ pub fn init(options: &InitOptions) -> io::Result<Value> {
 
     let control = Control::open(data)?;
     let auth = match &config.tokens {
-        Some(path) => Auth::from_file(&config::resolve(data, path), [0; 32])?,
-        None => Auth::without_file([0; 32]),
+        Some(path) => Auth::from_file(&config::resolve(data, path), super::new_key()?)?,
+        None => Auth::without_file(super::new_key()?),
     };
     if admin_exists(&auth, &control) && !options.new_admin {
         steps.push(json!({"step": "admin_token", "result": "kept", "detail": "an admin token exists; --new-admin-token makes another"}));
@@ -396,8 +396,8 @@ pub fn setup_code(data: &Path, new: bool) -> io::Result<Value> {
     let config = config::load(&data.join(config::FILE))?.unwrap_or_default();
     let control = Control::open(data)?;
     let auth = match &config.tokens {
-        Some(path) => Auth::from_file(&config::resolve(data, path), [0; 32])?,
-        None => Auth::without_file([0; 32]),
+        Some(path) => Auth::from_file(&config::resolve(data, path), super::new_key()?)?,
+        None => Auth::without_file(super::new_key()?),
     };
     if admin_exists(&auth, &control) {
         return Err(io::Error::new(

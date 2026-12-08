@@ -11,8 +11,8 @@
   wrong codes delete it. No default password exists.
 - **`latticelog-server init`**: prepares a data folder headless (`server.toml`, self-signed certificate, first admin
   token, optional ingest token with `--namespace`). Idempotent; refuses while a server runs on the folder.
-- **TLS modes**: `--tls self-signed|pem|pfx|off`. Self-signed certificates are made once in `tls/` (rcgen, ECDSA
-  P-256, 397 days, extra names with `--tls-name`); PEM chain and PKCS#8 key with `--tls-cert`/`--tls-key`; PFX as
+- **TLS modes**: `--tls self-signed|pem|pfx|off`. Self-signed certificates are made once in `tls/` (rcgen; ECDSA
+  P-256, RSA 2048 on Windows, 397 days, extra names with `--tls-name`); PEM chain and PKCS#8 key with `--tls-cert`/`--tls-key`; PFX as
   before. An explicit certificate wins over `LATTICELOG_TLS`. `docs/deploy/tls.md`.
 - **`server.toml`** in the data folder (or `--config`): optional declarative configuration; command line and
   environment win. Unknown keys are refused. `latticelog-server config validate`.
@@ -33,7 +33,7 @@
   with cosign; `latest` only moves on stable releases. Releases also attach `latticelog-server` for win-x64,
   linux-x64, linux-arm64 and macos-arm64, with a cosign-signed `SHA256SUMS` and provenance attestations. CI starts
   the server from an empty folder over TLS on Windows, macOS and Linux arm64 on every push.
-- New dependency: `rcgen` (feature `server-pilot`, with `ring`).
+- New dependencies: `rcgen` (feature `server-pilot`, with `ring`); on Windows `rsa` and `rand_core` (SChannel cannot load ECDSA PKCS#8 keys).
 
 ### Administration
 

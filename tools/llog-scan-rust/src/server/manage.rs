@@ -592,7 +592,7 @@ fn doctor(args: &mut Args) -> Res<Outcome> {
     let auth = match &config.tokens {
         Some(path) => {
             let path = config::resolve(&data, path);
-            match super::auth::Auth::from_file(&path, [0; 32]) {
+            match super::auth::Auth::from_file(&path, super::new_key()?) {
                 Ok(auth) => {
                     report.add(
                         "tokens_file",
@@ -613,7 +613,7 @@ fn doctor(args: &mut Args) -> Res<Outcome> {
                 }
             }
         }
-        None => Some(super::auth::Auth::without_file([0; 32])),
+        None => Some(super::auth::Auth::without_file(super::new_key()?)),
     };
     match (&control, &auth) {
         (Ok(control), Some(auth)) => {
@@ -899,6 +899,7 @@ ReadWritePaths={data}
 [Install]
 WantedBy=multi-user.target
 ",
+        user = user,
         exe = executable.display(),
         data = data.display()
     )

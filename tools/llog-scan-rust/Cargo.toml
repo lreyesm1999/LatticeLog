@@ -13,7 +13,7 @@ crate-type = ["rlib"]
 [features]
 # Entry points for `cargo fuzz` (QA-01): `server::fuzz`.
 fuzzing = ["server-pilot"]
-server-pilot = ["dep:axum", "dep:base64", "dep:chrono", "dep:fs2", "dep:getrandom", "dep:hmac", "dep:native-tls", "dep:rcgen", "dep:regex", "dep:serde", "dep:serde_json", "dep:sha2", "dep:tokio", "dep:tokio-native-tls", "dep:toml", "dep:ureq"]
+server-pilot = ["dep:axum", "dep:base64", "dep:chrono", "dep:fs2", "dep:getrandom", "dep:hmac", "dep:native-tls", "dep:rcgen", "dep:rsa", "dep:rand_core06", "dep:regex", "dep:serde", "dep:serde_json", "dep:sha2", "dep:tokio", "dep:tokio-native-tls", "dep:toml", "dep:ureq"]
 # Encrypted backups and retention archives (XChaCha20-Poly1305, STREAM): `--encryption-key-file`.
 encryption = ["server-pilot", "dep:aead-stream", "dep:chacha20poly1305"]
 
@@ -48,6 +48,10 @@ tokio = { version = "1", optional = true, features = ["macros", "net", "rt-multi
 tokio-native-tls = { version = "0.3", optional = true }
 toml = { version = "1.2", optional = true }
 ureq = { version = "3", optional = true, default-features = false, features = ["native-tls"] }
+
+[target.'cfg(windows)'.dependencies]
+rsa = { version = "0.9", optional = true, features = ["pem"] }
+rand_core06 = { package = "rand_core", version = "0.6", optional = true, features = ["getrandom"] }
 
 [build-dependencies]
 embed-resource = "3"

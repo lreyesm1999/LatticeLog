@@ -12,8 +12,8 @@
 
 FROM rust:1.100-slim-bookworm AS build
 ARG LATTICELOG_VERSION=
-# Optional cap on parallel compiler jobs (--build-arg CARGO_BUILD_JOBS=2 on a machine that must not use every core).
-ARG CARGO_BUILD_JOBS=
+# Optional cap on parallel compiler jobs (--build-arg BUILD_JOBS=2 on a machine that must not use every core).
+ARG BUILD_JOBS=
 WORKDIR /src
 RUN apt-get update \
  && apt-get install -y --no-install-recommends libssl-dev pkg-config \
@@ -22,7 +22,7 @@ COPY tools/llog-scan-rust tools/llog-scan-rust
 # Cache mounts keep downloaded crates and compiled dependencies between local builds (no effect on the result).
 RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,target=/src/tools/llog-scan-rust/target \
     [ -n "$LATTICELOG_VERSION" ] || unset LATTICELOG_VERSION; \
-    cargo build ${CARGO_BUILD_JOBS:+-j "$CARGO_BUILD_JOBS"} --locked --release --manifest-path tools/llog-scan-rust/Cargo.toml \
+    cargo build ${BUILD_JOBS:+-j "$BUILD_JOBS"} --locked --release --manifest-path tools/llog-scan-rust/Cargo.toml \
       --features server-pilot,encryption --bin latticelog-server \
  && install -D -m 0755 tools/llog-scan-rust/target/release/latticelog-server /out/latticelog-server \
  && mkdir /data-template
