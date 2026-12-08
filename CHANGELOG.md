@@ -12,7 +12,7 @@
 - **`latticelog-server init`**: prepares a data folder headless (`server.toml`, self-signed certificate, first admin
   token, optional ingest token with `--namespace`). Idempotent; refuses while a server runs on the folder.
 - **TLS modes**: `--tls self-signed|pem|pfx|off`. Self-signed certificates are made once in `tls/` (rcgen; ECDSA
-  P-256, RSA 2048 on Windows, 397 days, extra names with `--tls-name`); PEM chain and PKCS#8 key with `--tls-cert`/`--tls-key`; PFX as
+  P-256, RSA 2048 on Windows and macOS, 397 days, extra names with `--tls-name`); PEM chain and PKCS#8 key with `--tls-cert`/`--tls-key`; PFX as
   before. An explicit certificate wins over `LATTICELOG_TLS`. `docs/deploy/tls.md`.
 - **`server.toml`** in the data folder (or `--config`): optional declarative configuration; command line and
   environment win. Unknown keys are refused. `latticelog-server config validate`.
@@ -37,7 +37,7 @@
   (`SSL_CERT_FILE`) ship to the self-signed server and are refused without being told to trust it
   (`deploy/sdk-trust-test.sh`). The Rust SDK gains `LATTICELOG_CA_FILE` (feature `tls`), which trusts that PEM
   certificate instead of the bundled roots.
-- New dependencies: `rcgen` (feature `server-pilot`, with `ring`); on Windows `aws-lc-rs` through rcgen, for RSA key generation (SChannel cannot load ECDSA PKCS#8 keys).
+- New dependencies: `rcgen` (feature `server-pilot`, with `ring`); on Windows and macOS `aws-lc-rs` through rcgen, for RSA key generation (SChannel and the Security framework cannot load ECDSA PKCS#8 keys).
 
 ### Administration
 

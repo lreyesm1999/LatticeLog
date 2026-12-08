@@ -6,7 +6,7 @@ or `[tls] mode` in `server.toml`.
 
 | mode | when | how |
 |---|---|---|
-| `self-signed` | private networks, trials, the container's default | The server makes `tls/cert.pem` and `tls/key.pem` in its data folder once (ECDSA P-256, or RSA 2048 on Windows where SChannel needs it; valid 397 days; names `localhost`, `127.0.0.1`, `::1` plus `--tls-name`/`LATTICELOG_TLS_NAMES`/`[tls] names`). Clients trust that file. |
+| `self-signed` | private networks, trials, the container's default | The server makes `tls/cert.pem` and `tls/key.pem` in its data folder once (ECDSA P-256, or RSA 2048 on Windows and macOS, whose TLS libraries need it; valid 397 days; names `localhost`, `127.0.0.1`, `::1` plus `--tls-name`/`LATTICELOG_TLS_NAMES`/`[tls] names`). Clients trust that file. |
 | `pem` | your own certificate (company CA, public CA) | `--tls-cert chain.pem --tls-key key.pem` (PKCS#8 key), or `LATTICELOG_TLS_CERT`/`LATTICELOG_TLS_KEY`, or `[tls] cert`/`key` |
 | `pfx` | a PKCS#12 file, as before 0.3 | `--cert server.pfx` (or `LATTICELOG_CERT`, `[tls] pfx`), password in `LATTICELOG_CERT_PASSWORD`, `LATTICELOG_CERT_PASSWORD_FILE` or `[tls] password_file` |
 | `off` | loopback only (`http://127.0.0.1:7400`, development), or behind a TLS reverse proxy | with a network address it also needs `--allow-insecure-http` (`LATTICELOG_ALLOW_INSECURE_HTTP=1`) |
