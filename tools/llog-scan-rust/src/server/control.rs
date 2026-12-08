@@ -128,6 +128,15 @@ pub struct NamespaceConfig {
     /// Legal hold: retention, erasure and deletion are refused while it is set.
     #[serde(default)]
     pub legal_hold: bool,
+    /// When the hold was set, by which token, and why; set when the hold is turned on, cleared when it is lifted.
+    /// Omitted while unset, so a `control.json` without a hold stays exactly as earlier releases wrote it; servers
+    /// that do not know these fields ignore them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub legal_hold_since: Option<i64>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub legal_hold_by: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub legal_hold_reason: String,
     /// Where the namespace sits in `trash/` while it is deleted, and since when.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trash: Option<String>,
@@ -438,6 +447,38 @@ mod tests {
             "a damaged state is never replaced by an empty one"
         );
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn legal_hold_details_are_omitted_while_unset_and_tolerated_when_unknown() {
+        let plain = serde_json::to_value(NamespaceConfig {
+            created: 1,
+            ..Default::default()
+        })
+        .unwrap();
+        for field in ["legal_hold_since", "legal_hold_by", "legal_hold_reason"] {
+            assert!(plain.get(field).is_none(), "{field} is omitted: {plain}");
+        }
+        // A state written by this release with a hold set, read back; and a state with fields a later release might add.
+        let held = NamespaceConfig {
+            created: 1,
+            legal_hold: true,
+            legal_hold_since: Some(5),
+            legal_hold_by: "root".into(),
+            legal_hold_reason: "case 42".into(),
+            ..Default::default()
+        };
+        let text = serde_json::to_string(&held).unwrap();
+        assert_eq!(
+            serde_json::from_str::<NamespaceConfig>(&text).unwrap(),
+            held
+        );
+        let mut future: Value = serde_json::from_str(&text).unwrap();
+        future["field_of_a_later_release"] = serde_json::json!({"x": 1});
+        assert_eq!(
+            serde_json::from_value::<NamespaceConfig>(future).unwrap(),
+            held
+        );
     }
 
     #[test]

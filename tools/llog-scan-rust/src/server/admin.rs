@@ -184,6 +184,9 @@ fn describe(server: &Server, name: &str, config: Option<&NamespaceConfig>) -> Va
         "environment": if segments.len() >= 2 { segments.last().copied() } else { None },
         "description": config.description, "labels": config.labels, "quota": config.quota,
         "retention": config.retention, "legal_hold": config.legal_hold,
+        "legal_hold_since": config.legal_hold_since.map(time_text),
+        "legal_hold_by": Some(&config.legal_hold_by).filter(|by| !by.is_empty()),
+        "legal_hold_reason": Some(&config.legal_hold_reason).filter(|reason| !reason.is_empty()),
         "created": (config.created != 0).then(|| time_text(config.created)),
         "deleted_at": config.deleted_at.map(time_text),
     });
@@ -326,6 +329,8 @@ pub struct NamespaceBody {
     #[serde(default)]
     clear_retention: bool,
     legal_hold: Option<bool>,
+    /// Why the hold is set (up to 500 characters); only with `legal_hold: true`.
+    legal_hold_reason: Option<String>,
 }
 
 fn check_quota(quota: &Quota) -> ApiResult<()> {
@@ -369,10 +374,14 @@ fn tighter(old: Option<f64>, new: Option<f64>) -> bool {
     }
 }
 
-/// Applies a namespace body. `global` is whether the caller administers every namespace: an administrator of only
-/// some namespaces may tighten a quota or set a legal hold, never loosen a quota or lift a hold, since both are
-/// limits placed over it.
-fn apply_body(config: &mut NamespaceConfig, body: NamespaceBody, global: bool) -> ApiResult<()> {
+/// Applies a namespace body for `actor`. An administrator of only some namespaces (not `global`) may tighten a quota or
+/// set a legal hold, never loosen a quota or lift a hold, since both are limits placed over it.
+fn apply_body(
+    config: &mut NamespaceConfig,
+    body: NamespaceBody,
+    global: bool,
+    actor: &str,
+) -> ApiResult<()> {
     if let Some(description) = body.description {
         if description.len() > 500 {
             return Err(ApiError::invalid(
@@ -415,6 +424,18 @@ fn apply_body(config: &mut NamespaceConfig, body: NamespaceBody, global: bool) -
         check_retention(&retention)?;
         config.retention = Some(retention);
     }
+    if let Some(reason) = &body.legal_hold_reason {
+        if body.legal_hold != Some(true) {
+            return Err(ApiError::invalid(
+                "legal_hold_reason goes with legal_hold: true",
+            ));
+        }
+        if reason.chars().count() > 500 {
+            return Err(ApiError::invalid(
+                "legal_hold_reason is limited to 500 characters",
+            ));
+        }
+    }
     if let Some(hold) = body.legal_hold {
         if !global && config.legal_hold && !hold {
             return Err(ApiError::new(
@@ -422,6 +443,18 @@ fn apply_body(config: &mut NamespaceConfig, body: NamespaceBody, global: bool) -
                 "forbidden",
                 "only an administrator of every namespace can lift a legal hold",
             ));
+        }
+        if hold && !config.legal_hold {
+            config.legal_hold_since = Some(now_nanos());
+            config.legal_hold_by = actor.to_owned();
+            config.legal_hold_reason = String::new();
+        } else if !hold {
+            config.legal_hold_since = None;
+            config.legal_hold_by = String::new();
+            config.legal_hold_reason = String::new();
+        }
+        if let Some(reason) = body.legal_hold_reason {
+            config.legal_hold_reason = reason;
         }
         config.legal_hold = hold;
     }
@@ -447,7 +480,7 @@ pub async fn create_namespace(
             // A namespace configured before it was created explicitly keeps that configuration.
             let mut config = state.namespaces.get(&ns).cloned().unwrap_or_default();
             config.created = now;
-            apply_body(&mut config, body, token.global())?;
+            apply_body(&mut config, body, token.global(), &token.id)?;
             state.namespaces.insert(ns.clone(), config);
             Ok(())
         })?;
@@ -482,11 +515,12 @@ pub async fn update_namespace(
         let summary = json!({
             "description": body.description.is_some(), "labels": body.labels.is_some(), "quota": body.quota,
             "retention": body.retention, "clear_retention": body.clear_retention, "legal_hold": body.legal_hold,
+            "legal_hold_reason": body.legal_hold_reason,
         });
         let global = token.global();
         server.control.update(|state| {
             let config = state.namespaces.entry(ns.clone()).or_default();
-            apply_body(config, body, global)
+            apply_body(config, body, global, &token.id)
         })?;
         server.audit.action(&token, "namespace.update", &ns, Some(&ns), summary);
         let config = server.control.read().namespaces.get(&ns).cloned();
