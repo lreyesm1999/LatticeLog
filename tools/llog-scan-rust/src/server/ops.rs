@@ -216,6 +216,12 @@ pub async fn middleware(
     let uri = request.uri().clone();
     let method = request.method().clone();
     let mut response = if let Some(retry) = address.and_then(|ip| server.brake.retry_after(ip)) {
+        if uri.path() == "/v1/ingest" {
+            server
+                .insight
+                .rejected
+                .count(StatusCode::TOO_MANY_REQUESTS, "auth_rate_limited");
+        }
         ApiError::new(
             StatusCode::TOO_MANY_REQUESTS,
             "auth_rate_limited",

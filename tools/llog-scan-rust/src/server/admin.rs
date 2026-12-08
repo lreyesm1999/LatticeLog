@@ -1388,7 +1388,10 @@ pub async fn overview(State(server): Shared, headers: HeaderMap) -> ApiResult<Js
         let state = server.control.read().clone();
         let mut alerts = Vec::new();
         let mut alert = |level: &str, kind: &str, message: String, target: Option<&str>| {
-            alerts.push(json!({"level": level, "kind": kind, "message": message, "target": target}));
+            alerts.push(json!({
+                "level": level, "kind": kind, "message": message, "target": target,
+                "id": format!("{kind}:{}", target.unwrap_or_default()), "section": super::insight::section(kind),
+            }));
         };
         let (mut bytes, mut records) = (0u64, 0u64);
         let mut by_state = BTreeMap::<String, u64>::new();
@@ -1464,16 +1467,36 @@ pub async fn overview(State(server): Shared, headers: HeaderMap) -> ApiResult<Js
             })
             .take(10)
             .collect();
+        server.insight.alerts_since(&token, &mut alerts, now);
+        let insight = &server.insight;
         Ok(Json(json!({
             "time": time_text(now),
-            "server": {"version": env!("CARGO_PKG_VERSION"), "status": if namespaces.iter().any(|ns| ns["usage"]["failed"] == true) { "degraded" } else { "ok" }},
-            "ingest": {"records_per_second": ops.ingest_rate()},
+            "server": {
+                "version": env!("CARGO_PKG_VERSION"),
+                "status": if namespaces.iter().any(|ns| ns["usage"]["failed"] == true) { "degraded" } else { "ok" },
+                "started": time_text(server.started), "uptime_seconds": (now - server.started).max(0) / 1_000_000_000,
+                "tls": server.tls, "insecure_http_allowed": server.insecure_http_allowed,
+                "scheduler": if server.control.persistent() { "running" } else { "off" },
+            },
+            "ingest": {
+                "records_per_second": ops.ingest_rate(),
+                // Server-wide counters: administrators of some namespaces only see their own namespaces' figures.
+                "accepted_records": token.global().then(|| insight.accepted.load(Ordering::Relaxed)),
+                "rejected": if token.global() { insight.rejected.json() } else { Value::Null },
+            },
             "namespaces": {"count": namespaces.len(), "by_state": by_state, "records": records, "bytes": bytes},
             "storage": {
                 "hot": {"bytes": bytes, "disk_free": free, "disk_total": total},
                 "backups": server.backup_dir.is_some(), "archive": server.archive_dir.is_some(),
                 // Where backups go is server configuration: namespace administrators only learn that there is a copy.
-                "remote": server.remote.as_ref().map(|target| if token.global() { target.describe() } else { json!({"configured": true}) }),
+                "remote": server.remote.as_ref().map(|target| if token.global() {
+                    let mut remote = target.describe();
+                    remote["last_upload"] = insight.last_upload();
+                    remote
+                } else {
+                    json!({"configured": true})
+                }),
+                "dirs": if token.global() { insight.dirs() } else { Value::Null },
                 "encryption": {
                     "backups_and_archives": server.keys.is_some(),
                     "key_id": server.keys.as_ref().filter(|_| token.global()).map(|keys| keys.active_id()),
