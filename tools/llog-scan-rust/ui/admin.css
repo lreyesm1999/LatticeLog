@@ -238,6 +238,12 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, a:focus-visib
 .adm-alert details { grid-column: 2 / -1; font-size: var(--adm-fs-sm); }
 .adm-alert details summary { cursor: pointer; color: var(--adm-muted); }
 .adm-alert .why { grid-column: 2 / -1; font-size: var(--adm-fs-sm); color: var(--fg-2); margin: 0; }
+.adm-alert.handled { background: var(--surface-2, transparent); }
+.adm-alert.handled > .ic { opacity: .55; }
+.adm-alert .handled-line { margin-top: 4px; }
+.adm-alert .handled-line .note { font-style: italic; }
+.adm-alert-actions { display: flex; gap: 6px; align-items: center; justify-content: flex-end; }
+.adm-more { display: flex; justify-content: center; padding: 10px 0; }
 
 /* ---------------------------------------------------------------- operations tray */
 .adm-tray { position: fixed; right: 16px; bottom: 16px; z-index: 40; width: min(380px, calc(100vw - 32px)); background: var(--surface); border: 1px solid var(--line-strong); border-radius: 8px; box-shadow: var(--shadow-lg); font-size: var(--adm-fs); }

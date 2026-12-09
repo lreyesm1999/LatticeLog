@@ -235,6 +235,14 @@ latticelog-server admin jobs runs --limit 20
   retried at start-up.
 - Watch `latticelog_operations_runs_total{outcome="failed"}` and the `alerts` of `/v1/admin/overview`; there are no
   e-mail or webhook notifications yet.
+- **Alerts** are evaluated by the server every 30 seconds and each change is recorded in `data/ops/alerts.jsonl`
+  (`GET /v1/admin/alerts/history`). Acknowledge an alert when someone is on it (`POST /v1/admin/alerts/ack`
+  `{"id": "job_failed:nightly", "note": "…"}`), or silence it for a while with a reason (`POST
+  /v1/admin/alerts/silences` `{"matcher": "disk_low", "for": "8h", "reason": "planned migration"}`). Both stay
+  visible in the overview and stop counting as needing attention; an acknowledgement is dropped when its alert
+  clears, a silence when it ends.
+- A job can become manual-only (`PATCH /v1/admin/jobs/{id}` `{"manual": true}`): it keeps its settings and history and
+  runs only when started with `/run`.
 - `cancel` stops a run between namespaces; the namespace in progress finishes.
 - **Preview** a schedule before saving it: `GET /v1/admin/schedule/preview?cron=0%202%20*%20*%20*` (or `?every=6h`,
   with `count` up to 20 and an optional `from`) returns the next runs in UTC, computed by the scheduler's own code. An

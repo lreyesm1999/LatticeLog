@@ -107,6 +107,9 @@ struct Point {
     hot_bytes: u64,
     disk_free: Option<u64>,
     failed_namespaces: u64,
+    /// CPU used over the step, in percent of one core (200 is two cores busy).
+    cpu_percent: Option<f64>,
+    memory_bytes: Option<u64>,
 }
 
 impl Point {
@@ -114,7 +117,8 @@ impl Point {
         json!({
             "t": time_text(self.t), "records_per_second": self.records_per_second, "accepted": self.accepted,
             "rejected": self.rejected, "hot_bytes": self.hot_bytes, "disk_free": self.disk_free,
-            "failed_namespaces": self.failed_namespaces,
+            "failed_namespaces": self.failed_namespaces, "cpu_percent": self.cpu_percent,
+            "memory_bytes": self.memory_bytes,
         })
     }
 }
@@ -129,6 +133,7 @@ pub struct Sample {
     pub hot_bytes: u64,
     pub disk_free: Option<u64>,
     pub failed_namespaces: u64,
+    pub process: super::process::Usage,
 }
 
 /// A bounded ring of points at one resolution.
@@ -168,6 +173,12 @@ impl Ring {
             hot_bytes: sample.hot_bytes,
             disk_free: sample.disk_free,
             failed_namespaces: sample.failed_namespaces,
+            cpu_percent: sample
+                .process
+                .cpu_seconds
+                .zip(mark.process.cpu_seconds)
+                .map(|(now, then)| (now - then).max(0.0) / elapsed.as_secs_f64() * 100.0),
+            memory_bytes: sample.process.memory_bytes,
         });
         while self.points.len() > self.capacity {
             self.points.pop_front();
@@ -219,6 +230,16 @@ impl Default for Insight {
 }
 
 impl Insight {
+    /// The CPU percentage of the newest 10 s point, if any.
+    pub fn cpu_percent(&self) -> Option<f64> {
+        let history = self.history.lock().expect("metrics history");
+        history
+            .fine
+            .points
+            .back()
+            .and_then(|point| point.cpu_percent)
+    }
+
     pub fn observe(&self, sample: Sample) {
         let mut history = self.history.lock().expect("metrics history");
         history.since.get_or_insert(sample.wall);
@@ -525,6 +546,10 @@ mod tests {
             hot_bytes: accepted * 100,
             disk_free: Some(1),
             failed_namespaces: 0,
+            process: crate::server::process::Usage {
+                cpu_seconds: Some(seconds as f64 / 2.0),
+                memory_bytes: Some(1 << 20),
+            },
         }
     }
 
@@ -538,6 +563,15 @@ mod tests {
         ring.observe(sample(12, 1200, base));
         let point = ring.points[0];
         assert_eq!(point.accepted, 1200);
+        // 6 s of CPU over a 12 s step: half a core.
+        assert!(
+            point
+                .cpu_percent
+                .is_some_and(|cpu| (cpu - 50.0).abs() < 1e-9),
+            "{:?}",
+            point.cpu_percent
+        );
+        assert_eq!(point.memory_bytes, Some(1 << 20));
         assert_eq!(point.rejected, 120);
         assert!((point.records_per_second - 100.0).abs() < 1e-9);
         for step in 1..10 {

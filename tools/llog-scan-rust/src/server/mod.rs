@@ -3,6 +3,7 @@
 mod active_index_tests;
 mod admin;
 pub mod admin_cli;
+mod alerting;
 mod auth;
 mod backups;
 mod contextual;
@@ -23,6 +24,7 @@ mod log;
 pub mod migrate;
 mod operations;
 mod ops;
+mod process;
 mod query;
 mod read;
 mod remote;
@@ -183,6 +185,8 @@ struct Server {
     metrics_anonymous: bool,
     control: control::Control,
     operations: operations::Engine,
+    /// Raised and cleared alerts, acknowledgements and silences, newest last (`ops/alerts.jsonl`).
+    alert_log: alerting::AlertLog,
     /// When this process started (nanoseconds since the epoch).
     started: i64,
     /// Started with `--certificate` (HTTPS).
@@ -682,6 +686,7 @@ fn serve(
     };
     let scheduled = control.persistent();
     let operations = operations::Engine::new(scheduled.then_some(options.data.as_path()));
+    let alert_log = alerting::AlertLog::open(scheduled.then_some(options.data.as_path()));
     let https = tls.is_some();
     let state = Arc::new(Server {
         data: options.data,
@@ -706,6 +711,7 @@ fn serve(
         metrics_anonymous: options.metrics_anonymous,
         control,
         operations,
+        alert_log,
         started: now_nanos(),
         tls: https,
         insecure_http_allowed: options.allow_insecure_http,
@@ -755,6 +761,14 @@ fn serve(
             .route("/v1/admin/erase", post(ops::erase))
             .route("/v1/whoami", get(admin::whoami))
             .route("/v1/admin/overview", get(admin::overview))
+            .route("/v1/admin/alerts/history", get(admin::alert_history))
+            .route("/v1/admin/alerts/ack", post(admin::ack_alert))
+            .route("/v1/admin/alerts/unack", post(admin::unack_alert))
+            .route("/v1/admin/alerts/silences", post(admin::silence_alerts))
+            .route(
+                "/v1/admin/alerts/silences/{id}/remove",
+                post(admin::remove_silence),
+            )
             .route(
                 "/v1/admin/namespaces",
                 get(admin::list_namespaces).post(admin::create_namespace),

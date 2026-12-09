@@ -2,6 +2,9 @@
 "use strict";
 
 I18N.add({
+  "Load older runs": "Cargar ejecuciones anteriores",
+  "These are all the runs this server keeps.": "Son todas las ejecuciones que guarda este servidor.",
+  "{n} runs, newest first; select one for its full result.": "{n} ejecuciones, las más recientes primero; elige una para ver su resultado completo.",
   "Jobs": "Jobs",
   "Scheduler": "Planificador",
   "Running": "En marcha",
@@ -137,7 +140,6 @@ I18N.add({
   "Weekly, Sunday 03:00 UTC": "Semanal, domingo 03:00 UTC",
   "Runs only when you press Run now.": "Se ejecuta solo cuando pulsas Ejecutar ahora.",
   "Cron": "Cron",
-  "A scheduled job cannot become manual-only: disable it, or create a new job.": "Un job programado no puede pasar a ser solo manual: desactívalo o crea un job nuevo.",
   "Give an interval of at least 1 minute.": "Indica un intervalo de al menos 1 minuto.",
   "A cron expression has five fields: minute hour day month weekday.": "Una expresión cron tiene cinco campos: minuto hora día mes día-de-la-semana.",
   "Preview not available: this server version cannot compute upcoming runs. The schedule is checked when you save.": "Vista previa no disponible: esta versión del servidor no calcula las próximas ejecuciones. La programación se comprueba al guardar.",
@@ -160,7 +162,6 @@ I18N.add({
   "Backup, backup verification and restore drill jobs do not run here; changes to jobs are made on the primary.": "Los jobs de backup, verificación de backups y simulacro de restauración no se ejecutan aquí; los cambios en los jobs se hacen en el primario.",
   "Backups, verification, retention and other maintenance that run on a schedule, outside the ingestion path.": "Backups, verificación, retención y otro mantenimiento que se ejecutan según una programación, fuera de la ruta de ingesta.",
   "It was due {when}.": "Le tocaba {when}.",
-  "The last 200 runs, newest first; select one for its full result.": "Las últimas 200 ejecuciones, las más recientes primero; elige una para ver su resultado completo.",
   "{job} failed on its last run": "{job} falló en su última ejecución",
   "{job} has not run yet": "{job} aún no se ha ejecutado",
   "{job} is disabled": "{job} está desactivado",
@@ -560,11 +561,8 @@ I18N.add({
       ...[["0 * * * *", tx("Hourly")], ["0 3 * * *", tx("Daily at 03:00 UTC")], ["0 3 * * 0", tx("Weekly, Sunday 03:00 UTC")]].map(([c, label]) =>
         h("button", { type: "button", class: "small ghost", title: `cron ${c}`, onclick: () => { cronInput.value = c; previewSoon(); } }, label)));
     const manualNote = h("p", { class: "muted small", text: tx("Runs only when you press Run now.") });
-    // The server keeps a schedule once set (a PATCH without every/cron leaves it): manual-only is offered when it is real.
-    const scheduledToManual = editing && !!(sched.every || sched.cron);
-    const modes = [["every", tx("Interval")], ["cron", tx("Cron")], ...(scheduledToManual ? [] : [["manual", tx("Manual only")]])];
+    const modes = [["every", tx("Interval")], ["cron", tx("Cron")], ["manual", tx("Manual only")]];
     const modeSeg = ui.segmented(modes, mode.v, (v) => { mode.v = v; drawSchedule(); }, tx("Schedule"));
-    const modeNote = scheduledToManual ? h("p", { class: "muted small", text: tx("A scheduled job cannot become manual-only: disable it, or create a new job.") }) : null;
     const schedBox = h("div", { class: "adm-form" });
     const previewBox = h("div", { "aria-live": "polite" });
     function drawSchedule() {
@@ -626,7 +624,7 @@ I18N.add({
       kindBlock,
       editing ? h("p", { class: "muted small", text: tx("Kind and namespace cannot change; create another job for that.") }) : nsField,
       ui.panel(tx("Options"), {}, optBox),
-      ui.panel(tx("Schedule"), { note: tx("UTC") }, modeSeg, modeNote, schedBox, previewBox),
+      ui.panel(tx("Schedule"), { note: tx("UTC") }, modeSeg, schedBox, previewBox),
       ui.panel(tx("Retries"), {}, retryField, retryNote),
       errBox);
 
@@ -666,6 +664,7 @@ I18N.add({
         const patch = { max_retries: Number(retries.value) };
         const s = scheduleValue();
         if ((s.every || s.cron) && (s.every !== sched.every || s.cron !== sched.cron)) Object.assign(patch, s);
+        if (mode.v === "manual" && (sched.every || sched.cron)) patch.manual = true;
         const o = optionsValue();
         if (JSON.stringify(o ?? {}) !== JSON.stringify(job.options ?? {})) patch.options = o ?? {};
         req = () => adminApi("PATCH", `/v1/admin/jobs/${encodeURIComponent(job.id)}`, {}, patch);
@@ -702,11 +701,30 @@ I18N.add({
 
   const signature = (jobs, runs) => JSON.stringify([jobs.map((j) => [j.id, j.enabled, j.running, j.status?.last_run, j.status?.last_outcome, j.status?.next_due, j.status?.attempts]), runs.length, runs[0]?.run, runs[0]?.state]);
   let prefetched = null; // what the last poll fetched, reused by the redraw it causes
+  // Runs older than the first page, loaded on request and kept while the console is open.
+  const older = { entries: [], next: null };
 
   async function loadCore() {
     if (prefetched && Date.now() - prefetched.at < 3000) { const p = prefetched; prefetched = null; return p; }
     const [jr, rr] = await Promise.all([adminApi("GET", "/v1/admin/jobs"), adminApi("GET", "/v1/admin/runs", { limit: 200 })]);
-    return { jobs: jr.jobs || [], runs: rr.runs || [], at: Date.now() };
+    return { jobs: jr.jobs || [], runs: rr.runs || [], next: rr.next_before || null, at: Date.now() };
+  }
+
+  /** The first page moved on since older runs were loaded: fetch the runs in between so none is missing. */
+  async function fillGap(firstNext) {
+    if (!older.entries.length || !firstNext) return;
+    const newest = older.entries[0].time;
+    if (!(firstNext > newest)) return;
+    const r = await adminApi("GET", "/v1/admin/runs", { limit: 1000, before: firstNext });
+    const gap = (r.runs || []).filter((e) => e.time > newest);
+    older.entries.unshift(...gap);
+  }
+
+  async function loadOlder(firstNext) {
+    const r = await adminApi("GET", "/v1/admin/runs", { limit: 200, before: older.entries.length ? older.next : firstNext });
+    older.entries.push(...(r.runs || []));
+    older.next = r.next_before || null;
+    await renderAdmin(true);
   }
 
   /** True while the user types in the page or has narrowed a table: a redraw would throw that away. */
@@ -717,11 +735,14 @@ I18N.add({
   };
 
   async function render() {
-    const [{ jobs, runs: rawRuns }, ov, settings] = await Promise.all([
+    const [{ jobs, runs: firstRuns, next: firstNext }, ov, settings] = await Promise.all([
       loadCore(),
       adminApi("GET", "/v1/admin/overview").catch(() => null),
       adminApi("GET", "/v1/admin/settings").catch(() => null),
     ]);
+    await fillGap(firstNext).catch(() => {});
+    const rawRuns = older.entries.length ? firstRuns.concat(older.entries.filter((e) => !firstNext || e.time < firstNext)) : firstRuns;
+    const olderCursor = older.entries.length ? older.next : firstNext;
     const jobsById = new Map(jobs.map((j) => [j.id, j]));
     namespacesCache = null; // the drawer lists namespaces as they are now
     const ctx = { jobsById };
@@ -819,10 +840,10 @@ I18N.add({
     });
 
     const runningRuns = jobs.some((j) => j.running);
-    const sig = signature(jobs, rawRuns);
+    const sig = signature(jobs, firstRuns);
     ui.poll(async () => {
       const [jr, rr] = await Promise.all([adminApi("GET", "/v1/admin/jobs"), adminApi("GET", "/v1/admin/runs", { limit: 200 })]);
-      const next = { jobs: jr.jobs || [], runs: rr.runs || [], at: Date.now() };
+      const next = { jobs: jr.jobs || [], runs: rr.runs || [], next: rr.next_before || null, at: Date.now() };
       if (signature(next.jobs, next.runs) !== sig && !busyHere()) { prefetched = next; renderAdmin(true); }
     }, runningRuns ? 10000 : 30000);
 
@@ -841,7 +862,12 @@ I18N.add({
     stats,
     ui.tabs({ id: "operations", tabs: [
       { key: "jobs", label: tx("Jobs"), count: jobs.length, tone: failing ? "bad" : "", render: () => jobsTable },
-      { key: "runs", label: tx("Runs"), count: runningNow, render: () => [h("p", { class: "muted small", text: tx("The last 200 runs, newest first; select one for its full result.") }), runsTable] },
+      { key: "runs", label: tx("Runs"), count: runningNow, render: () => {
+        const more = h("button", { type: "button" }, tx("Load older runs"));
+        more.addEventListener("click", ui.once(more, () => loadOlder(firstNext).catch((err) => toast(tx("{action} failed: {error}", { action: tx("Load older runs"), error: err.message })))));
+        return [h("p", { class: "muted small", text: tx("{n} runs, newest first; select one for its full result.", { n: num(runs.length) }) }), runsTable,
+          olderCursor ? h("div", { class: "adm-more" }, more) : h("p", { class: "muted small", text: tx("These are all the runs this server keeps.") })];
+      } },
     ] }));
   }
 

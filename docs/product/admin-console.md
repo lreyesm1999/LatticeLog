@@ -42,8 +42,7 @@ Verified in `src/server/*` before the design; the console shows nothing else.
   catalog of segments, tokens (create, rotate with optional grace, revoke), audit (newest N), settings (five runtime
   fields), jobs and runs, backups (list, create, verify local/remote, restore into a new namespace), retention with
   dry run, compact, erase by filter with dry run, verify, HA state and manual promotion.
-- Not available and **not shown as available**: alert acknowledgement or history, per-producer lists, CPU or memory,
-  index sizes, compression ratio, object storage tiers, encryption of live data, automatic failover, rejoin from the
+- Not available and **not shown as available**: index sizes, object storage tiers, encryption of live data, automatic failover, rejoin from the
   API (CLI only), retention by severity or attribute, a remote last-transfer state before this work.
 
 ## 3. Plan
@@ -79,8 +78,8 @@ All three levels were implemented; the gaps are in section 8.
 
 | Section | Key | Shows and does |
 |---|---|---|
-| Overview | `i` | Health per component with the reason and a link; figures with context; ingest and refused-request charts (5 min to 7 d, in memory since start); top alerts; recent activity; getting-started steps computed from real state |
-| Alerts | `l` | Live alerts by severity with why it matters, what to do and the section that fixes it; states plainly that there is no acknowledge or history |
+| Overview | `i` | Health per component with the reason and a link; figures with context, including the server process's CPU and memory; ingest, refused-request, CPU and memory charts (5 min to 7 d, in memory since start); top alerts; recent activity; getting-started steps computed from real state |
+| Alerts | `l` | Alerts that need attention by severity, with why it matters, what to do and the section that fixes it; acknowledge (with a note) or silence (an alert or a whole kind, 1 h to 30 d, with a reason) from each alert's menu; tabs for acknowledged or silenced alerts, active silences and the history (raised, cleared, acknowledged, silenced), paged |
 | Activity | `c` | Audit log with server-side filters (kind, action prefix, actor, namespace, time) and paging; tampered and dropped entries highlighted |
 | High availability | `h` | Role, epoch, topology, replication per namespace, control-plane state; promotion with typed confirmation and split-brain warning; rejoin shown as the CLI command |
 | Namespaces | `n` | Table with state, usage, quota, retention, hold; creation drawer with the server's validation; detail page with summary, settings, segments and protection tabs; lifecycle actions with risk-appropriate confirmation |
@@ -120,6 +119,14 @@ facts were repeated, tables were wide and every page opened with a paragraph. Ev
 - Tokens: `last_used` (rewritten at most once a minute per token) and `last_used_since`.
 - Legal hold: `legal_hold_reason` on PATCH; `legal_hold_since`, `legal_hold_by`, `legal_hold_reason` stored and shown.
 - `POST /v1/admin/remote/check`: tests the remote backup target without exposing credentials.
+- Alerts: evaluated every 30 s by the server, changes kept in `data/ops/alerts.jsonl`; `POST /v1/admin/alerts/ack`,
+  `/unack`, `/silences`, `/silences/{id}/remove`, `GET /v1/admin/alerts/history`; acknowledgements and silences live
+  in `control.json` and are replicated with it.
+- `GET /v1/admin/namespace`: `producers` (last producer sequence, plus batches, records and last batch since start)
+  and `compression` (measured on up to 512 block headers).
+- `overview.server.process` and `cpu_percent`, `memory_bytes` in the metrics history (Linux and Windows).
+- `GET /v1/admin/runs?before=` → `next_before`: the console loads older runs on request.
+- `PATCH /v1/admin/jobs/{id}` with `manual: true` turns a scheduled job into a manual-only one.
 
 Documented in `specs/server-api.md` and `docs/operations/administration.md`.
 
@@ -188,13 +195,10 @@ pass; contrast was checked by eye in both themes only.
 
 ## 8. Not implemented, and why
 
-- Alert acknowledgement, silencing and history: the server computes alerts live and keeps no state; adding it is a
-  product decision (storage, retention of alert history).
-- Producer list per namespace: the server keeps only a count.
-- CPU, memory, index size, compression ratio: not measured by the server; not shown.
+- Index size: not measured by the server; not shown.
+- Alert notifications (e-mail, webhooks): alerts are shown in the console and recorded in the history only.
+- CPU and memory on systems other than Linux and Windows: shown as not measured.
 - Object storage tiers, live-data encryption, automatic failover: not implemented (ADR-0015 to ADR-0017).
-- Runs older than the newest 200: `/v1/admin/runs` has no cursor.
-- Switching a scheduled job to manual only: PATCH cannot clear a schedule.
 - Server messages (errors, alert texts) stay in English by design.
 
 ## 9. Risks and notes for deployment

@@ -92,6 +92,52 @@ pub struct Snapshot {
     pub last: u64,
 }
 
+impl Snapshot {
+    /// How well the record blocks compress, from their frame headers (24 bytes each, read in place, nothing is
+    /// decompressed): original and stored payload sizes of at most `max_blocks` blocks spread evenly over the
+    /// segments, and how many record blocks there are. A segment removed meanwhile is skipped.
+    pub fn compression(&self, max_blocks: usize) -> Value {
+        let blocks: Vec<(&Path, u64)> = self
+            .segments
+            .iter()
+            .flat_map(|segment| {
+                segment
+                    .blocks
+                    .iter()
+                    .filter(|block| block.kind == 3)
+                    .map(|block| (segment.path.as_path(), block.offset))
+            })
+            .collect();
+        let step = blocks.len().div_ceil(max_blocks.max(1)).max(1);
+        let (mut raw, mut stored, mut sampled) = (0u64, 0u64, 0u64);
+        let mut open: Option<(&Path, BufReader<File>)> = None;
+        for &(path, offset) in blocks.iter().step_by(step) {
+            if open.as_ref().is_none_or(|(current, _)| *current != path) {
+                open = File::open(path)
+                    .ok()
+                    .map(|file| (path, BufReader::with_capacity(64, file)));
+            }
+            let Some((_, file)) = open.as_mut() else {
+                continue;
+            };
+            if file.seek(SeekFrom::Start(offset)).is_err() {
+                continue;
+            }
+            if let Ok(frame) = Frame::read(file)
+                && frame.kind == 3
+            {
+                raw += frame.decoded as u64;
+                stored += frame.stored as u64;
+                sampled += 1;
+            }
+        }
+        json!({
+            "raw_bytes": raw, "stored_bytes": stored, "blocks_sampled": sampled, "blocks": blocks.len(),
+            "ratio": (stored > 0).then(|| raw as f64 / stored as f64),
+        })
+    }
+}
+
 fn order_snapshot(snapshot: &mut Snapshot) -> Result<()> {
     snapshot.segments.sort_by_key(|segment| {
         (
@@ -875,12 +921,22 @@ pub struct Store {
     next_id: u64,
     last: u64,
     cursors: HashMap<String, u64>,
+    /// Producer → what this process saw of it: when it last stored a batch, batches and records. Not persisted.
+    seen: HashMap<String, ProducerSeen>,
     upstream: HashMap<String, (u64, u64)>,
     failed: bool,
     batches_stored: u64,
     duplicates: u64,
     records_stored: u64,
     flushes: u64,
+}
+
+#[derive(Clone, Copy, Default)]
+struct ProducerSeen {
+    /// Nanoseconds since the epoch when its last batch was stored.
+    last: i64,
+    batches: u64,
+    records: u64,
 }
 
 #[derive(Debug)]
@@ -1164,6 +1220,7 @@ impl Store {
             next_id,
             last,
             cursors,
+            seen: HashMap::new(),
             upstream,
             failed: false,
             batches_stored: 0,
@@ -1244,6 +1301,10 @@ impl Store {
         self.batches_stored += 1;
         self.records_stored += count as u64;
         self.cursors.insert(batch.producer.clone(), batch.last);
+        let seen = self.seen.entry(batch.producer.clone()).or_default();
+        seen.last = observed;
+        seen.batches += 1;
+        seen.records += count as u64;
         for (producer, start) in relayed {
             track_relay(&mut self.upstream, &producer, start);
             let (first, count) = self.upstream[&producer];
@@ -1654,6 +1715,30 @@ impl Store {
             }
         }
         Ok(retention_document(plan, dry_run))
+    }
+
+    /// Every producer this store has a cursor for: the sequence it is stored through (persisted), and what this
+    /// process saw of it since it started. Most recently seen first, then by name; at most `limit`.
+    pub fn producers(&self, limit: usize) -> Vec<Value> {
+        let mut list: Vec<(&String, &u64, Option<&ProducerSeen>)> = self
+            .cursors
+            .iter()
+            .map(|(producer, through)| (producer, through, self.seen.get(producer)))
+            .collect();
+        list.sort_by(|a, b| {
+            let last = |seen: Option<&ProducerSeen>| seen.map_or(i64::MIN, |seen| seen.last);
+            last(b.2).cmp(&last(a.2)).then_with(|| a.0.cmp(b.0))
+        });
+        list.into_iter()
+            .take(limit)
+            .map(|(producer, through, seen)| {
+                json!({
+                    "producer": producer, "through": through.to_string(),
+                    "last_seen": seen.map(|seen| seen.last), "batches": seen.map(|seen| seen.batches),
+                    "records": seen.map(|seen| seen.records),
+                })
+            })
+            .collect()
     }
 
     pub fn status(&self) -> Value {
