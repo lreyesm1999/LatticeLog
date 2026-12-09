@@ -1,8 +1,6 @@
 # Proposed starter issues (not published)
 
-Drafts for the maintainer to review and open by hand. First checked against the code on 2026-11-21, and checked again
-against the native (Rust) build on 2026-11-29, after the .NET implementation was removed. Each one is small and says
-how to verify it. Suggested labels in brackets.
+Optional starter issue drafts for the maintainer to review. Suggested labels in brackets.
 
 To build the CLI used in the checks below (Rust 1.100 or later):
 
@@ -58,20 +56,7 @@ through `latticelog.LatticeLogHandler`, but no example shows it.
 - **Verify:** the README's commands work from a clone with only the standard library and the SDK from
   `sdks/python` (it is not on PyPI).
 
-### 5. Prebuilt executables for macOS ARM64 and Linux ARM64  [help wanted, area: release]
-
-`.github/workflows/release.yml` builds `win-x64` and `linux-x64` only, while CI already runs the cargo tests on
-`macos-latest` (ARM64) and `ubuntu-24.04-arm`. `latticelog update` and the one-line installer would also need to pick
-the right asset name.
-
-- **Do:** add matrix entries to `release.yml`, teach `asset_name()` in `tools/llog-scan-rust/src/install.rs` the new
-  asset names, and add the platforms to the `case` in `scripts/install.sh`.
-- **Verify:** push a test tag on a fork; the release has four executables and `SHA256SUMS` covers them, and
-  `curl -fsSL …/scripts/install.sh | sh` installs on both new platforms.
-- **Note:** macOS executables downloaded from the web are quarantined by Gatekeeper; document `xattr -d
-  com.apple.quarantine` or decide on signing (maintainer decision).
-
-### 6. Run the native benchmarks on Linux  [help wanted, benchmarks]
+### 5. Run the native benchmarks on Linux  [help wanted, benchmarks]
 
 All published numbers come from one Windows machine that is unstable under load. The native ingest runs on Linux used
 Docker and WSL2 on that same machine, and their results differed a lot from Windows. A run on another machine, on bare
@@ -87,7 +72,7 @@ Linux, is the most useful outside contribution to the reports.
   raw output.
 - **Verify:** the report states machine, method and any deviation from the original commands.
 
-### 7. A `docs/guides` page for the server's HTTP API with curl examples  [good first issue, documentation]
+### 6. A `docs/guides` page for the server's HTTP API with curl examples  [good first issue, documentation]
 
 `specs/server-api.md` is normative but dense. A how-to with `curl` calls for `/v1/search`, `/v1/events/{ref}` and
 `/v1/stats`, starting from `docs/deploy/single-node.md`, would help people evaluate the server.
@@ -95,9 +80,9 @@ Linux, is the most useful outside contribution to the reports.
 - **Verify:** every curl command was run against `tools/llog-scan-rust/target/release/latticelog-server` on loopback
   with a test token made with `latticelog-server hash-token`.
 
-### 8. Align the source-built version with the releases  [help wanted, maintainer decision]
+### 7. Align the source-built version with the releases  [help wanted, maintainer decision]
 
-`tools/llog-scan-rust/Cargo.toml` says `version = "0.1.0"`; the latest tag is `v0.2.0-alpha.5`. Release builds set
+`tools/llog-scan-rust/Cargo.toml` declares the source version independently of the release tag. Release builds set
 `LATTICELOG_VERSION` from the tag (`install::VERSION` in `tools/llog-scan-rust/src/install.rs`), so only source builds
 report the old one, both in `latticelog --version` and in the MCP `serverInfo`.
 

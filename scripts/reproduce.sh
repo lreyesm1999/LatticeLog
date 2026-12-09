@@ -1,7 +1,5 @@
 #!/usr/bin/env bash
 # Reproduces the tests and the golden-file checks (two independent readers: the native engine and tools/pyllog).
-# The .NET lab and benchmarks that produced reports/ were removed with the .NET code; they are in the git history
-# (the last commit that has them is c59fa10).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 cargo --version

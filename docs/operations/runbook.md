@@ -110,15 +110,14 @@ ends, so a crash never leaves it behind; do not delete the file to get around it
 
 ### Upgrade and rollback (P24-T10, T11)
 1. Back up every namespace. Stop, replace the binary or image, and start.
-2. Rollback: the `.llog` format of the same major is readable in both directions (`docs/compatibility.md`). A segment
-   written by the new version with a new optional feature is read sequentially by the previous one. If the release
-   notes say otherwise, restore the backup.
+2. Rollback: check the release notes and [version compatibility](../compatibility.md#upgrade-and-rollback). If the
+   older reader lacks a required feature used since the upgrade, restore the pre-upgrade backup.
 
 ## Capacity (P24-T16)
 
-Measured only on the reference machine with 4 CPUs (`reports/ingest-v1.md`): with the binary body, 470k–561k records/s
-with 1 producer, 1.15M with 4 and 1.45M with 16. With concurrent readers, ingestion drops to roughly half. These figures
-are **not a sizing guide** until they are repeated on stable hardware.
+The [native ingest report](../../reports/ingest-native-alpha4.md) measures SDK shipping over loopback with concurrent
+reads. Use the same acknowledgement mode when comparing loads. Capacity validation on stable hardware and a real
+network is still open.
 
 ## Open
 

@@ -1,6 +1,6 @@
 # Remote ingestion protocol v1 (P16, ADR-0009)
 
-Status: draft implemented in `src/LatticeLog.Ingest` (client) and `src/LatticeLog.Server` (collector).
+Status: draft implemented by [the SDKs](../sdks) and the [Rust server](../tools/llog-scan-rust/src/server).
 All integers little-endian. "Local sequence" = the record's sequence number in the producer's local store.
 
 ## 1. Request
@@ -47,9 +47,8 @@ last_local_seq` in order. Anything else → 400 `invalid_batch`.
 After decompression: `varint catalog_length`, the catalog copy (schemas then contexts, exactly as the footer catalog
 section of `specs/llog-format-v0.md` §7.3), `u8 codec` (0 Raw, 1 Lattice-S, 2 Lattice-C), then the records payload of
 that codec for `record_count` records (same encoding as a Records block). Every count and length is bounded by the
-decoder, and malformed input gives 400 `decode_failed`. Clients send JSONL instead when a batch has attribute keys or
-names with lone surrogates (the binary form would not carry them exactly). Default for the .NET forwarder since
-2026-11-18. It falls back to JSONL permanently after a 415.
+decoder, and malformed input gives 400 `decode_failed`. Clients use JSONL for names or keys with
+unpaired surrogates to keep the original code units, and can fall back to JSONL after a 415.
 
 ## 2. Server processing
 

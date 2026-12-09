@@ -3,7 +3,8 @@
 Date: 2026-12-01 · [`loghub.py`](../research/next-generation/experiments/loghub.py) with `--lines 200000` · raw data:
 [`loghub2-native-footer.csv`](../research/next-generation/results/loghub2-native-footer.csv) (this report) and
 [`loghub2-native-main.csv`](../research/next-generation/results/loghub2-native-main.csv) (the same before the footer
-change of §4). It repeats [`loghub2-v1.md`](loghub2-v1.md), which was measured with the removed .NET engine.
+change of §4). It repeats a [historical Loghub-2.0 run](https://github.com/lreyesm1999/LatticeLog/blob/6aaaab0/reports/loghub2-v1.md)
+with the retired .NET engine.
 
 **Data**: Loghub-2.0 (Zenodo 8275861, CC-BY-4.0; Jiang et al., ISSTA 2024), 14 datasets, the first 200,000 lines of each
 (2,051,799 lines, 290 MB), read from the zips. The line counts, text bytes, CSV bytes and template counts are **identical**
@@ -78,4 +79,4 @@ and −15 % compacted, Thunderbird −4 % and −6 %, −1.6 % and −1.9 % in t
 
 ## 5. Not done
 
-The eight synthetic workloads of `baseline-v1.md` were not repeated: their generator was part of the removed .NET lab.
+Repeating the eight synthetic workloads would require the generator in the retired .NET lab (see the [research index](../research/README.md)).

@@ -118,6 +118,6 @@ time showed that the writer stalled at every 16 MiB rotation. Three causes were 
 - Linux and macOS, other disks, and a machine without the known instability.
 - Server mode throughput over a real network. Shipping is tested for correctness: `test/server.test.mjs`, and
   `SdkTests.TypeScript_sdk_spools_offline_and_ships_exactly_once_with_exact_types` against the real server.
-- Response time under a fixed rate with coordinated omission accounted for, as `latency-v1.md` does for .NET.
+- Response time at a fixed offered rate, accounting for coordinated omission by timing from scheduled arrivals.
 - Node.js 20 and 22 performance. The CI runs the tests on Node.js 20 and 24, but the numbers are from Node.js 26 only.
 - CPU profiles of the writer under load: only one profile was taken, the one that found the rotation stall.

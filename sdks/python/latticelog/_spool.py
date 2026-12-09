@@ -1,6 +1,7 @@
-"""Local durable spool: the SDK's equivalent of the .NET local store (ADR-0009). Records are appended as JSON lines
-with a dense local sequence; the sender ships them and only the server's acknowledgement moves the cursor. Files that
-are fully acknowledged are deleted; nothing unacknowledged is ever deleted."""
+"""Durable spool for shipping Python SDK records to the server (specs/ingest-protocol.md).
+
+Records are appended as JSON lines with a dense local sequence. The server's acknowledgement advances
+the cursor and allows fully acknowledged files to be deleted."""
 from __future__ import annotations
 
 import json

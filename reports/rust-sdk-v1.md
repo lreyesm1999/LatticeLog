@@ -61,5 +61,5 @@ Rotated files and the periodic `Balanced` fsync now go to a separate durability 
 - Linux, other disks, a machine without the known instability.
 - Server mode throughput over a real network (shipping is tested for correctness: `tests/server.rs`,
   `SdkTests.Rust_sdk_spools_offline_and_ships_exactly_once_with_exact_types`).
-- Response time under a fixed rate (coordinated omission), as `latency-v1.md` does for .NET.
+- Response time at a fixed offered rate, accounting for coordinated omission by timing from scheduled arrivals.
 - Memory use under sustained saturation (bounded by `queue_bytes` × 2 by design, not measured).

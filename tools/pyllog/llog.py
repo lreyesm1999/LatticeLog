@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
-"""Independent reference reader for the .llog v0.1/v0.2/v0.3 format (gate G4).
+"""Independent reference reader for .llog versions 0.1 through 0.4.
 
 Written only from specs/llog-format-v0.md, using the Python standard library (zlib for CRC-32 and DEFLATE).
-It shares no code with the .NET implementation.
 
 Usage:
     python tools/pyllog/llog.py verify-golden tests/GoldenFiles/v0.1

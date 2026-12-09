@@ -166,16 +166,13 @@ replace it. A longer, sourced comparison is in [docs/comparison.md](docs/compari
 
 ## Benchmarks
 
-All numbers come from **one machine** (Intel i9-14900KF, Windows 11) and the reports say so. That machine is unstable
-under all-core load, so concurrency runs were pinned to 4 CPUs. They are not a sizing guide. The Loghub
-row is the native engine on Linux, after 0.2.0-alpha.5 (alpha.1 to alpha.5 wrote larger blocks). The synthetic row was
-measured with the .NET implementation that preceded it and has not been repeated. The ingest row was measured with the
-native build (0.2.0-alpha.4).
+These Rust measurements come from one i9-14900KF host that is unstable under all-core load. The Loghub run used
+Linux under WSL2. The ingest run used 0.2.0-alpha.4 on Windows and in a Linux container. Capacity still needs validation
+on stable hardware and across a real network.
 
 | What | Result | Method | Reproduce |
 |---|---|---|---|
 | Typed events, compacted, vs JSONL+zstd-3 (Loghub-2.0) | −11 % total (−34 % to +32 %) | first 200k lines of 14 datasets | [report](reports/loghub2-native.md) |
-| `.llog` vs JSONL+zstd-3 (synthetic) | smaller on 7 of 8 workloads (−1.4 % to −23.4 %) | 100k records × 8 workloads | [report](reports/baseline-v1.md) |
 | Native ingest with a concurrent MCP reader | 444–473k events/s on Windows; 30–32k in a Debian 12 container | Rust SDK, 4 producers, burst, durable acknowledgements, loopback; two trials each | [report](reports/ingest-native-alpha4.md) |
 
 Methodology, datasets, versions, raw CSVs and known limitations: **[docs/benchmarks.md](docs/benchmarks.md)**.
@@ -211,16 +208,15 @@ Details: [features](docs/features.md) · [format spec](specs/llog-format-v0.md) 
 
 **Alpha** (latest pre-release on [Releases](https://github.com/lreyesm1999/LatticeLog/releases)). The native engine,
 CLI, MCP server, service and server, the four SDKs and their cross-language checks against the real server run in CI
-on Windows x64, Linux x64, Linux ARM64 and macOS ARM64. LatticeLog is now native (Rust): the .NET implementation and
-its SDK were removed (they are in the git history up to commit `c59fa10`).
-Not production-hardened: the per-phase truth, including what did **not** pass, is in [`ROADMAP.md`](ROADMAP.md).
+on Windows x64, Linux x64, Linux ARM64 and macOS ARM64. The [roadmap](ROADMAP.md) tracks the remaining
+release gates and links to the implementation status.
 
 | Implemented | Experimental | Known limitations | On the [roadmap](ROADMAP.md) |
 |---|---|---|---|
-| Native engine: `.llog` 0.3 format, recovery, compaction, retention, backup | Async replication with manual failover | No PyPI / Packagist / crates.io / npm packages | Published packages, stable release (later) |
-| CLI, MCP server, per-user service | Web console (browser tests cover its main flows; no user testing yet) | No encryption at rest, no external security review | Encryption at rest, external pentest (next) |
-| Python, Rust and Node.js (local + server) and PHP (server) SDKs | Migration of text/JSON logs | Benchmarks from one unstable machine; the synthetic size results are still the former .NET build's | Measurements of the native build on stable hardware (next) |
-| Single-node server: namespaces, tokens, audit, metrics | | No cluster or object storage; prebuilt executables for Windows x64 and Linux x64 only | Cluster, object-storage tiers (later) |
+| Native engine: `.llog` through v0.4, recovery, compaction, retention, backup | Async replication with manual failover | PyPI, crates.io and npm publication pending | Published packages and stable release |
+| CLI, MCP server, per-user service | Web console (main flows covered by browser tests) | Live-data encryption, external pentest and console user testing pending | Live-data encryption and external pentest |
+| Python, Rust and Node.js (local + server) and PHP (server, available on Packagist) SDKs | | Stable-hardware measurements pending | Repeat benchmarks on stable hardware |
+| Single-node server: namespaces, tokens, audit, metrics | | S3-compatible storage for backups and archives | Cluster and queryable object-storage tiers |
 
 Changes: [`CHANGELOG.md`](CHANGELOG.md).
 

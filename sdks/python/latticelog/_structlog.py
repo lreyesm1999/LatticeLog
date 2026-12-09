@@ -2,7 +2,7 @@
 
     structlog.configure(processors=[..., latticelog.structlog_processor(log), structlog.dev.ConsoleRenderer()])
 
-Mapping (the same rules the .NET importer applies to structlog JSON logs, so old and new logs query alike):
+Mapping for typed events and attributes:
 - ``event``: identifier-like values (``payment_failed``) become the event name; free text becomes the message body.
 - ``level`` (or the method name) becomes the severity; ``timestamp`` (TimeStamper, ISO or epoch) the record time.
 - ``exc_info`` keeps the real exception object: its type (``module.QualName``), message, traceback and causes.

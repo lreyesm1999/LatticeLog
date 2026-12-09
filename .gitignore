@@ -6,8 +6,6 @@ obj/
 *.suo
 .vs/
 .vscode/
-TestResults/
-BenchmarkDotNet.Artifacts/
 research/datasets/generated/
 research/results/tmp/
 *.llog.tmp

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# End-to-end smoke test of the server image over real TLS (P17-T14, P16-T10):
+# End-to-end smoke test of the server image over real TLS:
 #   build (optional) → run with a fresh self-signed certificate → health over HTTPS → ingest with the Python SDK over
 #   HTTPS → read the records back → check the server refuses an untrusted client and runs as non-root.
 # Usage (from the repository root): deploy/smoke-test.sh [image]   (default: builds latticelog-server:smoke)

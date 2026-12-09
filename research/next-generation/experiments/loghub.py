@@ -1,7 +1,7 @@
-"""E-010: sizes of the native engine on Loghub-2.0, with the method of reports/loghub2-v1.md.
+"""E-010: sizes of the native engine on Loghub-2.0, with the method documented in reports/loghub2-native.md.
 
     python loghub.py --zips research/data/loghub-2.0/zip --binary latticelog --work /dev/shm/loghub --output out.csv
-                     [--lines 200000] [--only Apache --only HDFS] [--reference research/results/loghub2-....csv]
+                     [--lines 200000] [--only Apache --only HDFS] [--reference research/next-generation/results/loghub2-native-main.csv]
 
 Needs the `zstd` command. The zips are read, never extracted: untrusted data. Per dataset, the first N lines:
 

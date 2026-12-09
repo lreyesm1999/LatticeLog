@@ -9,3 +9,10 @@
 | E-009 | Dejar abierto un segmento mayor (1 o 4 MiB) entre pasadas ahorra más | Falso: cada pasada y cada lector lo releen. Con 500 eventos por pasada, 14 y 25 ms por pasada frente a 6,9 con 256 KiB (`results/trickle-thresholds-500.json`) | 256 KiB |
 | E-010 | Las herramientas MCP reducen 80–95 % los tokens de una investigación | Falso frente a una shell cuidadosa (`grep` del id o de la ventana y nombres raros): encuentra 8/8 con 1 a 3 veces menos tokens que el mejor guion de LatticeLog (7/8). Cierto solo frente a `tail`/`grep` de avisos, y en un 26–56 % (`experiments/mcp_bench.py`, `results/mcp-bench-*.json`) | eventos raros (MCP-06) y respuestas compactas (MCP-05), medidos: 8/8 y 41 % menos que la shell con avisos de fondo; sin ellos, 1,8 veces más. El −80/−95 % sigue sin alcanzarse |
 | E-008 | El CRC del footer identifica un segmento | Falso: dos segmentos con valores distintos pueden tener el mismo footer, y un índice ajeno ocultaba un evento | el índice se liga también a la hora de creación (`specs/block-index-v1.md`) |
+
+## Lattice-P
+
+El estudio preliminar del motor .NET retirado estimó un ahorro optimista de hasta 0,6 % respecto a Lattice-S + DEFLATE
+en ocho cargas sintéticas. Los residuos numéricos y los datos reales quedaron fuera de la prueba. Se descartó el
+predictor: el margen no justificaba el coste de CPU, estado ni puntos de control. Se conservan los códecs S y C.
+[Revisión histórica P09](https://github.com/lreyesm1999/LatticeLog/blob/6aaaab0/docs/decisions/PHASE-09-REVIEW.md).

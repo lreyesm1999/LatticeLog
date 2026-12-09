@@ -9,15 +9,14 @@
 What blocks a stable 1.0 is listed per phase below: mainly P14 (signing, N-1 compatibility, a release candidate) and
 measurements on other hardware. Suggestions and votes: open an issue.
 
-**2026-11-28: LatticeLog is native.** The .NET implementation (SDK, `[LatticeEvent]` generator, `ILogger` bridge, CLI,
-MCP server, service and server) was removed. The Rust build in `tools/llog-scan-rust` is the only one, and the SDKs are
-Python, Rust, TypeScript/Node.js and PHP. P03 and the phase reviews dated before 2026-11-28 describe the .NET build and
-are history; the .NET code remains in git history up to commit `c59fa10`.
+The Rust engine in [`tools/llog-scan-rust`](tools/llog-scan-rust) is the implementation baseline. The
+[release checklist](docs/release/rc-checklist.md) defines the release gates, and
+[implementation status](docs/next-generation/IMPLEMENTATION-STATUS.md) tracks work on the Rust engine.
+The initial .NET architecture decision is [superseded](docs/decisions/ADR-0001.md).
 
 ## Phase status
 
-Updated 2026-12-08. This is the source of truth for the status of each phase; details are in
-`docs/decisions/PHASE-XX-REVIEW.md`.
+This table tracks the product phases. The [specifications](docs/README.md#reference) define the current contracts.
 Statuses: PASS · CONDITIONAL (gate met with explicit open items) · NOT PASSED · NOT STARTED · N/A.
 
 | phase | title | status |
@@ -25,7 +24,7 @@ Statuses: PASS · CONDITIONAL (gate met with explicit open items) · NOT PASSED 
 | P00 | Vision, scope, requirements and governance | CONDITIONAL |
 | P01 | Semantic event model and contracts | PASS |
 | P02 | Lab, datasets and baselines (R&D) | CONDITIONAL |
-| P03 | .NET SDK and event generator | N/A (removed on 2026-11-28; it was CONDITIONAL) |
+| P03 | Initial .NET SDK and event generator | N/A (retired) |
 | P04 | `.llog` v0.x binary specification | PASS |
 | P05 | Ingestion pipeline, WAL and durable writes | CONDITIONAL |
 | P06 | Reader, exact reconstruction and compatibility | PASS |
@@ -36,7 +35,7 @@ Statuses: PASS · CONDITIONAL (gate met with explicit open items) · NOT PASSED 
 | P11 | Indexes, queries and selective retrieval | PASS |
 | P12 | AI-friendly reading without AI: evidence | CONDITIONAL |
 | P13 | OpenTelemetry interoperability and importers | CONDITIONAL |
-| P14 | Local v1.0: production-ready local engine and SDKs | NOT PASSED (its 2026-11-18 evidence was measured on the .NET SDK; to repeat on the native build) |
+| P14 | Local v1.0: production-ready local engine and SDKs | NOT PASSED (see the release gates below) |
 | P15 | CLI and local tools | CONDITIONAL (native CLI since 0.2.0-alpha.1) |
 | P16 | Remote ingestion protocol and collector | CONDITIONAL (binary body, multi-producer, TLS tested end to end; real network between machines pending) |
 | P17 | Query server and multi-tenancy | CONDITIONAL (online admin, retention, Docker image built and smoke-tested in CI; managed namespaces with lifecycle and quotas since the enterprise foundation; other hardware pending) |
@@ -47,17 +46,16 @@ Statuses: PASS · CONDITIONAL (gate met with explicit open items) · NOT PASSED 
 | P22 | Read-only MCP adapter | CONDITIONAL |
 | P23 | Web console | CONDITIONAL (minimal, secure console; browser tests of the main flows in `tests/console`; no user testing) |
 | P24 | Operations, SRE, backup and DR | CONDITIONAL (metrics, verified incremental backups, scheduled jobs with retries and restore tests, runbooks, remote copies on S3-compatible storage tested against SeaweedFS; no real drills) |
-| P25 | Commercial product, licensing and SaaS | N/A (decision: free project under the MIT license; `docs/product/commercial-decisions.md`) |
+| P25 | Commercial product, licensing and SaaS | N/A ([MIT project policy](docs/product/prd.md)) |
 | P26 | Quality, chaos and internal certification | NOT PASSED (practices in place; stable hardware missing) |
-| P27 | Launch, documentation and support | CONDITIONAL (public repository under MIT; packages not published) |
+| P27 | Launch, documentation and support | CONDITIONAL (public repository under MIT; PHP on Packagist, other registries pending) |
 | P28 | Maintenance and evolution | NOT STARTED (policy drafted) |
 
 ## Current
-- Close Local v1.0 (P14) on the native build. The crash tests, ring, hot-path and fixed-rate latency results of
-  2026-11-18 were measured on the .NET SDK, which is gone; the native engine and SDKs need their own:
-  - ~~crash tests with a real process kill~~ done for the collector and for the local index (`tests/crash.rs`,
-    `specs/durability.md`); the SDKs' own crash tests and power cuts on real hardware are still open;
-  - fixed-rate latency on another disk and on Linux;
+- Close Local v1.0 (P14) on the native build:
+  - SDK process-kill tests and power cuts on real hardware. Collector and local index process-kill coverage is
+    documented in [durability](specs/durability.md);
+  - producer hot-path and fixed-rate latency measurements on stable hardware, including a different disk and Linux;
   - signed executables and MSI (Windows shows a SmartScreen warning for unsigned ones);
   - N-1 compatibility checks and a release candidate.
 - Durable ingest group commit (0.2.0-alpha.5): on Ubuntu WSL2 the paced p99 grew and stayed variable. Since the
@@ -90,7 +88,7 @@ Statuses: PASS · CONDITIONAL (gate met with explicit open items) · NOT PASSED 
 
 ## Later
 - P19 cluster (after measuring single-node limits on stable hardware), P20 tiers/object storage, Java/Go SDKs,
-  P23 full console with user testing, P27 packages and stable release.
+  P23 full console with user testing, P27 remaining packages and stable release.
 
 ## Blocked (needs people or resources)
 - User interviews (P23-T01), pentest (P18-T16).

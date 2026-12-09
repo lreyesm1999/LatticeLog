@@ -1,7 +1,6 @@
 # LatticeLog event model v1 (P01)
 
-Status: draft v1, implemented in `src/LatticeLog.Abstractions`. Independent of the binary encoding (`llog-format-v0.md`)
-and of any programming language.
+Status: draft v1. The model is independent of the [binary encoding](llog-format-v0.md) and of any programming language.
 
 ## 1. LogRecord
 
@@ -34,13 +33,13 @@ and of any programming language.
 
 `null, bool, int64, uint64, float64, string, bytes, array, map, timestamp, duration, uuid, decimal`.
 - float64 keeps its exact bit pattern (NaN payloads, −0.0).
-- string is a sequence of UTF-16 code units in .NET; strings with unpaired surrogates are preserved exactly
-  (special wire tag). Strings are **not normalized** (no NFC), byte/code-unit exactness is the contract.
+- Strings preserve their original representation without Unicode normalization. Strings with unpaired
+  surrogates use the UTF-16 wire tag to preserve their code units exactly.
 - decimal: 96-bit mantissa + scale 0..28 + sign (scale preserved: `1.50` ≠ `1.5` as representation).
 - map: ordered pairs, duplicates allowed.
 
 ## 3. Naming and limits (P01-T05)
-- Event names: `^[a-z0-9][a-z0-9_.\-]{0,199}$` (enforced by the source generator).
+- Event names: `^[a-z0-9][a-z0-9_.\-]{0,199}$`.
 - Reserved attribute prefixes: `latticelog.*` (internal), OpenTelemetry semantic conventions are recommended for the rest
   (`service.name`, `exception.type`, `code.function`, …).
 - Limits: 4096 attributes per record, value nesting 32, context depth 64, exception depth 8, record block ≤ 64 MiB.
@@ -65,9 +64,7 @@ grouping key; it is never presented as a root cause.
 Stack text is kept verbatim (it may contain paths; redact at the producer if needed).
 
 ## 8. Examples (P01-T18)
-Example records for success, error, retry, timeout, fan-out and incomplete operations live in
-`tests/GoldenFiles/v0.1/expected.llog.jsonl` and in the lab workloads (`research/LatticeLog.Lab/Workloads.cs`:
-`queue` = retries, `microservices` = fan-out + deadline errors, `inventory` = timeouts, `batch` = long operations).
+Example records and typed values are in the [golden exchange file](../tests/GoldenFiles/v0.1/expected.llog.jsonl).
 An *incomplete operation* is represented by the absence of its terminal event; readers MUST NOT synthesize it.
 
 ## 9. Mapping to OpenTelemetry (P01-T17)

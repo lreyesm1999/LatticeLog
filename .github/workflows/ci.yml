@@ -292,8 +292,7 @@ jobs:
           retention-days: 7
 
   aot-and-pack:
-    # Branch protection requires a check with this name (it used to stand for the .NET Native AOT builds and NuGet
-    # packs). It now passes only when every native release build and its smoke tests passed.
+    # Keep this check name for branch protection. It gates the native release build and smoke test matrix.
     needs: [native]
     if: always()
     runs-on: ubuntu-latest
@@ -352,7 +351,7 @@ jobs:
           kill $pid
 
   backup-drill-source:
-    # P24-T06: a backup made on one machine must restore on another one, with a different OS and CPU architecture.
+    # A backup made on one machine must restore on another one, with a different OS and CPU architecture.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
