@@ -298,8 +298,9 @@ One process per user (and data folder) does the work that every MCP client used 
 
 ### Transport
 
-The service listens on `127.0.0.1` only: port 7462 by default, or any free port when that one is taken. When it
-listens, it writes `<data>/service/service.json` with its pid, port and a random 256-bit token. On Unix the file has
+The service listens on `127.0.0.1`: port 7462 by default, or any free port when that one is taken. Once the remote
+access allowlist has an entry, it listens on every address on that same port (see [Remote access](#remote-access)).
+When it listens, it writes `<data>/service/service.json` with its pid, port and a random 256-bit token. On Unix the file has
 mode 0600. The file is removed when the service stops. A lock file (`service.lock`, held exclusively) allows one
 service per data folder.
 
@@ -324,7 +325,8 @@ One port carries two protocols, told apart by the first byte:
 
 - **Line protocol** (first byte `{`).
   1. The client sends one JSON line:
-     `{"latticelog":"service/1","token":"…","op":"mcp|status|stop|ping|refresh|maintenance|config","project_dir":"…","config_dir":"…"}`.
+     `{"latticelog":"service/1","token":"…","op":"mcp|status|stop|ping|refresh|maintenance|config|access","project_dir":"…","config_dir":"…"}`.
+     Only connections from this machine (loopback) speak it.
   2. The service answers one line: `{"ok":true,…}` or `{"ok":false,"error":"…","message":"…"}`. It refuses a wrong
      token, or a config folder that differs from its own.
   3. After `mcp`, the connection carries MCP JSON-RPC lines both ways. They are served by the same `McpServer` as
@@ -337,6 +339,7 @@ One port carries two protocols, told apart by the first byte:
 
      The service applies it to the file it reads and answers `{"ok":true,"changed":…,"config":{path, roots, allow,
      retention}}`. A malformed edit gets `bad_request`.
+  5. `access` carries one change to remote access in `"edit"`, with the same kinds as `POST /v1/access` (below).
 
 ### Config changes go through the service
 
@@ -351,7 +354,7 @@ package, so it would never see such a change. When a command does write the file
 the write landed in some package's `LocalCache` copy. It checks by effect, because processes such an app starts can be
 redirected while `GetCurrentPackageFullName` reports no package. If the write was redirected, the command prints a
 warning with the exact redirected path and how to apply the change where the service reads it.
-- **HTTP** (`GET`/`HEAD`).
+- **HTTP** (`GET`/`HEAD`; `POST` only for `/mcp` and `/v1/access`).
   - `/ui` serves the web console.
   - The read API the console uses treats each source as a namespace: `/v1/namespaces`, `/v1/search`,
     `/v1/traces/{id}`, `/v1/stats`, `/v1/catalog`. `/v1/status` returns the status document.
@@ -369,11 +372,63 @@ warning with the exact redirected path and how to apply the change where the ser
     - While at least one listener is connected, the background pass runs every 2 s instead of 5 s.
     - The console reads the stream with `fetch`, so the token stays in the header, and reconnects with backoff. A
       version gap or a reconnect refreshes everything once.
-  - Every `/v1/*` route except `/v1/health` needs `Authorization: Bearer <token>`.
-  - The `Host` header must be `127.0.0.1`, `localhost` or `[::1]` with the service's port, which blocks DNS rebinding.
-    No CORS headers are sent.
+  - Every `/v1/*` route except `/v1/health` needs `Authorization: Bearer <token>`, where the token is the endpoint
+    token (this machine only) or an access key.
+  - On plain HTTP from this machine, the `Host` header must be `127.0.0.1`, `localhost` or `[::1]` with the service's
+    port, which blocks DNS rebinding. No CORS headers are sent.
   - `latticelog service ui` prints `/ui#token=…`. The console moves the token from the fragment, which is never sent
     to the server, into `sessionStorage`.
+
+### Remote access
+
+There is one mode. This machine is always allowed; other machines are let in by an allowlist kept in
+`<rendezvous>/access.json`, next to `service.json` (on Windows, by default, `%USERPROFILE%\.latticelog\service\`).
+The file is written with mode 0600 on Unix. With an empty allowlist, the service listens on `127.0.0.1` only and
+nothing changes for anyone. With at least one entry it listens on `0.0.0.0` and `[::]` (IPv6 only) on the same port,
+and rebinds at once when the allowlist goes from empty to non-empty or back; clients on this machine keep working
+through the switch.
+
+- **Allowlist.** Single addresses or CIDR networks, IPv4 or IPv6 (`192.168.1.20`, `10.0.0.0/8`, `fd00::/64`). An IPv4
+  peer seen as an IPv4-mapped IPv6 address matches IPv4 entries. Loopback entries are refused, since loopback is always
+  allowed. A connection from any other address is closed before a byte is read; such refusals are logged at most once
+  a minute, with a count.
+- **TLS.** Another machine must use TLS: the first byte of a connection tells a TLS handshake (`0x16`) from plain
+  text, on the same port. Plain HTTP from another machine gets `400 tls_required`. TLS (1.2 or 1.3, rustls) uses:
+  - by default, a self-signed ECDSA certificate made on first use and kept in `tls-cert.pem`/`tls-key.pem` (0600). It
+    is valid for 825 days and names the host name, the machine's primary addresses, `localhost`, `127.0.0.1` and
+    `::1`. Clients pin its SHA-256 fingerprint or trust the downloaded PEM.
+  - or the user's own certificate, imported from a PFX/PKCS#12 file. Its password is used once to read the file and is
+    not stored; the certificate and key are stored as PEM like the self-signed ones.
+- **Access keys.** `llk_` and 64 hex digits, from the operating system's random source. `access.json` keeps only each
+  key's SHA-256, a name, a short hint (`llk_` and the first 8 digits), the creation time and the last use (time and
+  address, written at most once a minute). Keys are compared by hash in constant time. At most 200 keys and 200
+  allowlist entries.
+- **What a key can do.** Read: the console's read API, `/v1/changes`, the certificate, and MCP over HTTP with the
+  read tools (`migrate_logs` and `preview_migration` are not offered). It cannot manage remote access or anything
+  else. The endpoint token is refused from other machines, even allowed ones, so it never needs to leave this machine.
+- **Management** happens only on this machine, with the endpoint token: `GET /v1/access` returns the access document,
+  and `POST /v1/access` applies one edit. Anything else gets `403 forbidden`. The edits are:
+  - `{"kind":"get"}`;
+  - `{"kind":"allow","action":"add|remove","address":"192.168.1.0/24"}`;
+  - `{"kind":"create_key","name":"…"}`, whose answer carries the secret, once, in `"secret"`;
+  - `{"kind":"revoke_key","id":"<id or name>"}`; a revoked key is refused on its next request;
+  - `{"kind":"renew_certificate"}` makes a new self-signed certificate (and switches back to one from a PFX);
+  - `{"kind":"use_pfx","pfx":"<base64>","password":"…"}`.
+
+  The access document lists the allowlist, the keys without their hashes, the certificate (kind, SHA-256, names,
+  expiry), what the service listens on, and `urls` (console and MCP addresses built from the certificate's names).
+  `GET /v1/access/certificate` returns the certificate as PEM, to any caller that may read.
+- **MCP over HTTP.** `POST /mcp` takes one JSON-RPC message and answers it as JSON (`200`), or `202` for a
+  notification. Batches are refused. A request with an `Origin` header that does not name this service is refused with
+  `403`, so a web page cannot use a browser's network position. Other methods get `405`.
+- **Bridge.** `latticelog mcp --url https://HOST:PORT [--fingerprint SHA256]` is a stdio MCP server for clients that
+  only start local commands. It reads the key from `LATTICELOG_KEY` and sends each message as `POST /mcp` over its own
+  TLS connection. With `--fingerprint`, the certificate is accepted only when its SHA-256 matches, checked before the
+  key is sent, and no trust store or host name check is involved. Without it, the system trust store and host name
+  checks apply. A failed request is answered with a JSON-RPC error, so the client shows why.
+
+`latticelog access` (status, `allow add|remove`, `keys create|revoke`, `certificate renew|pfx|pem`) and the console's
+Access tab, shown only on this machine, are the two front ends of the same edits.
 
 ### The MCP shim
 

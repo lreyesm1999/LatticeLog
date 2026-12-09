@@ -13,7 +13,8 @@ The tests cover:
 - the Sources list and opening the demo store;
 - a `level >= ERROR` search that shows only errors;
 - the event detail, which carries the incident trace id;
-- the Overview and Storage tabs.
+- the Overview and Storage tabs;
+- the Access tab: allowing a network, creating a key that is shown once, revoking it and removing the network.
 
 CI runs them in the `console` job of `.github/workflows/ci.yml`.
 

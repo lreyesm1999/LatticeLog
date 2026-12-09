@@ -16,6 +16,9 @@ Cluster and cloud are **not** covered (they do not exist).
 | Queries | resource exhaustion | limits on length, depth, IN, results, scan and time | per-user quotas (server) |
 | MCP / evidence | instruction injection through log text | text marked as untrusted, safe Markdown fences, no write tools | evaluation with real agents (P22-T13) |
 | MCP | path traversal | store fixed at startup, no path parameters | — |
+| Per-user service | another machine reaches the service | loopback only until the allowlist has an entry; connections from addresses outside it are closed before reading; TLS required off loopback (self-signed with fingerprint pinning, or the user's PFX) | rate limits per address; mutual TLS |
+| Per-user service | theft or misuse of an access key | only SHA-256 hashes stored (0600 file); constant-time comparison; keys only read (no `migrate_logs`, no management); per-key revocation, last use and address shown; the endpoint token is refused from other machines | key expiry; per-key source scoping |
+| Per-user service | a web page drives the local service (DNS rebinding, CSRF) | `Host` check on plain loopback HTTP; bearer header, no cookies; `POST /mcp` with a foreign `Origin` refused; no CORS headers | — |
 | Importers | huge inputs / deep nesting | limits on bytes, records, attributes and depth | importer fuzzing |
 | Dependencies | supply chain | minimal runtime dependencies (only `System.IO.Hashing`); Zstd/LZ4 only in the lab | SBOM, vulnerable-package check, CodeQL and Dependabot run in CI; secret scanning with push protection on the repository |
 

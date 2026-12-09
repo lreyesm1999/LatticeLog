@@ -10,6 +10,7 @@ use std::{
     time::Duration,
 };
 
+mod access;
 mod catalog;
 mod demo;
 mod install;
@@ -20,6 +21,7 @@ mod mcp_stdio;
 mod migration;
 mod package;
 mod registration;
+mod remote;
 mod service;
 mod shim;
 
@@ -52,6 +54,9 @@ const HELP: &str = "latticelog — native local log tools
   setup --uninstall [--remove-data] [--keep-files] [--dry-run]
   update [--check] [--version V] [--prerelease] [--force] [--yes]
   mcp [<dir>] [--project DIR] [--config-dir DIR] [--no-service]
+  mcp --url https://HOST:PORT [--fingerprint SHA256]   (MCP of another machine's service; key in LATTICELOG_KEY)
+  access [status] | access allow add|remove <address|network> | access keys create <name> | revoke <id|name>
+  access certificate renew | pfx <file> (password in LATTICELOG_PFX_PASSWORD) | pem   [--format json]
   service run|start|stop|restart|status [--port N] [--verbose] [--config-dir DIR] [--format json]
   service install [--method task|run-key|systemd|launchd] [--no-start] [--dry-run] | uninstall [--dry-run]
   service ui [--open] | ui [--no-open]
@@ -213,8 +218,11 @@ fn run(
                 "config-file",
                 "name",
                 "command",
+                "url",
+                "fingerprint",
             ],
         ),
+        "access" => Args::parse(tokens.into_iter(), &[], &["config-dir", "format"]),
         "setup" => Args::parse(
             tokens.into_iter(),
             &[
@@ -323,6 +331,20 @@ fn run(
     }
     if matches!(command, "roots" | "allow") {
         return folder_command(command, &args, output);
+    }
+    if command == "access" {
+        return access_command(&args, output);
+    }
+    if command == "mcp"
+        && let Some(url) = args.get("url")
+    {
+        if !args.positional.is_empty() {
+            return Err(Error::usage("mcp --url takes no store or subcommand"));
+        }
+        let key = env::var("LATTICELOG_KEY").unwrap_or_default();
+        let target = remote::Target::new(url, key, args.get("fingerprint"))?;
+        remote::run(&target, io::stdin().lock(), &mut *output)?;
+        return Ok(0);
     }
     if matches!(command, "setup" | "update")
         || command == "mcp"
@@ -679,6 +701,176 @@ fn run(
 }
 
 /// `ui` and `service ui`: the console's address with the token in its #fragment, opened in the browser when asked.
+/// `latticelog access`: remote access of the running service (started when needed).
+fn access_command(args: &Args, output: &mut impl Write) -> Result<u8, Error> {
+    use serde_json::json;
+    let layout = catalog::Layout::resolve(args.get("config-dir").map(Path::new))?;
+    let words: Vec<&str> = args.positional.iter().map(String::as_str).collect();
+    let get = json!({"kind": "get"});
+    let mut pem = false;
+    let edit = match words[..] {
+        [] | ["status"] | ["allow"] | ["allow", "list"] | ["keys"] | ["keys", "list"] => get,
+        ["allow", action @ ("add" | "remove"), address] => {
+            json!({"kind": "allow", "action": action, "address": address})
+        }
+        ["keys", "create", name] => json!({"kind": "create_key", "name": name}),
+        ["keys", "revoke", id] => json!({"kind": "revoke_key", "id": id}),
+        ["certificate", "renew"] => json!({"kind": "renew_certificate"}),
+        ["certificate", "pem"] => {
+            pem = true;
+            get
+        }
+        ["certificate", "pfx", file] => {
+            use base64::Engine;
+            let bytes = fs::read(file)?;
+            json!({"kind": "use_pfx", "pfx": base64::engine::general_purpose::STANDARD.encode(bytes),
+                "password": env::var("LATTICELOG_PFX_PASSWORD").unwrap_or_default()})
+        }
+        _ => {
+            return Err(Error::usage(
+                "usage: access [status] | access allow add|remove <address|network> | access keys create <name> | \
+                 access keys revoke <id|name> | access certificate renew|pem | access certificate pfx <file>",
+            ));
+        }
+    };
+    let mut log = |message: &str| {
+        let _ = writeln!(io::stderr(), "{message}");
+    };
+    let endpoint = service::ensure_running(&layout, Duration::from_secs(30), &mut log).ok_or_else(|| {
+        Error::already_running(
+            "The service is not running and could not be started ('latticelog service status').",
+        )
+    })?;
+    let reply = match service::connect(
+        &endpoint,
+        "access",
+        Duration::from_secs(60),
+        json!({"edit": edit}),
+    ) {
+        Ok((_, reply)) => reply,
+        Err(service::ClientError::Refused(error, _)) if error == "unknown_op" => {
+            return Err(Error::usage(
+                "the running service predates remote access; run 'latticelog service restart'",
+            ));
+        }
+        Err(error) => return Err(Error::usage(error.to_string())),
+    };
+    let access = &reply["access"];
+    if pem {
+        let dir = service::Paths::of(&layout)
+            .endpoint
+            .parent()
+            .map(Path::to_path_buf);
+        let file = dir.unwrap_or_default().join("tls-cert.pem");
+        write!(output, "{}", fs::read_to_string(&file)?)?;
+        return Ok(0);
+    }
+    if args.get("format") == Some("json") {
+        let mut reply = reply.clone();
+        if let Some(object) = reply.as_object_mut() {
+            object.remove("ok");
+        }
+        writeln!(
+            output,
+            "{}",
+            serde_json::to_string_pretty(&reply).map_err(io::Error::from)?
+        )?;
+        return Ok(0);
+    }
+    if let Some(secret) = reply["secret"].as_str() {
+        writeln!(
+            output,
+            "Access key '{}' (shown once, store it now):\n\n  {secret}\n",
+            reply["key"]["name"].as_str().unwrap_or_default()
+        )?;
+    }
+    let listening = &access["listening"];
+    let addresses: Vec<&str> = listening["addresses"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    if listening["remote"] == true {
+        writeln!(
+            output,
+            "Remote access: on, listening on {}",
+            addresses.join(", ")
+        )?;
+    } else {
+        writeln!(
+            output,
+            "Remote access: off, this machine only ({})",
+            addresses.join(", ")
+        )?;
+    }
+    if let Some(error) = listening["error"].as_str() {
+        writeln!(output, "  error: {error}")?;
+    }
+    let allow: Vec<&str> = access["allow"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    writeln!(
+        output,
+        "Allowed: {} (this machine is always allowed)",
+        if allow.is_empty() {
+            "nothing else".to_owned()
+        } else {
+            allow.join(", ")
+        }
+    )?;
+    let certificate = &access["certificate"];
+    writeln!(
+        output,
+        "Certificate: {}, SHA-256 {}",
+        certificate["kind"].as_str().unwrap_or("?"),
+        certificate["fingerprint"].as_str().unwrap_or("?")
+    )?;
+    if let Some(names) = certificate["names"].as_array() {
+        let names: Vec<&str> = names.iter().filter_map(Value::as_str).collect();
+        writeln!(output, "  names: {}", names.join(", "))?;
+    }
+    if let Some(error) = certificate["error"].as_str() {
+        writeln!(output, "  error: {error}")?;
+    }
+    let keys = access["keys"].as_array().cloned().unwrap_or_default();
+    writeln!(
+        output,
+        "Keys: {}",
+        if keys.is_empty() {
+            "none".to_owned()
+        } else {
+            keys.len().to_string()
+        }
+    )?;
+    for key in &keys {
+        let used = match (key["last_used"].as_str(), key["last_address"].as_str()) {
+            (Some(time), Some(address)) => format!("last used {time} from {address}"),
+            _ => "never used".to_owned(),
+        };
+        writeln!(
+            output,
+            "  {}  {}  id {}  created {}  {used}",
+            key["name"].as_str().unwrap_or_default(),
+            key["hint"].as_str().unwrap_or_default(),
+            key["id"].as_str().unwrap_or_default(),
+            key["created"].as_str().unwrap_or_default()
+        )?;
+    }
+    for url in access["urls"].as_array().into_iter().flatten() {
+        writeln!(
+            output,
+            "Console {}  MCP {}",
+            url["console"].as_str().unwrap_or_default(),
+            url["mcp"].as_str().unwrap_or_default()
+        )?;
+    }
+    Ok(0)
+}
+
 fn open_console(
     layout: &catalog::Layout,
     open: bool,

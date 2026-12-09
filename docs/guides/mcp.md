@@ -118,3 +118,43 @@ start. `--no-service` forces in-process mode; `latticelog mcp <dir>` binds the s
 [`specs/local-sources.md` §6](../../specs/local-sources.md#6-background-service).
 
 Problems: [Troubleshooting](troubleshooting.md#mcp).
+
+## From another machine
+
+By default only the machine that runs LatticeLog can connect. To let another machine read its logs, from the console
+or over MCP:
+
+1. **On the machine that runs LatticeLog**, open the console (`latticelog ui`) and go to the **Access** tab, or use the
+   command line:
+
+   ```sh
+   latticelog access allow add 192.168.1.0/24     # an address or a network
+   latticelog access keys create ana-laptop       # prints the key once; store it
+   latticelog access                              # addresses, keys, certificate fingerprint
+   ```
+
+   With the first allowed address, the service also listens on the network, on the same port (7462 by default). The
+   firewall must let that port in; on Windows it may ask once.
+2. **On the other machine**, connect over HTTPS with the key. The console is `https://HOST:7462/ui`; paste the key.
+   For an MCP client, install `latticelog` there and register the bridge, which pins the certificate:
+
+   ```json
+   {
+     "mcpServers": {
+       "latticelog-remote": {
+         "command": "latticelog",
+         "args": ["mcp", "--url", "https://HOST:7462", "--fingerprint", "5F:E0:…"],
+         "env": { "LATTICELOG_KEY": "llk_…" }
+       }
+     }
+   }
+   ```
+
+   A client that speaks MCP over HTTP can also connect directly to `https://HOST:7462/mcp` with the header
+   `Authorization: Bearer llk_…`, as long as it trusts the certificate: your own (load it with
+   `latticelog access certificate pfx file.pfx`, password in `LATTICELOG_PFX_PASSWORD`), or the self-signed one, whose
+   PEM the console downloads (Node-based clients read it from `NODE_EXTRA_CA_CERTS`).
+
+The Access tab shows these snippets filled in. A key only reads: the remote catalog has no `migrate_logs`, and the
+allowlist, keys and certificate are managed only on the machine that runs LatticeLog. Revoking a key takes effect on
+its next request. Details: [`specs/local-sources.md`, Remote access](../../specs/local-sources.md#remote-access).
