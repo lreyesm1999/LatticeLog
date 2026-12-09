@@ -264,7 +264,8 @@ jobs:
   console:
     # Browser tests of the web console (tests/console, Playwright + Chromium) against a throwaway service with the demo
     # store: connect, Sources, Search with a filter, event detail, Overview and Storage.
-    runs-on: ubuntu-latest
+    # 24.04: Playwright's --with-deps cannot install its fonts on ubuntu-latest (26.04) yet.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
       - name: Rust toolchain
