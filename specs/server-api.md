@@ -1,6 +1,6 @@
 # Server API v1 (P17)
 
-`latticelog-server` (`src/LatticeLog.ServerHost`, library `src/LatticeLog.Server`). Ingestion is specified in
+`latticelog-server` ([Rust server implementation](../tools/llog-scan-rust/src/server)). Ingestion is specified in
 `specs/ingest-protocol.md`; this document covers namespaces, tokens and the read API. All responses are JSON unless
 stated; errors are `{"error": "<code>", "message": "…"}`.
 
@@ -100,9 +100,8 @@ Common parameters:
   - Concurrency: `MaxConcurrentQueries` (default half the CPUs, at least 2; otherwise 503 `overloaded` after
     `QueueWait`) and `PerTokenConcurrentQueries` (default 4; otherwise 429 `too_many_queries`).
   - Per request: `MaxScannedRecords` (default 20 M). Past it the answer is returned with `partial_results=true`.
-  - Separation: reads run on the thread pool under their own semaphore, while ingestion uses one dedicated writer
-    thread per namespace. A slow query never delays an acknowledgement through shared locks; it only competes for CPU
-    (`reports/ingest-v1.md` §4).
+  - Separation: reads take a snapshot under a separate concurrency limit. Ingestion serializes writes within a
+    namespace. Both workloads compete for CPU and storage.
 - **Errors.**
   - 400: `invalid_query`, `invalid_request`, `invalid_namespace`;
   - 404: `namespace_not_found`, `event_not_found`;

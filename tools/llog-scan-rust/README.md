@@ -23,24 +23,8 @@ cargo test --locked --features server-pilot --manifest-path tools/llog-scan-rust
 cargo build --locked --release --features server-pilot --manifest-path tools/llog-scan-rust/Cargo.toml
 ```
 
-`tests/golden.rs` scans every frozen file in `tests/GoldenFiles` (v0.1, v0.2, v0.3; every codec, with and without
-DEFLATE) and compares the projections with each folder's `expected.llog.jsonl`.
-
-## Earlier measurements against the .NET engine
-
-Before LatticeLog became native, this crate was benchmarked against the former .NET implementation (removed; it
-remains in git history up to commit `c59fa10`, together with the comparison scripts and the full tables). Those runs
-used one Windows 11 host (Intel Core i9-14900KF, four-CPU affinity mask, Rust 1.100.0, .NET 10.0.15), warm caches and
-the Loghub-2.0 OpenStack corpus, and both engines returned identical ordered results in every case:
-
-- Sequential projected scans of one 207,632-record segment: 13.7–16.6× the .NET records/s uncompressed and
-  3.7–6.1× with Lattice-C/DEFLATE, at 1 and 4 workers.
-- Indexed queries through the footer directory: 3.9–14.2× the queries/s of the .NET query engine.
-- `/v1/search` in the .NET server with Rust projection: 1.6–5.6× the requests/s on full HTTP responses.
-- Mixed fsync-acknowledged ingest at 10,000 records/s with paced searches: both met the ingest rate; pruning the
-  active segment's completed blocks lowered the .NET server's search p99 by 89% in that workload.
-
-These are warm-cache results on one dataset and one machine.
+`tests/golden.rs` scans every frozen file in `tests/GoldenFiles` (v0.1 through v0.4, with Raw, Structural and
+Contextual fixtures) and compares the projections with each folder's `expected.llog.jsonl`.
 
 ## Native server
 
@@ -150,10 +134,9 @@ Native local query cursors work with subsequent pages from the same store and qu
 
 ### Standalone pilot results
 
-These results compare the Rust server with the former .NET server; the benchmark harness that produced them was
-removed with the .NET implementation and remains in git history up to commit `c59fa10`.
+These are measurements of the early Rust server. The [paired results and original conditions](https://github.com/lreyesm1999/LatticeLog/blob/14596f2366d54dffc4bee3d74fdd5d3725e3abfc/tools/llog-scan-rust/README.md) are in Git history. See the [benchmark index](../../docs/benchmarks.md) for the native program.
 
-Each pair ran sequentially on one Windows host with the same four-logical-CPU mask, one writer,
+Runs used one Windows host with a four-logical-CPU mask, one writer,
 four reader tasks, batches of 500 with an fsync ACK, and 40 scheduled searches/s.
 The 10,000-record/s schedule ran for 60 seconds, the 100,000-record/s schedule for 20 seconds,
 and the 300,000-record/s schedule for 12 seconds. Every run passed the same event and cursor oracle
@@ -161,11 +144,8 @@ and sealed every acknowledged record at shutdown.
 
 | Offered records/s | Backend | Measured records/s | Search p99 ms | Scheduled search p99 ms | ACK p99 ms | Peak MiB |
 | ---: | --- | ---: | ---: | ---: | ---: | ---: |
-| 10,000 | .NET with active index | 10,007 | 22.39 | 32.54 | 27.33 | 98.25 |
 | 10,000 | Standalone Rust | 10,006 | 12.46 | 1,392.17 | 24.83 | 13.42 |
-| 100,000 | .NET with active index | 99,997 | 44.81 | 318.15 | 5.28 | 122.09 |
 | 100,000 | Standalone Rust | 100,002 | 11.53 | 21.26 | 6.64 | 18.98 |
-| 300,000 | .NET with active index | 261,708 | 65.35 | 2,254.78 | 6.70 | 128.98 |
 | 300,000 | Standalone Rust | 300,000 | 6.70 | 25.13 | 6.34 | 23.48 |
 
 HTTP p99 measures time from request send through receipt of the body. Scheduled p99 also includes
@@ -173,29 +153,23 @@ time the reader fell behind its schedule. Peak working set refers to the server 
 The initial 60-second Rust run at 10,000 records/s measured 7.63 ms HTTP p99 and 19.71 ms scheduled p99.
 The final run's scheduled p99 was 1.39 s. The aggregate measurements leave the cause of that delay open.
 A 15-second repeat at the same offered rate, with Rust first, measured 8.68 ms HTTP p99 and 20.21 ms
-scheduled p99 for Rust, compared with 23.55 ms and 31.26 ms for .NET.
+scheduled p99 for Rust.
 At 300,000 offered records/s, Rust sustained the offered ingest rate and 40.1 searches/s.
-.NET ingested the same 3.6 million records and completed 480 searches after falling behind, at 261,708 records/s
-and 35.0 searches/s.
 After adding schema support, a smoke run of the same 12-second, 300,000-record/s workload without
 schemas measured 299,971 records/s, 40.1 searches/s, search p99 of 8.28 ms, scheduled p99 of
 223.52 ms, and peak working set of 23.13 MiB.
-Both implementations keep DEFLATE and the same rotation thresholds. Their compression implementations
-and sealed segment counts differ. The pilot holds the parsed directories and context catalogs in memory
-and rebuilds them at startup. The measurements compare the two implementations on the pilot's supported workload.
+The pilot uses DEFLATE and rebuilds its in-memory directories and context catalogs at startup.
 
 ### Schema-backed workload
 
-Also measured against the former .NET server. These paired loopback trials use two typed event descriptors,
+These loopback trials use two typed event descriptors,
 four logical CPUs, 500 records per fsync-confirmed request, and 40 scheduled searches/s. The 100k run lasted 20 seconds
 and the 300k run lasted 12 seconds.
 
 | Offered records/s | Backend | Measured records/s | Searches/s | Search p99 ms | ACK p99 ms | Peak MiB |
 | ---: | --- | ---: | ---: | ---: | ---: | ---: |
-| 100,000 | .NET with active index | 99,968 | 40.03 | 76.98 | 6.37 | 128.45 |
 | 100,000 | Native Rust | 99,997 | 40.03 | 7.34 | 4.90 | 19.27 |
-| 300,000 | .NET with active index | 279,830 | 37.44 | 57.18 | 5.65 | 130.45 |
 | 300,000 | Native Rust | 300,041 | 40.03 | 6.86 | 7.08 | 23.59 |
 
-At the highest offered load, the p99 measured from the search schedule was 1,542.8 ms in .NET and 281.0 ms in Rust.
+At the highest offered load, the p99 measured from the search schedule was 281.0 ms.
 These are Windows HTTP benchmarks; the HTTPS and container checks validate interoperability and startup.

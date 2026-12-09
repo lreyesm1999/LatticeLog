@@ -1,32 +1,32 @@
-# Release candidate checklist (P14, P27)
+# Release candidate checklist
 
-Status on 2026-11-18. An RC is published only when **every** blocking box is checked.
+Check these gates against the Rust build for each release candidate. The
+[distribution guide](../deploy/distribution.md) describes the artifact and verification procedures.
 
-## Blocking (owner decision or action)
+## Verification
 
-- [x] **License** chosen and applied: MIT (`LICENSE`, `PackageLicenseExpression`).
-- [x] **Name** checked: no other logging project called LatticeLog on GitHub (2026-11-18). No trademark registration,
-      which a free project does not need.
-- [x] **Public repository** created, with CI on Linux, macOS and Windows, including the Native AOT job.
-- [ ] **Stable hardware** for the measurements (the current machine corrupts memory under all-core load:
-      `reports/ingest-v1.md` §3). Performance repeated on that machine or in CI.
+- [ ] Native CI passes on Linux x64 and ARM64, macOS ARM64 and Windows x64, including SDK interoperability, frozen
+      golden files and the independent Python reader. Verify the supported previous release can upgrade.
+- [ ] Review durability, recovery, retention, deduplication and tenant isolation tests. Block on silent corruption or
+      data loss, false durable acknowledgements, cross-tenant access, unrecoverable crashes, undisclosed evidence
+      truncation, critical security regressions or broken supported compatibility.
+- [ ] Before stable, validate SDK spool recovery after process kills and engine recovery after power loss.
+- [ ] Review dependency and image scans, SBOMs and build provenance. Verify executable checksums and their signature,
+      and verify image signatures. Check platform code signing for the executables and MSI before the stable release.
+- [ ] Exercise TLS, ingest, read, retry and restart on a real network between machines. Exercise backup, restore, upgrade
+      and rollback following the [operations runbook](../operations/runbook.md) and [upgrade guide](../deploy/upgrade.md).
+- [ ] Complete the [external security review](../security/pentest-scope.md) and resolve blocking findings before the
+      stable release.
+- [ ] Repeat release-critical performance measurements on stable hardware and record the version, data, machine
+      and method. Use the [native benchmark reports](../benchmarks.md) as the comparison.
+- [ ] Have a second reader try the CLI and server quickstarts on a clean install and review the migration and upgrade
+      instructions. Confirm that release notes match [CHANGELOG.md](../../CHANGELOG.md).
 
-## Technical
+## Publishing
 
-- [x] Full suite green, plus the Python reader over the frozen test files.
-- [x] Real crash, retention, deduplication-after-restart and lossy-network tests.
-- [x] Trimming/AOT analysis active and warning-free under `src/`.
-- [x] SBOM generated and vulnerable packages checked (CI `security` job).
-- [x] TLS tested end to end with a real certificate (`TlsTests` on three OSes; the container smoke test over HTTPS).
-- [ ] A real network between two machines (CI only covers one host).
-- [x] Docker image built, scanned (Trivy, no fixable HIGH/CRITICAL) and started in CI (`deploy/smoke-test.sh`).
-- [ ] Signed packages and SourceLink pointing at the public repository.
-- [ ] External security review (pentest) of the server: see `docs/security/pentest-scope.md`.
-- [ ] User documentation reviewed by someone who did not write it.
-
-## Procedure
-
-1. Branch `release/0.x`. Version `0.x.0-rc.N` in `Directory.Build.props`.
-2. Full CI green. Artifacts: packages, image, SBOM and AOT binaries.
-3. Run the RC for at least a week in a real environment, following `docs/deploy/single-node.md`.
-4. No blocking issues → tag `v0.x.0` and write release notes from `CHANGELOG.md`.
+1. Use the release workflows to build and smoke-test the executables, MSI and server images. Verify the version and
+   each published artifact. SDK packages follow their own publication status and versioning.
+2. Publish the candidate under a `vX.Y.Z-rc.N` tag. Run it in a representative environment for at least two weeks and
+   resolve release blockers before tagging the stable version.
+3. Include upgrade and rollback instructions in the stable release notes. Review [maintenance policy](maintenance-policy.md)
+   before the first stable release.

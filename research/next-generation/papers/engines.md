@@ -18,8 +18,9 @@ Leídos en el árbol actual (rama `next-generation/foundation`, `29794ef`), no s
    (`server/store/encoding.rs:152,184`). `Expr::may_match` (`server/query.rs:506-547`) poda por tiempo, secuencia, nivel,
    evento y servicio; `trace_id`, `operation_id` y `correlation_id` caen en `_ => true`. Es decir, hoy una búsqueda por
    traza descodifica todos los bloques que no elimine otro predicado. Contradice `specs/query-language.md:25`,
-   `docs/quality/nonfunctional-requirements.md:13` ("met") y los borradores de lanzamiento. Las cifras de
-   `research/results/queries-20261118-080231.csv` (segmentos podados por Bloom) son del motor .NET retirado.
+   `docs/quality/nonfunctional-requirements.md:13` ("met") y los borradores de lanzamiento de entonces. Las cifras de la
+   [medición histórica de consultas](https://github.com/lreyesm1999/LatticeLog/blob/6aaaab0/research/results/queries-20261118-080231.csv)
+   (segmentos podados por Bloom) son del motor .NET retirado.
 2. **Aun con Bloom de segmento, la granularidad era el problema**: en ese CSV, consulta `trace` en `http-api`: 2 aciertos,
    1/3 segmentos, 12 bloques descodificados, 23,6 ms; `inventory`: 5 aciertos, 14 bloques, 50,2 ms frente a 89,5 ms de
    escaneo completo; `queue`: 25 bloques y 29,3 ms, **más lento** que el escaneo completo (28,4 ms). (100 000 eventos, caché

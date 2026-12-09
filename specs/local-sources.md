@@ -1,8 +1,8 @@
 # Local sources: logs found by service name, and migration of traditional logs
 
-Status: implemented (alpha). Code: `src/LatticeLog.Sources`, `src/LatticeLog.Mcp`, `src/LatticeLog.Cli/SourceCommands.cs`,
+Status: implemented (alpha). Code: `tools/llog-scan-rust/src/service.rs`, `tools/llog-scan-rust/src/registration.rs`,
 `sdks/python/latticelog/_local.py`, `sdks/python/latticelog/_structlog.py`, `sdks/rust/src/folder.rs`, `sdks/rust/src/writer.rs`, `sdks/typescript/src/folder.ts`, `sdks/typescript/src/logger.ts`.
-Tests: `tests/LatticeLog.Tests/SourcesTests.cs`, `sdks/python/tests/test_local.py`, `sdks/rust/tests/local.rs`,
+Tests: `tools/llog-scan-rust/tests/native_local.rs`, `sdks/python/tests/test_local.py`, `sdks/rust/tests/local.rs`,
 `sdks/typescript/test/local.test.mjs`.
 
 The Rust SDK (`latticelog::open`) and the TypeScript SDK (`open()` of the npm package `latticelog`) write the same
@@ -84,7 +84,7 @@ structlog.configure(processors=[
 ```
 
 The processor writes the event and passes the event dict on unchanged (`drop=True` makes LatticeLog the only output).
-Mapping — the same rules the .NET importer applies to structlog JSON, so live and migrated logs answer the same queries:
+Mapping shared with structlog JSON import so live and migrated logs answer the same queries:
 
 | event dict | record |
 |---|---|

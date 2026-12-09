@@ -41,5 +41,7 @@
 
 ## Project
 
-[Roadmap](../ROADMAP.md) · [changelog](../CHANGELOG.md) · [contributing](../CONTRIBUTING.md) ·
-[architecture decisions and phase reviews](decisions) · [master plan](MASTER-PLAN.md) · [product vision](product/vision.md)
+[Roadmap](../ROADMAP.md) · [implementation status](next-generation/IMPLEMENTATION-STATUS.md) ·
+[Rust engine plan](next-generation/MASTER-PLAN.md) · [architecture decisions](decisions) ·
+[product requirements](product/prd.md) · [release checklist](release/rc-checklist.md) ·
+[changelog](../CHANGELOG.md) · [contributing](../CONTRIBUTING.md)

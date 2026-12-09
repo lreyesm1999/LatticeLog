@@ -3,7 +3,17 @@
 Estados: `NOT_STARTED`, `RESEARCHING`, `EXPERIMENTAL`, `IMPLEMENTING`, `VALIDATING`, `PASSED`, `FAILED`, `DEFERRED`.
 Prioridad P0–P3; complejidad S/M/L. Las cifras y sus condiciones están en [BENCHMARKS.md](BENCHMARKS.md).
 
-## Hecho en esta rama
+## Preparación de la consolidación
+
+Se retiraron el plan inicial, las revisiones de fase y las mediciones del motor .NET. El [roadmap](../../ROADMAP.md)
+recoge los pendientes de producto, el [PRD](../product/prd.md) los requisitos y la
+[lista de publicación](../release/rc-checklist.md) las pruebas necesarias para una versión estable.
+La [decisión inicial de arquitectura](../decisions/ADR-0001.md) está sustituida. Los
+[resultados negativos](../../research/next-generation/failed-experiments/README.md) siguen disponibles.
+El servicio local, LLIB, los transportes y el almacenamiento temporal de los SDK siguen operativos. Su retirada
+corresponde a la transformación posterior, cuando sus sustitutos estén verificados.
+
+## Implementado
 
 | id | tarea | prio · compl. | depende | riesgo principal | criterio y prueba | estado | resultado |
 |---|---|---|---|---|---|---|---|

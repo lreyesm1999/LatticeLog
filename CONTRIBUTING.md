@@ -77,7 +77,7 @@ see [Troubleshooting](docs/guides/troubleshooting.md#building).
 - Update the docs that describe what you changed: `specs/` for anything on the wire or on disk, the guides for
   anything a user does, and `CHANGELOG.md` for anything a user would notice.
 - Everything in the repository is written in English: code, comments, specs and docs.
-- Optional: reference the task ID from [`docs/MASTER-PLAN.md`](docs/MASTER-PLAN.md) (`PXX-TYY`) when a change belongs
+- Optional: reference the task ID from [implementation status](docs/next-generation/IMPLEMENTATION-STATUS.md) when a change belongs
   to a planned task.
 
 ### Changes with extra requirements

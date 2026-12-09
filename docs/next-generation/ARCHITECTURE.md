@@ -17,7 +17,7 @@ SDK ─► lote ─► Store::write ─► bloque Contextual ─┬─► segmen
 
 | capa | contrato | pieza actual |
 |---|---|---|
-| Verdad | segmento autocontenido, CRC, catálogo duplicado | `.llog` 0.3, sin cambios |
+| Verdad | segmento autocontenido, CRC, catálogo duplicado | [`.llog` v0.1 a v0.4](../../specs/llog-format-v0.md) |
 | Derivado | reconstruible, versionado, ligado al segmento por id + footer, ignorable | `.lidx` v1 ([especificación](../../specs/block-index-v1.md)) |
 | Directorio en memoria | copias O(1), elementos inmutables | `server/log.rs` (`Log<T>`) |
 | Plan | por condición: qué índice sirve; por bloque: por qué se descarta | `query::Expr::{rules_out, explain}` |

@@ -9,12 +9,7 @@ An event contract is `EventDescriptor{id, name, version, severity, template?, fi
 | Remove, rename or reorder a field | no — bump `version` |
 | Change a field kind | no — bump `version` |
 | Change sensitivity to a stricter level | yes (safer); to a weaker level: no, needs review |
-| Change event name for an id | never (LL0006); create a new id |
+| Change event name for an id | never; create a new id |
 
-Enforcement:
-- Compile time: the source generator rejects duplicate `(id, version)` (LL0001), name conflicts for one id (LL0006)
-  and, when `latticelog.events.lock.json` is provided as `AdditionalFiles`, any difference between the declared
-  signature and the locked one (LL0007). The generator emits the current snapshot (`LatticeEvents.SchemaSnapshot.g.cs`)
-  to refresh the lock file deliberately.
-- Storage: every segment embeds the descriptors it uses, so historical files remain decodable after contracts change.
-- Values whose kind differs from the declared field kind are still stored exactly (tagged), never coerced.
+Producers must keep one contract per `(id, version)`. Every segment embeds the descriptors it uses so historical files
+remain decodable after contracts change. Values whose kind differs from the declared field kind retain their original tag.

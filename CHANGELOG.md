@@ -456,7 +456,7 @@ The Rust SDK's API is unchanged; depend on it with `tag = "v0.3.0-alpha.1"` (see
 - **The .NET implementation is removed.** Its CLI, MCP server, per-user service and `latticelog-server`, the .NET SDK
   (`LatticeLogger`, the `[LatticeEvent]` source generator, the `ILogger` bridge, the NuGet packages), and their tests,
   benchmarks, lab and examples are gone; the native build provides the CLI, MCP server, service, web console and
-  server. The code remains in git history up to commit `c59fa10`. Stores written by it keep working: the `.llog`
+  server. See [ADR-0001](docs/decisions/ADR-0001.md) for the historical SDK snapshot. Stores written by it keep working: the `.llog`
   format is unchanged.
 - **The native Rust build is the only build** (`tools/llog-scan-rust`). Releases ship it under the standard asset names
   `latticelog-win-x64.exe`, `latticelog-linux-x64` and `latticelog-win-x64.msi`, with `SHA256SUMS`; the
@@ -806,7 +806,7 @@ These versions were published in quick succession. Their changes are grouped by 
 - Arrival time (`observed_time`) set by the server and included in the JSON output.
 - `deploy/Dockerfile` (chiseled, non-root; not built yet) and `docs/deploy/single-node.md`.
 - Measured with 1–64 producers: group commit of up to 27 batches per fsync and a peak of ~600k records/s with 4
-  producers. With producers and readers at once, they compete for CPU (`reports/ingest-v1.md` §3–§4).
+  producers. With producers and readers at once, they compete for CPU ([historical report](https://github.com/lreyesm1999/LatticeLog/blob/6aaaab040f123cb4ee89c16f33b6f6ad2d8723da/reports/ingest-v1.md) §3–§4).
 - **Platform finding**: the reference machine (i9-14900KF, microcode 0x11D) corrupts memory under load on many
   cores, also without LatticeLog (`tools/platform-stress`). Concurrency measurements are taken with a limited CPU set.
 
@@ -823,7 +823,7 @@ These versions were published in quick succession. Their changes are grouped by 
   - **limits** on size, decompression, ratio and line length; TLS required off loopback.
 - Tests: lossy network (request and response), collector crash without a checkpoint, duplicate/overlap/gap rules,
   security and limits, rotation and quotas. Measured: ~180–217k records/s and p50 ACK of 12–15 ms per 5,000-record
-  batch on loopback (`reports/ingest-v1.md`).
+  batch on loopback ([historical report](https://github.com/lreyesm1999/LatticeLog/blob/6aaaab040f123cb4ee89c16f33b6f6ad2d8723da/reports/ingest-v1.md)).
 
 ### Background durability
 
@@ -837,7 +837,7 @@ These versions were published in quick succession. Their changes are grouped by 
   `IRecordSink.RequestBackgroundFsync` and `IRecordSink.DurableSequence` have default implementations.
   `SegmentWriter` writes with `RandomAccess`.
 - Result: 1 producer at 500k/s goes from 4/12 runs with a stall to 0/12. With 4 producers, stalls remain when the disk
-  takes seconds to flush (`reports/latency-v1.md` §4).
+  takes seconds to flush ([historical report](https://github.com/lreyesm1999/LatticeLog/blob/6aaaab040f123cb4ee89c16f33b6f6ad2d8723da/reports/latency-v1.md) §4).
 
 ### SDK hardening (P14)
 
@@ -847,7 +847,7 @@ These versions were published in quick succession. Their changes are grouped by 
 - **Hot path**: the queue becomes a preallocated bounded ring (`BoundedRing`) where the position is the acknowledgement
   ticket (no `SortedSet` on the writer thread); a record pool (`LogRecordPool`) for generated events, `WriteEvent` and
   the free-text API; allocation-free redaction. Typed event: 189 → 56 ns and 417 → 5 B per event; free text:
-  252 → 63 ns and 340 → 105 B (`reports/benchmarks-hotpath.md`).
+  252 → 63 ns and 340 → 105 B ([historical report](https://github.com/lreyesm1999/LatticeLog/blob/6aaaab040f123cb4ee89c16f33b6f6ad2d8723da/reports/benchmarks-hotpath.md)).
 - `IRecordSink.RetainsRecords` (default `true`): a sink that does not retain records allows them to be recycled.
   `StoreWriter` returns `false`.
 - `QueueCapacity` is rounded up to a power of two, the ring is allocated when the logger is created (16 B per slot) and
@@ -855,7 +855,7 @@ These versions were published in quick succession. Their changes are grouped by 
 - `BalancedFsyncBytes` (optional, 0 = off): an extra volume-based fsync in Balanced mode.
 - **Fixed-rate latency**: new `latency` mode in the benchmarks project (exact p50/p99/p99.9/max, service and response
   time relative to the schedule). Open finding: writer-thread I/O stalls of 0.1–2 s in Balanced at 500k events/s on the
-  reference machine (`reports/latency-v1.md`).
+  reference machine ([historical report](https://github.com/lreyesm1999/LatticeLog/blob/6aaaab040f123cb4ee89c16f33b6f6ad2d8723da/reports/latency-v1.md)).
 - **Trimming/AOT**: the `IsAotCompatible` analysis was never active (it was evaluated before `TargetFramework` was
   known); moved to `Directory.Build.targets`, with IL trimming/AOT warnings as errors under `src/`. Fixed reflection-based
   JSON serialization in the CLI, query cursors (source generator, same JSON) and MCP. The trimmed CLI works (verify,
@@ -863,7 +863,7 @@ These versions were published in quick succession. Their changes are grouped by 
 - Local **NuGet packages** (9 packages + symbols); `LatticeLog.Core` bundles the generator; the CLI as a `dotnet tool`
   (`LatticeLog.Cli`). Not yet published to NuGet.
 - **Loghub-2.0** (CC-BY-4.0) downloaded with approval and verified by MD5; new `loghub` lab experiment
-  (`reports/loghub2-v1.md`).
+  ([historical report](https://github.com/lreyesm1999/LatticeLog/blob/6aaaab040f123cb4ee89c16f33b6f6ad2d8723da/reports/loghub2-v1.md)).
 - Open segments: catalog risk analyzed (a crash cut never leaves orphaned records, tested); no format change (ADR-0006).
 
 ### `.llog` format 0.2
