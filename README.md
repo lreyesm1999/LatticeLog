@@ -138,7 +138,7 @@ spool to `latticelog-server`.
 | Answers you can trust | Every response states its coverage (truncated? partial? sampled?) and links each item to its source record | [evidence protocol](specs/evidence-protocol.md) |
 | Your coding agent to read logs safely | Read-only MCP server, sources by service name, log text marked as untrusted | [MCP guide](docs/guides/mcp.md) |
 | No lock-in | Documented format, an independent Python reader that verifies golden files in CI, lossless export to JSONL or OTLP/JSON | [format spec](specs/llog-format-v0.md) · [`tools/pyllog`](tools/pyllog) |
-| No infrastructure to start | Files in a folder; an optional per-user service and an optional single-node server | [install](docs/guides/install.md) · [server](docs/deploy/single-node.md) |
+| No infrastructure to start | Files in a folder; an optional per-user service and an optional single-node server | [install](docs/guides/install.md) · [server quickstart](docs/guides/quickstart-server.md) · [server](docs/deploy/single-node.md) |
 
 Where it does **not** win: raw, unstructured text is **+15 %** larger than zstd-3 even after compaction (it keeps the exact
 bytes and makes them queryable, not smaller). Compacted typed events are **+46 %** larger than the same events as JSONL +

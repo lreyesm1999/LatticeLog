@@ -2,6 +2,43 @@
 
 ## Unreleased
 
+### Server installation and first run (`docs/guides/quickstart-server.md`)
+
+- **First-run setup.** A server with no admin token starts *unconfigured*: nothing can be read, written or
+  administered. It writes a one-time setup code to `setup-code` in its data folder (owner-only, one hour) and logs
+  only where it is. The console shows *Set up this server*; the code creates the first admin token, shown once
+  (`GET/POST /v1/setup`, `specs/server-api.md` §2a). `latticelog-server setup-code [--new]` prints the code. Ten
+  wrong codes delete it. No default password exists.
+- **`latticelog-server init`**: prepares a data folder headless (`server.toml`, self-signed certificate, first admin
+  token, optional ingest token with `--namespace`). Idempotent; refuses while a server runs on the folder.
+- **TLS modes**: `--tls self-signed|pem|pfx|off`. Self-signed certificates are made once in `tls/` (rcgen; ECDSA
+  P-256, RSA 2048 on Windows and macOS, 397 days, extra names with `--tls-name`); PEM chain and PKCS#8 key with `--tls-cert`/`--tls-key`; PFX as
+  before. An explicit certificate wins over `LATTICELOG_TLS`. `docs/deploy/tls.md`.
+- **`server.toml`** in the data folder (or `--config`): optional declarative configuration; command line and
+  environment win. Unknown keys are refused. `latticelog-server config validate`.
+- The tokens file is optional: managed tokens work alone.
+- **Operator commands**: `doctor` (configuration, data folder, disk, certificate, port, tokens, admin, running
+  server; ok/warn/error with fixes; `--json` report without secrets), `status`, `healthcheck`, and on Linux
+  `install`/`uninstall`/`start`/`stop`/`restart`/`logs` for a systemd unit (preview: not yet run on a systemd host in
+  CI). Every command takes `--json`; exit codes 0 ok, 1 failure, 2 usage, 3 nothing to do. `--version`.
+- Secrets as files: `NAME_FILE` for `LATTICELOG_CERT_PASSWORD`, `LATTICELOG_ADMIN_TOKEN`, `LATTICELOG_REPLICA_TOKEN`
+  and the S3 credentials. `latticelog-server admin` trusts `LATTICELOG_CA_FILE` (a self-signed server).
+- **Image**: starts on an empty volume with HTTPS (self-signed) and the first-run setup; `HEALTHCHECK`; entry point
+  that keeps pre-0.3 mounts (`/config/tokens.json`, `/run/secrets/server.pfx`) working; OCI labels.
+  `deploy/quickstart-test.sh` runs the whole first-run path in CI.
+- **Compose files** in `deploy/compose/`: standalone, local (loopback HTTP), production (own certificate, encrypted
+  backups, secrets as files), reverse proxy (Caddy with Let's Encrypt).
+- **Publishing** (runs on the next tag): `.github/workflows/image.yml` builds `linux/amd64` and `linux/arm64`
+  natively, scans and tests each, pushes `ghcr.io/lreyesm1999/latticelog-server` with SBOM and provenance and signs it
+  with cosign; `latest` only moves on stable releases. Releases also attach `latticelog-server` for win-x64,
+  linux-x64, linux-arm64 and macos-arm64, with a cosign-signed `SHA256SUMS` and provenance attestations. CI starts
+  the server from an empty folder over TLS on Windows, macOS and Linux arm64 on every push.
+- SDKs and a private certificate: verified that TypeScript (`NODE_EXTRA_CA_CERTS`), PHP (`SSL_CERT_FILE`) and Python
+  (`SSL_CERT_FILE`) ship to the self-signed server and are refused without being told to trust it
+  (`deploy/sdk-trust-test.sh`). The Rust SDK gains `LATTICELOG_CA_FILE` (feature `tls`), which trusts that PEM
+  certificate instead of the bundled roots.
+- New dependencies: `rcgen` (feature `server-pilot`, with `ring`); on Windows and macOS `aws-lc-rs` through rcgen, for RSA key generation (SChannel and the Security framework cannot load ECDSA PKCS#8 keys).
+
 ### Administration
 
 - Alerts can be acknowledged (with a note) and silenced for 1 minute to 30 days with a reason, one alert or every

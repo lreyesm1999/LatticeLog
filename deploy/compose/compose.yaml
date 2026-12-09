@@ -1,0 +1,29 @@
+# Standalone server over HTTPS with a self-signed certificate made on the first start (docs/guides/quickstart-server.md).
+#   docker compose up -d
+#   docker compose exec latticelog latticelog-server setup-code     # then open https://<host>:7400/ui
+# Clients trust the certificate: docker compose cp latticelog:/data/tls/cert.pem ./latticelog-cert.pem
+# Names the certificate covers besides localhost/127.0.0.1: LATTICELOG_TLS_NAMES (only read when it is first made).
+name: latticelog
+services:
+  latticelog:
+    image: ghcr.io/lreyesm1999/latticelog-server:${LATTICELOG_TAG:-alpha}
+    container_name: latticelog
+    restart: unless-stopped
+    ports:
+      - "7400:7400"
+    environment:
+      LATTICELOG_TLS_NAMES: ${LATTICELOG_TLS_NAMES:-}
+    volumes:
+      - latticelog-data:/data
+    # The image's HEALTHCHECK (latticelog-server healthcheck) applies; SIGTERM stops it cleanly.
+    stop_grace_period: 60s
+    deploy:
+      resources:
+        limits:
+          cpus: "2"
+          memory: 1g
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+volumes:
+  latticelog-data:

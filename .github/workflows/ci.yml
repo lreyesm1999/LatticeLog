@@ -319,8 +319,37 @@ jobs:
           severity: HIGH,CRITICAL
           ignore-unfixed: true
           exit-code: '1'
-      - name: Smoke test over HTTPS
+      - name: Smoke test over HTTPS (tokens file and PFX, as before 0.3)
         run: bash deploy/smoke-test.sh latticelog-server:ci
+      - name: Quickstart acceptance (empty volume, setup code, SDK records, restart, replaced container; timed)
+        run: bash deploy/quickstart-test.sh latticelog-server:ci
+
+  server-platforms:
+    # latticelog-server from an empty folder on each platform the release ships: init, serve over TLS with the
+    # self-signed certificate (SChannel on Windows, Secure Transport on macOS, OpenSSL on Linux), status trusting only
+    # that certificate, doctor. The same steps gate the release (release.yml, job server).
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, macos-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build
+        shell: bash
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal && rustup default "$RUST_TOOLCHAIN"
+          cargo build --locked --release --features server-pilot,encryption --bin latticelog-server --manifest-path "$CRATE"
+      - name: Starts from an empty folder and answers over TLS
+        shell: bash
+        run: |
+          exe=tools/llog-scan-rust/target/release/latticelog-server
+          "$exe" init --data "$RUNNER_TEMP/data" --listen https://127.0.0.1:17400 --json > /dev/null
+          "$exe" serve --data "$RUNNER_TEMP/data" & pid=$!
+          for i in $(seq 1 30); do "$exe" status --data "$RUNNER_TEMP/data" && break; sleep 1; done
+          "$exe" status --data "$RUNNER_TEMP/data" --json
+          "$exe" doctor --data "$RUNNER_TEMP/data"
+          kill $pid
 
   backup-drill-source:
     # P24-T06: a backup made on one machine must restore on another one, with a different OS and CPU architecture.

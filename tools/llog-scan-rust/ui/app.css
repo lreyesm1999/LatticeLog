@@ -152,6 +152,7 @@ kbd { font-size: 11px; color: var(--muted); background: var(--surface-2); border
 .connect-card { width: min(440px, 100%); padding: 30px; display: flex; flex-direction: column; gap: 14px; box-shadow: var(--shadow-lg), var(--edge); }
 .connect-card h1 { margin: 0; font: 650 22px/1.2 var(--font-display); }
 .connect-card p { margin: 0; }
+.connect-card .setup-cmd { margin: 0; padding: 8px 10px; border-radius: 6px; background: var(--bg-sunken, rgba(127,127,127,.12)); font: 13px/1.4 var(--font-mono, monospace); user-select: all; }
 .field { display: flex; flex-direction: column; gap: 6px; font-size: 13px; font-weight: 600; }
 .field input { font-weight: 400; padding: 10px 12px; }
 

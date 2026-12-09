@@ -174,6 +174,23 @@ impl Auth {
         }
     }
 
+    /// No tokens file: only the managed tokens of the control plane authenticate (a server set up by `init` or by
+    /// the first-run setup).
+    pub fn without_file(secret: [u8; 32]) -> Self {
+        Self {
+            path: None,
+            loaded: Mutex::new(Loaded {
+                tokens: Vec::new(),
+                managed: Vec::new(),
+                modified: None,
+                checked: Instant::now(),
+            }),
+            quotas: Mutex::default(),
+            secret,
+            last_used: RwLock::default(),
+        }
+    }
+
     pub fn from_file(path: &Path, secret: [u8; 32]) -> io::Result<Self> {
         let modified = fs::metadata(path)?.modified()?;
         let tokens = Self::load(path, &secret)?;

@@ -637,6 +637,9 @@ mod console_text {
         "Info+",
         "Warn+",
         "Esc",
+        "latticelog-server setup-code",
+        "docker exec latticelog latticelog-server setup-code",
+        "XXXXX-XXXXX-XXXXX-XXXXX-XXXXX",
     ];
 
     /// The JavaScript string literal starting at `at` (a double quote): its text and the index after it.

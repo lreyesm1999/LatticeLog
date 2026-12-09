@@ -39,6 +39,24 @@ the API (§5a); those live in `control.json`, also as hashes, and both kinds wor
 Defaults: scopes `["ingest"]`, namespaces `["default"]`. Missing or unknown token → 401. A token without the scope →
 403 `forbidden_scope`. A namespace the token does not have → 403 `forbidden_namespace`.
 
+The tokens file is optional (`--tokens`, `LATTICELOG_TOKENS` or `tokens` in `server.toml`): a server set up by
+`latticelog-server init` or by the first-run setup below uses managed tokens only.
+
+### 2a. First-run setup (no token)
+
+A server with no usable admin token (none in the tokens file, none managed that is not revoked or expired) is
+*unconfigured*. It writes a one-time code to `setup-code` in its data folder (owner-only on Unix, one hour) and logs
+where it is, never the code. `latticelog-server setup-code [--new]` prints it.
+
+| route | body | answer |
+|---|---|---|
+| `GET /v1/setup` | — | `{"required": bool, "code_expires": time or null}` |
+| `POST /v1/setup` | `{"code": "…", "description": "…"?}` | 200 `{"id","token","note"}`: a managed token with scopes `admin`, `ingest`, `read` on `*`, shown once; the code is deleted |
+
+Errors: 401 `invalid_setup_code` (counts towards the per-address brake on failed authentications; the tenth wrong
+code deletes the code), 410 `setup_code_expired` (no valid code: run `setup-code --new`), 409 `setup_complete` (an
+admin token exists). Letters are compared without case, spaces or dashes. The action is audited as `setup.complete`.
+
 ## 3. Read endpoints
 
 Common parameters:
