@@ -757,6 +757,13 @@ fn service_command(
     let mut log = |message: &str| {
         let _ = writeln!(io::stderr(), "{message}");
     };
+    let port: Option<u16> = args
+        .get("port")
+        .map(|port| {
+            port.parse()
+                .map_err(|_| Error::usage("--port needs a number from 0 to 65535"))
+        })
+        .transpose()?;
     let start = |output: &mut dyn Write, log: &mut dyn FnMut(&str)| -> Result<u8, Error> {
         if let Some(endpoint) = service::running(&layout) {
             writeln!(
@@ -764,9 +771,15 @@ fn service_command(
                 "LatticeLog service already running (pid {}, 127.0.0.1:{}).",
                 endpoint.pid, endpoint.port
             )?;
+            if let Some(port) = port.filter(|&port| port != 0 && port != endpoint.port) {
+                log(&format!(
+                    "warning: it listens on port {}, not {port}; 'latticelog service restart --port {port}' moves it",
+                    endpoint.port
+                ));
+            }
             return Ok(0);
         }
-        match service::ensure_running(&layout, Duration::from_secs(30), log) {
+        match service::ensure_running_on(&layout, port, Duration::from_secs(30), log) {
             Some(endpoint) => {
                 writeln!(
                     output,
@@ -783,17 +796,11 @@ fn service_command(
     };
     match action {
         "run" => {
-            let port = match args.get("port") {
-                Some(port) => port
-                    .parse()
-                    .map_err(|_| Error::usage("--port needs a number from 0 to 65535"))?,
-                None => service::DEFAULT_PORT,
-            };
             output.flush()?;
             service::run(
                 layout,
                 service::Options {
-                    port,
+                    port: port.unwrap_or(service::DEFAULT_PORT),
                     version: install::VERSION.into(),
                     echo: args.has("verbose"),
                 },

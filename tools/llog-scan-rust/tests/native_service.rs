@@ -351,3 +351,54 @@ fn the_service_serves_the_web_console_and_its_read_api() {
         "{body}"
     );
 }
+
+/// A loopback port nothing listens on right now (the OS picks it; it is free again when this returns).
+fn free_port() -> u16 {
+    std::net::TcpListener::bind(("127.0.0.1", 0))
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+#[test]
+fn start_and_restart_listen_on_the_port_asked_for() {
+    let fixture = Fixture::new();
+    let listen = |fixture: &Fixture| {
+        let endpoint: Value =
+            serde_json::from_slice(&fs::read(fixture.endpoint()).unwrap()).unwrap();
+        let status: Value =
+            serde_json::from_str(&fixture.ok(&["service", "status", "--format", "json"])).unwrap();
+        assert_eq!(
+            status["listen"],
+            format!("127.0.0.1:{}", endpoint["port"]),
+            "{status}"
+        );
+        endpoint["port"].as_u64().unwrap() as u16
+    };
+
+    let port = free_port();
+    let started = fixture.ok(&["service", "start", "--port", &port.to_string()]);
+    assert!(started.contains(&format!("127.0.0.1:{port}")), "{started}");
+    assert_eq!(listen(&fixture), port);
+    let (status, _, _) = get(port, "/v1/health", None, None);
+    assert_eq!(status, 200);
+
+    // Already running elsewhere: start leaves it there and says how to move it.
+    let other = free_port();
+    let again = fixture.run(&["service", "start", "--port", &other.to_string()]);
+    assert!(again.status.success());
+    assert!(
+        String::from_utf8_lossy(&again.stderr).contains(&format!("restart --port {other}")),
+        "{}",
+        String::from_utf8_lossy(&again.stderr)
+    );
+    assert_eq!(listen(&fixture), port);
+
+    fixture.ok(&["service", "restart", "--port", &other.to_string()]);
+    assert_eq!(listen(&fixture), other);
+
+    let bad = fixture.run(&["service", "start", "--port", "70000"]);
+    assert!(!bad.status.success());
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("--port needs a number"));
+}
