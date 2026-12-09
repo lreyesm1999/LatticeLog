@@ -16,6 +16,74 @@ use std::{
 const MAX_RESPONSE: usize = 64 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(120);
 
+/// TLS that trusts exactly one certificate, the one whose SHA-256 is pinned: checked by the handshake itself, so the
+/// key is never sent to another server.
+fn pinned_config(expected: &str) -> Result<rustls::ClientConfig, String> {
+    let provider = access::provider();
+    Ok(
+        rustls::ClientConfig::builder_with_provider(provider.clone())
+            .with_safe_default_protocol_versions()
+            .map_err(|error| error.to_string())?
+            .dangerous()
+            .with_custom_certificate_verifier(std::sync::Arc::new(Pinned {
+                fingerprint: expected.to_owned(),
+                algorithms: provider.signature_verification_algorithms,
+            }))
+            .with_no_client_auth(),
+    )
+}
+
+trait Stream: Read + Write {}
+impl<T: Read + Write> Stream for T {}
+
+#[derive(Debug)]
+struct Pinned {
+    fingerprint: String,
+    algorithms: rustls::crypto::WebPkiSupportedAlgorithms,
+}
+
+impl rustls::client::danger::ServerCertVerifier for Pinned {
+    fn verify_server_cert(
+        &self,
+        end_entity: &rustls::pki_types::CertificateDer<'_>,
+        _intermediates: &[rustls::pki_types::CertificateDer<'_>],
+        _server_name: &rustls::pki_types::ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: rustls::pki_types::UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        let presented = access::der_fingerprint(end_entity);
+        if presented == self.fingerprint {
+            Ok(rustls::client::danger::ServerCertVerified::assertion())
+        } else {
+            Err(rustls::Error::General(format!(
+                "the certificate is not the pinned one (SHA-256 {presented})"
+            )))
+        }
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(message, cert, dss, &self.algorithms)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(message, cert, dss, &self.algorithms)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.algorithms.supported_schemes()
+    }
+}
+
 pub struct Target {
     host: String,
     port: u16,
@@ -86,6 +154,29 @@ impl Target {
         }
     }
 
+    /// The connection to a service whose certificate is pinned; the handshake completes (and checks the pin) before
+    /// this returns.
+    fn pinned(
+        &self,
+        mut tcp: TcpStream,
+        expected: &str,
+    ) -> Result<rustls::StreamOwned<rustls::ClientConnection, TcpStream>, String> {
+        let name = rustls::pki_types::ServerName::try_from(self.host.clone())
+            .map_err(|error| format!("{}: {error}", self.host))?;
+        let mut connection =
+            rustls::ClientConnection::new(std::sync::Arc::new(pinned_config(expected)?), name)
+                .map_err(|error| error.to_string())?;
+        while connection.is_handshaking() {
+            connection.complete_io(&mut tcp).map_err(|error| {
+                format!(
+                    "TLS with {} failed: {error}; refusing to send the key",
+                    self.authority()
+                )
+            })?;
+        }
+        Ok(rustls::StreamOwned::new(connection, tcp))
+    }
+
     /// Sends one message; `Ok(None)` when the service accepted it without an answer (a notification).
     pub fn send(&self, message: &[u8]) -> Result<Option<Vec<u8>>, String> {
         let address = (self.host.as_str(), self.port)
@@ -97,41 +188,20 @@ impl Target {
             .map_err(|error| format!("cannot connect to {}: {error}", self.authority()))?;
         let _ = tcp.set_read_timeout(Some(TIMEOUT));
         let _ = tcp.set_write_timeout(Some(TIMEOUT));
-        let mut builder = native_tls::TlsConnector::builder();
-        builder.min_protocol_version(Some(native_tls::Protocol::Tlsv12));
-        if self.fingerprint.is_some() {
-            // Checked by fingerprint below, before anything is sent.
-            builder
-                .danger_accept_invalid_certs(true)
-                .danger_accept_invalid_hostnames(true);
-        }
-        let connector = builder.build().map_err(|error| error.to_string())?;
-        let mut tls = connector.connect(&self.host, tcp).map_err(|error| {
-            format!(
-                "TLS with {} failed: {error}{}",
-                self.authority(),
-                if self.fingerprint.is_none() {
-                    " (a self-signed certificate needs --fingerprint, shown in the service's console)"
-                } else {
-                    ""
-                }
-            )
-        })?;
-        if let Some(expected) = &self.fingerprint {
-            let presented = tls
-                .peer_certificate()
-                .ok()
-                .flatten()
-                .and_then(|cert| cert.to_der().ok())
-                .map(|der| access::der_fingerprint(&der))
-                .unwrap_or_default();
-            if &presented != expected {
-                return Err(format!(
-                    "the certificate of {} is not the pinned one (SHA-256 {presented}); refusing to send the key",
-                    self.authority()
-                ));
+        let mut tls: Box<dyn Stream> = match &self.fingerprint {
+            Some(expected) => Box::new(self.pinned(tcp, expected)?),
+            None => {
+                let mut builder = native_tls::TlsConnector::builder();
+                builder.min_protocol_version(Some(native_tls::Protocol::Tlsv12));
+                let connector = builder.build().map_err(|error| error.to_string())?;
+                Box::new(connector.connect(&self.host, tcp).map_err(|error| {
+                    format!(
+                        "TLS with {} failed: {error} (a self-signed certificate needs --fingerprint, shown in the service's console)",
+                        self.authority()
+                    )
+                })?)
             }
-        }
+        };
         let head = format!(
             "POST {} HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\n\
              Accept: application/json, text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",

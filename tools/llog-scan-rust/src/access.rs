@@ -211,7 +211,7 @@ pub struct Tls {
 /// *ring*: it builds everywhere this crate does (aws-lc-rs needs CMake and NASM on Windows). Its lack of
 /// post-quantum key exchange is why rustls marks it deprecated.
 #[allow(deprecated)]
-fn provider() -> Arc<rustls::crypto::CryptoProvider> {
+pub(crate) fn provider() -> Arc<rustls::crypto::CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }
 

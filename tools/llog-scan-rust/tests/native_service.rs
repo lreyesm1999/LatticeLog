@@ -410,7 +410,63 @@ fn primary_address() -> Option<std::net::IpAddr> {
     (!ip.is_unspecified() && !ip.is_loopback()).then_some(ip)
 }
 
+static PINNED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+#[derive(Debug)]
+struct Pinned {
+    fingerprint: String,
+    algorithms: rustls::crypto::WebPkiSupportedAlgorithms,
+}
+
+impl rustls::client::danger::ServerCertVerifier for Pinned {
+    fn verify_server_cert(
+        &self,
+        end_entity: &rustls::pki_types::CertificateDer<'_>,
+        _intermediates: &[rustls::pki_types::CertificateDer<'_>],
+        _server_name: &rustls::pki_types::ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: rustls::pki_types::UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        use sha2::{Digest, Sha256};
+        let presented = Sha256::digest(end_entity.as_ref())
+            .iter()
+            .map(|b| format!("{b:02X}"))
+            .collect::<Vec<_>>()
+            .join(":");
+        if presented == self.fingerprint {
+            Ok(rustls::client::danger::ServerCertVerified::assertion())
+        } else {
+            Err(rustls::Error::General(format!(
+                "not the pinned certificate: {presented}"
+            )))
+        }
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(message, cert, dss, &self.algorithms)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(message, cert, dss, &self.algorithms)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.algorithms.supported_schemes()
+    }
+}
+
 /// One HTTPS request to `ip`; returns the status, the body and the SHA-256 of the certificate presented.
+#[allow(deprecated)] // ring, as the service: no post-quantum key exchange
 fn https(
     ip: std::net::IpAddr,
     port: u16,
@@ -419,23 +475,28 @@ fn https(
     key: Option<&str>,
     body: &str,
 ) -> (u16, String, String) {
-    use sha2::{Digest, Sha256};
     use std::io::Read;
-    let tcp = std::net::TcpStream::connect((ip, port)).unwrap();
+    let mut tcp = std::net::TcpStream::connect((ip, port)).unwrap();
     tcp.set_read_timeout(Some(std::time::Duration::from_secs(20)))
         .unwrap();
-    let connector = native_tls::TlsConnector::builder()
-        .danger_accept_invalid_certs(true)
-        .danger_accept_invalid_hostnames(true)
-        .build()
-        .unwrap();
-    let mut tls = connector.connect("latticelog", tcp).unwrap();
-    let der = tls.peer_certificate().unwrap().unwrap().to_der().unwrap();
-    let fingerprint = Sha256::digest(&der)
-        .iter()
-        .map(|b| format!("{b:02X}"))
-        .collect::<Vec<_>>()
-        .join(":");
+    // Trusts exactly the certificate the console showed: the handshake fails on any other.
+    let fingerprint = PINNED.get().expect("pin the certificate first").clone();
+    let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+    let config = rustls::ClientConfig::builder_with_provider(provider.clone())
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .dangerous()
+        .with_custom_certificate_verifier(std::sync::Arc::new(Pinned {
+            fingerprint: fingerprint.clone(),
+            algorithms: provider.signature_verification_algorithms,
+        }))
+        .with_no_client_auth();
+    let name = rustls::pki_types::ServerName::IpAddress(ip.into());
+    let mut connection = rustls::ClientConnection::new(std::sync::Arc::new(config), name).unwrap();
+    while connection.is_handshaking() {
+        connection.complete_io(&mut tcp).unwrap();
+    }
+    let mut tls = rustls::StreamOwned::new(connection, tcp);
     let auth = key.map_or(String::new(), |k| format!("Authorization: Bearer {k}\r\n"));
     write!(
         tls,
@@ -489,6 +550,7 @@ fn other_machines_need_the_allowlist_tls_and_a_key() {
         .as_str()
         .unwrap()
         .to_owned();
+    PINNED.set(fingerprint.clone()).unwrap();
 
     // Plain HTTP from the network is turned away.
     {
@@ -497,7 +559,10 @@ fn other_machines_need_the_allowlist_tls_and_a_key() {
         write!(plain, "GET /v1/health HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
         let mut reply = String::new();
         let _ = plain.read_to_string(&mut reply);
-        assert!(reply.contains("tls_required"), "{reply}");
+        assert!(
+            reply.contains("tls_required"),
+            "plain HTTP was not refused with tls_required"
+        );
     }
     // TLS with the key: the read API, with the certificate the console shows.
     let (status, body, presented) = https(ip, port, "GET", "/v1/namespaces", Some(&secret), "");
