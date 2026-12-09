@@ -401,6 +401,7 @@ fn start_and_restart_listen_on_the_port_asked_for() {
     let bad = fixture.run(&["service", "start", "--port", "70000"]);
     assert!(!bad.status.success());
     assert!(String::from_utf8_lossy(&bad.stderr).contains("--port needs a number"));
+}
 
 /// This machine's address on its primary network, as another machine would reach it; `None` without a network.
 fn primary_address() -> Option<std::net::IpAddr> {
