@@ -17,6 +17,11 @@ concurrency:
 env:
   RUST_TOOLCHAIN: 1.100.0
   CRATE: tools/llog-scan-rust/Cargo.toml
+  CARGO_INCREMENTAL: 0
+  # Builds in this workflow only run tests and smoke checks: no LTO and parallel code generation compile several times
+  # faster than the shipped profile (codegen-units = 1, thin LTO). release.yml and the native job keep that profile.
+  CARGO_PROFILE_RELEASE_LTO: "false"
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
 
 jobs:
   format:
@@ -25,6 +30,11 @@ jobs:
       - uses: actions/checkout@v7
       - name: Rust toolchain
         run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal -c rustfmt -c clippy && rustup default "$RUST_TOOLCHAIN"
+      - name: Rust build cache (dependencies; saved from main only)
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          workspaces: tools/llog-scan-rust
       - name: Code style (rustfmt)
         run: cargo fmt --check --manifest-path "$CRATE"
       - name: Lints (clippy, warnings are errors)
@@ -61,6 +71,12 @@ jobs:
           tools: none
       - name: Rust toolchain
         run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal && rustup default "$RUST_TOOLCHAIN"
+      - name: Rust build cache (dependencies; saved from main only)
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          workspaces: tools/llog-scan-rust
+          key: ${{ matrix.os || 'default' }}
       - name: S3-compatible storage for the remote backup tests (SeaweedFS 4.57, SigV4 enforced; Linux x64 only)
         if: matrix.os == 'ubuntu-latest'
         run: |
@@ -116,6 +132,12 @@ jobs:
           fetch-depth: 0
       - name: Rust toolchain
         run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal && rustup default "$RUST_TOOLCHAIN"
+      - name: Rust build cache (dependencies; saved from main only)
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          workspaces: tools/llog-scan-rust
+          key: ${{ matrix.os || 'default' }}
       - name: Build the previous release's server
         run: |
           git worktree add "$RUNNER_TEMP/previous" "$PREVIOUS_RELEASE"
@@ -143,6 +165,12 @@ jobs:
       - uses: actions/checkout@v7
       - name: Rust toolchain
         run: rustup toolchain install stable --profile minimal -c clippy -c rustfmt && rustup default stable
+      - name: Rust build cache (dependencies; saved from main only)
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          workspaces: sdks/rust
+          key: ${{ matrix.os }}
       - run: cargo fmt --check
       - run: cargo clippy --no-default-features -- -D warnings
       - run: cargo clippy --all-targets --features server -- -D warnings
@@ -233,9 +261,25 @@ jobs:
         if: runner.os == 'Windows'
         shell: bash
         run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal && rustup default "$RUST_TOOLCHAIN"
-      - name: Release build (Windows)
+      - name: Rust build cache (dependencies; saved from main only)
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          workspaces: tools/llog-scan-rust
+          key: ${{ matrix.os || 'default' }}
+      - name: Rust build cache (dependencies; saved from main only)
+        if: runner.os == 'Windows'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          workspaces: tools/llog-scan-rust
+          key: native-shipped-profile
+      - name: Release build (Windows; the shipped profile, as the release builds it)
         if: runner.os == 'Windows'
         shell: bash
+        env:
+          CARGO_PROFILE_RELEASE_LTO: thin
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1"
         run: |
           cargo build --locked --release --features server-pilot --bin latticelog --manifest-path "$CRATE"
           mkdir -p native
@@ -282,6 +326,12 @@ jobs:
       - uses: actions/checkout@v7
       - name: Rust toolchain
         run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal && rustup default "$RUST_TOOLCHAIN"
+      - name: Rust build cache (dependencies; saved from main only)
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          workspaces: tools/llog-scan-rust
+          key: ${{ matrix.os || 'default' }}
       - name: Build the CLI and the server
         run: cargo build --locked --release --features server-pilot --bin latticelog --bin latticelog-server --manifest-path "$CRATE"
       - uses: actions/setup-node@v7
@@ -347,6 +397,12 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
+      - name: Rust build cache (dependencies; saved from main only)
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          workspaces: tools/llog-scan-rust
+          key: ${{ matrix.os }}
       - name: Build
         shell: bash
         run: |
@@ -370,6 +426,12 @@ jobs:
       - uses: actions/checkout@v7
       - name: Rust toolchain
         run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal && rustup default "$RUST_TOOLCHAIN"
+      - name: Rust build cache (dependencies; saved from main only)
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          workspaces: tools/llog-scan-rust
+          key: ${{ matrix.os || 'default' }}
       - name: Write a store and take a verified hot backup of it
         run: |
           cargo build --locked --release --features server-pilot --bin latticelog --manifest-path "$CRATE"
@@ -397,6 +459,12 @@ jobs:
       - uses: actions/checkout@v7
       - name: Rust toolchain
         run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal && rustup default "$RUST_TOOLCHAIN"
+      - name: Rust build cache (dependencies; saved from main only)
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          workspaces: tools/llog-scan-rust
+          key: ${{ matrix.os || 'default' }}
       - uses: actions/download-artifact@v8
         with:
           name: backup-drill
@@ -424,6 +492,13 @@ jobs:
       - uses: actions/checkout@v7
       - name: Rust toolchain
         run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal && rustup default "$RUST_TOOLCHAIN"
+      - name: Rust build cache (dependencies; saved from main only)
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-bin: true
+          cache-targets: false
+          key: tools
       - name: Audit and SBOM tools
         run: cargo install --locked cargo-audit cargo-cyclonedx
       - name: Vulnerable crates (native engine and Rust SDK)

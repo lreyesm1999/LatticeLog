@@ -1867,7 +1867,8 @@ function liveSearch() {
 
 // Managed only from the machine that runs the service (the page opened with its token): other machines connect from
 // an allowed address, over HTTPS, with an access key, and read only. /v1/access answers 403 to anyone else.
-const access = { data: null, created: null, busy: false };
+// Drawn with the administration's components (admin.js: ui.*), so both pages look and behave the same.
+const access = { data: null, busy: false };
 
 async function accessApi(edit) {
   const init = { headers: { Authorization: "Bearer " + state.token }, cache: "no-store" };
@@ -1882,15 +1883,15 @@ async function accessApi(edit) {
   return body;
 }
 
+/** Sends one change and redraws; done(reply) runs after a success. Resolves either way (errors are shown as a toast). */
 async function accessEdit(edit, done) {
   if (access.busy) return;
   access.busy = true;
   try {
     const reply = await accessApi(edit);
     access.data = reply.access;
-    if (reply.secret) access.created = { name: reply.key.name, secret: reply.secret };
-    if (done) done(reply);
     renderAccess(false);
+    if (done) done(reply);
   } catch (err) {
     toast(err.message);
   } finally {
@@ -1904,112 +1905,104 @@ async function renderAccess(load = true) {
     try {
       access.data = (await accessApi()).access;
     } catch (err) {
-      root.replaceChildren(h("p", { class: "error-text", text: tx("Remote access is not available here: {error}", { error: err.message }) }));
+      root.replaceChildren(h("div", { class: "adm-page" },
+        ui.empty({ kind: "error", title: tx("Remote access is not available here"), text: err.message })));
       return;
     }
   }
   const a = access.data;
-  root.replaceChildren(
-    accessStatusCard(a),
-    accessAllowCard(a),
-    accessKeysCard(a),
-    accessCertificateCard(a),
-    accessConnectCard(a));
-}
-
-function accessCopyButton(text) {
-  const label = tx("Copy");
-  return h("button", { type: "button", class: "ghost small", onclick: async (ev) => {
-    try { await navigator.clipboard.writeText(text); ev.target.textContent = tx("Copied"); setTimeout(() => { ev.target.textContent = label; }, 1500); }
-    catch { toast(tx("Copy failed: select the text and copy it by hand.")); }
-  } }, label);
-}
-
-function snippet(text) {
-  return h("div", { class: "snippet" }, h("pre", { text }), accessCopyButton(text));
-}
-
-function accessCard(title, intro, ...body) {
-  return h("section", { class: "card access-card" },
-    h("h2", { text: title }),
-    intro ? h("p", { class: "muted small", text: intro }) : null,
-    ...body);
-}
-
-function accessStatusCard(a) {
   const l = a.listening || {};
   const on = l.remote === true;
-  return accessCard(tx("Remote access"), null,
-    h("p", { class: "access-state" },
-      h("span", { class: "pill " + (on ? "ok" : "") , text: on ? tx("On") : tx("Off") }),
-      " ",
-      on ? tx("Other machines on the allowlist can connect to port {port}, over HTTPS, with an access key.", { port: l.port })
-        : tx("Only this machine can connect. Add an address or a network below to let other machines in.")),
-    h("p", { class: "muted small", text: tx("Listening on {addresses}. This machine (127.0.0.1, ::1) is always allowed, without a key.", { addresses: (l.addresses || []).join(", ") }) }),
-    l.error ? h("p", { class: "error-text", text: l.error }) : null,
-    on ? h("p", { class: "muted small", text: tx("Your firewall must also let other machines reach this port; on Windows it may ask once.") }) : null);
+  root.replaceChildren(h("div", { class: "adm-page" },
+    accessHead(a, on),
+    l.error ? ui.notice("bad", tx("The service could not listen for other machines"), l.error) : null,
+    ui.tabs({ id: "access", tabs: [
+      { key: "allow", label: tx("Addresses"), count: (a.allow || []).length, render: () => accessAllowTab(a) },
+      { key: "keys", label: tx("Keys"), count: (a.keys || []).length, render: () => accessKeysTab(a) },
+      { key: "certificate", label: tx("Certificate"), tone: a.certificate?.error ? "bad" : "", count: a.certificate?.error ? 1 : 0, render: () => accessCertificateTab(a) },
+      { key: "connect", label: tx("Connect"), render: () => accessConnectTab(a) },
+    ] })));
 }
 
-function accessAllowCard(a) {
-  const input = h("input", { id: "allow-input", spellcheck: "false", placeholder: tx("192.168.1.20 or 192.168.1.0/24"), "aria-label": tx("Address or network to allow") });
+function accessHead(a, on) {
+  const l = a.listening || {};
+  return h("header", { class: "adm-page-head" },
+    h("div", { class: "adm-title-row" },
+      h("h1", { text: tx("Remote access") }),
+      on ? ui.status("ok", tx("On")) : ui.status("off", tx("Off")),
+      h("span", { class: "spacer" }),
+      h("span", { class: "muted small mono", text: (l.addresses || []).join(", ") }),
+      h("button", { type: "button", class: "ghost icon-btn", title: tx("Refresh"), "aria-label": tx("Refresh"), onclick: () => renderAccess(true) }, ui.icon("refresh"))),
+    h("p", { class: "adm-intro", text: on
+      ? tx("Other machines on the allowlist can connect, over HTTPS, with an access key. They can read logs and change nothing.")
+      : tx("Only this machine can connect. Allow an address or a network below to let other machines in.") }));
+}
+
+/** A one-line form: a labelled input and its button, side by side. */
+function accessAddForm(label, input, button, onsubmit) {
+  return h("form", { class: "access-add", onsubmit }, ui.field(label, input), h("div", {}, button));
+}
+
+function accessAllowTab(a) {
+  const input = ui.input({ id: "allow-input", placeholder: tx("192.168.1.20 or 192.168.1.0/24") });
   const add = (ev) => {
     ev.preventDefault();
     const address = input.value.trim();
     if (address) accessEdit({ kind: "allow", action: "add", address });
   };
-  const rows = (a.allow || []).map((entry) => h("tr", {},
-    h("td", {}, h("code", { text: entry })),
-    h("td", { class: "num" }, h("button", { type: "button", class: "ghost small", onclick: () => accessEdit({ kind: "allow", action: "remove", address: entry }) }, tx("Remove")))));
-  return accessCard(tx("Allowed addresses"), tx("Connections from any other address are closed at once. Use a single address or a network in CIDR notation (IPv4 or IPv6); 0.0.0.0/0 means any IPv4 address."),
-    rows.length ? h("table", { class: "plain" }, h("tbody", {}, rows)) : h("p", { class: "muted", text: tx("No other machine is allowed.") }),
-    h("form", { class: "inline-form", onsubmit: add }, input, h("button", { type: "submit", class: "primary" }, tx("Allow"))));
+  return h("div", { class: "access-tab" },
+    h("p", { class: "muted", text: tx("Machines that may connect. Connections from any other address are closed at once.") }),
+    ui.table({
+      columns: [
+        { key: "address", label: tx("Address or network"), cls: "mono", sort: false, render: (entry) => entry },
+        { key: "actions", label: "", sort: false, num: true, render: (entry) => h("button", { type: "button", class: "ghost small",
+          onclick: () => accessEdit({ kind: "allow", action: "remove", address: entry }) }, tx("Remove")) },
+      ],
+      rows: a.allow || [],
+      empty: { title: tx("No other machine is allowed") },
+    }),
+    accessAddForm(tx("Address or network to allow"), input, h("button", { type: "submit", class: "primary" }, tx("Allow")), add),
+    h("p", { class: "muted small", text: tx("A single address or a network in CIDR notation (IPv4 or IPv6); 0.0.0.0/0 means any IPv4 address.") }),
+    (a.listening || {}).remote === true ? h("p", { class: "muted small", text: tx("Your firewall must also let other machines reach this port; on Windows it may ask once.") }) : null);
 }
 
-function accessKeysCard(a) {
-  const input = h("input", { id: "key-name", spellcheck: "false", maxlength: "80", placeholder: tx("Who uses it, e.g. ana-laptop"), "aria-label": tx("Name of the new key") });
+function accessKeysTab(a) {
+  const input = ui.input({ id: "key-name", maxlength: "80", placeholder: tx("Who uses it, e.g. ana-laptop") });
   const create = (ev) => {
     ev.preventDefault();
     const name = input.value.trim();
-    if (name) accessEdit({ kind: "create_key", name });
+    if (name) accessEdit({ kind: "create_key", name }, (reply) => {
+      if (reply.secret) ui.secret(tx("Key '{name}' created", { name: reply.key.name }), reply.secret,
+        [ui.notice("warn", tx("Copy it now"), tx("It is shown only once and LatticeLog keeps only a hash of it."))]);
+    });
   };
-  const keys = a.keys || [];
-  const rows = keys.map((k) => h("tr", {},
-    h("td", { text: k.name }),
-    h("td", {}, h("code", { text: k.hint + "…" })),
-    h("td", { class: "muted small", text: k.created ? fmtShort(toMs(k.created)) : "" }),
-    h("td", { class: "muted small", text: k.last_used ? tx("{ago} from {address}", { ago: ago(toMs(k.last_used)), address: k.last_address }) : tx("never") }),
-    h("td", { class: "num" }, h("button", { type: "button", class: "ghost small", onclick: () => {
-      if (confirm(tx("Revoke the key '{name}'? Whoever uses it loses access at once.", { name: k.name }))) accessEdit({ kind: "revoke_key", id: k.id });
-    } }, tx("Revoke")))));
-  const created = access.created && h("div", { class: "secret-box", role: "status" },
-    h("p", {}, h("strong", { text: tx("Key '{name}' created.", { name: access.created.name }) }), " ", tx("Copy it now: it is shown only once and LatticeLog keeps only a hash of it.")),
-    snippet(access.created.secret),
-    h("button", { type: "button", class: "ghost small", onclick: () => { access.created = null; renderAccess(false); } }, tx("Done, I stored it")));
-  return accessCard(tx("Access keys"), tx("Each person or tool gets its own key. A key reads logs (console and MCP) from an allowed address; it cannot change anything."),
-    created,
-    keys.length ? h("div", { class: "table-wrap" }, h("table", { class: "plain" },
-      h("thead", {}, h("tr", {}, h("th", { text: tx("Name") }), h("th", { text: tx("Key") }), h("th", { text: tx("Created") }), h("th", { text: tx("Last used") }), h("th", {}))),
-      h("tbody", {}, rows))) : h("p", { class: "muted", text: tx("No keys yet.") }),
-    h("form", { class: "inline-form", onsubmit: create }, input, h("button", { type: "submit", class: "primary" }, tx("Create key"))));
+  const revoke = (k) => ui.confirm({
+    title: tx("Revoke this key?"),
+    resource: k.name,
+    impact: [tx("Whoever uses it loses access at once."), tx("Other keys keep working.")],
+    verb: tx("Revoke"),
+    run: () => accessEdit({ kind: "revoke_key", id: k.id }),
+  });
+  return h("div", { class: "access-tab" },
+    h("p", { class: "muted", text: tx("One key per person or tool. A key can read logs from an allowed address and change nothing.") }),
+    ui.table({
+      columns: [
+        { key: "name", label: tx("Name"), render: (k) => k.name },
+        { key: "hint", label: tx("Key"), cls: "mono", sort: false, render: (k) => k.hint + "…" },
+        { key: "created", label: tx("Created"), sort: (k) => k.created || "", render: (k) => ui.time(k.created) },
+        { key: "last_used", label: tx("Last used"), sort: (k) => k.last_used || "", render: (k) => (k.last_used
+          ? h("span", { title: tx("from {address}", { address: k.last_address }) }, ui.time(k.last_used))
+          : h("span", { class: "muted", text: tx("never") })) },
+        { key: "actions", label: "", sort: false, num: true, render: (k) => h("button", { type: "button", class: "ghost small", onclick: () => revoke(k) }, tx("Revoke")) },
+      ],
+      rows: a.keys || [],
+      empty: { title: tx("No keys yet") },
+    }),
+    accessAddForm(tx("Name of the new key"), input, h("button", { type: "submit", class: "primary" }, tx("Create key")), create));
 }
 
-function accessCertificateCard(a) {
+function accessCertificateTab(a) {
   const c = a.certificate || {};
-  const file = h("input", { type: "file", accept: ".pfx,.p12", "aria-label": tx("PFX file") });
-  const password = h("input", { type: "password", autocomplete: "off", placeholder: tx("PFX password"), "aria-label": tx("PFX password") });
-  const upload = (ev) => {
-    ev.preventDefault();
-    const chosen = file.files[0];
-    if (!chosen) { toast(tx("Choose a .pfx or .p12 file first.")); return; }
-    const reader = new FileReader();
-    reader.onload = () => {
-      const bytes = new Uint8Array(reader.result);
-      let binary = "";
-      for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-      accessEdit({ kind: "use_pfx", pfx: btoa(binary), password: password.value }, () => toast(tx("Certificate installed.")));
-    };
-    reader.readAsArrayBuffer(chosen);
-  };
   const download = async () => {
     try {
       const resp = await fetch("/v1/access/certificate", { headers: { Authorization: "Bearer " + state.token } });
@@ -2022,46 +2015,75 @@ function accessCertificateCard(a) {
       setTimeout(() => URL.revokeObjectURL(url), 5000);
     } catch (err) { toast(tx("Download failed: {error}", { error: err.message })); }
   };
-  return accessCard(tx("Certificate"), c.kind === "custom"
-      ? tx("Your own certificate (from a PFX file). Clients that trust its issuer connect without extra steps.")
-      : tx("A self-signed certificate made by LatticeLog. Clients pin its fingerprint (latticelog mcp --fingerprint) or trust the downloaded file."),
-    h("dl", { class: "facts" },
-      h("dt", { text: "SHA-256" }), h("dd", {}, h("code", { class: "wrap", text: c.fingerprint || "?" }), c.fingerprint ? accessCopyButton(c.fingerprint) : null),
-      h("dt", { text: tx("Names") }), h("dd", { text: (c.names || []).join(", ") }),
-      h("dt", { text: tx("Valid until") }), h("dd", { text: c.not_after ? fmtDate(new Date(toMs(c.not_after))) : "?" })),
-    c.error ? h("p", { class: "error-text", text: c.error }) : null,
-    h("div", { class: "row-start" },
-      h("button", { type: "button", onclick: download }, tx("Download certificate")),
-      h("button", { type: "button", onclick: () => {
-        if (confirm(tx("Make a new self-signed certificate? Clients that pinned the current fingerprint must update it."))) accessEdit({ kind: "renew_certificate" });
-      } }, c.kind === "custom" ? tx("Switch to self-signed") : tx("Renew self-signed"))),
-    h("form", { class: "inline-form", onsubmit: upload }, file, password, h("button", { type: "submit" }, tx("Use PFX"))),
-    h("p", { class: "muted small", text: tx("The PFX password is used once to read the file and is not stored.") }));
+  const renew = () => ui.confirm({
+    title: c.kind === "custom" ? tx("Switch to a self-signed certificate?") : tx("Make a new self-signed certificate?"),
+    impact: [tx("Clients that pinned the current fingerprint must update it."), tx("Connections open now keep working until they close.")],
+    verb: c.kind === "custom" ? tx("Switch to self-signed") : tx("Renew"),
+    danger: false,
+    run: () => accessEdit({ kind: "renew_certificate" }),
+  });
+  return h("div", { class: "access-tab" },
+    c.error ? ui.notice("bad", tx("Certificate problem"), c.error) : null,
+    h("div", { class: "adm-box" }, ui.kv([
+      [tx("Kind"), c.kind === "custom" ? tx("Own (PFX)") : tx("Self-signed")],
+      [tx("Valid until"), c.not_after ? fmtDate(new Date(toMs(c.not_after))) : "?"],
+      [tx("Names"), (c.names || []).join(", ")],
+      ["SHA-256", h("code", { class: "mono access-fp", text: c.fingerprint || "?" }), c.fingerprint ? ui.copy(c.fingerprint, tx("Copy the fingerprint")) : null],
+    ])),
+    h("div", { class: "access-actions" },
+      h("button", { type: "button", onclick: download }, tx("Download")),
+      h("button", { type: "button", onclick: renew }, c.kind === "custom" ? tx("Switch to self-signed") : tx("Renew"))),
+    ui.fold(tx("Use your own certificate (PFX)"), accessPfxForm()));
 }
 
-function accessConnectCard(a) {
+function accessPfxForm() {
+  const file = h("input", { type: "file", accept: ".pfx,.p12", class: "sr-only", tabindex: "-1", "aria-hidden": "true" });
+  const chosen = h("span", { class: "muted", text: tx("No file chosen") });
+  const pick = h("button", { type: "button", onclick: () => file.click() }, tx("Choose file…"));
+  file.addEventListener("change", () => { chosen.textContent = file.files[0]?.name || tx("No file chosen"); chosen.classList.toggle("muted", !file.files[0]); });
+  const password = ui.input({ type: "password", autocomplete: "off" });
+  const upload = (ev) => {
+    ev.preventDefault();
+    const picked = file.files[0];
+    if (!picked) { toast(tx("Choose a .pfx or .p12 file first.")); return; }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const bytes = new Uint8Array(reader.result);
+      let binary = "";
+      for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+      accessEdit({ kind: "use_pfx", pfx: btoa(binary), password: password.value }, () => toast(tx("Certificate installed.")));
+    };
+    reader.readAsArrayBuffer(picked);
+  };
+  return h("form", { class: "adm-form", onsubmit: upload },
+    h("div", { class: "access-file" }, pick, chosen, file),
+    ui.field(tx("PFX password"), password, { hint: tx("Used once to read the file; it is not stored.") }),
+    h("div", {}, h("button", { type: "submit", class: "primary" }, tx("Use this certificate"))));
+}
+
+function accessConnectTab(a) {
   const urls = a.urls || [];
   const port = a.listening?.port;
   const first = urls[0];
   const base = first ? first.mcp.replace(/\/mcp$/, "") : `https://HOST:${port}`;
-  const key = access.created?.secret || "<access key>";
   const fp = a.certificate?.fingerprint || "<fingerprint>";
-  const bridge = JSON.stringify({ mcpServers: { "latticelog-remote": { command: "latticelog", args: ["mcp", "--url", base, "--fingerprint", fp], env: { LATTICELOG_KEY: key } } } }, null, 2);
-  return accessCard(tx("Connect from another machine"), tx("Use one of these addresses from the allowed machine. The console asks for the access key."),
-    urls.length ? h("ul", { class: "plain-list" }, urls.map((u) => h("li", {}, h("code", { text: u.console }), " ", tx("console"), " · ", h("code", { text: u.mcp }), " MCP")))
-      : h("p", { class: "muted", text: tx("https://<this machine>:{port}/ui", { port }) }),
-    h("h3", { text: tx("Any MCP client (recommended)") }),
-    h("p", { class: "muted small", text: tx("Install latticelog on that machine. The bridge pins this certificate, so a self-signed certificate needs no other setup.") }),
-    snippet(bridge),
-    h("h3", { text: tx("Claude Code over HTTP") }),
-    h("p", { class: "muted small", text: accessTrustNote(a) }),
-    snippet(`claude mcp add --transport http latticelog-remote ${base}/mcp --header "Authorization: Bearer ${key}"`));
-}
-
-function accessTrustNote(a) {
-  return a.certificate?.kind === "custom"
-    ? tx("Works as is when that machine trusts the certificate's issuer.")
-    : tx("With the self-signed certificate, first point NODE_EXTRA_CA_CERTS to the downloaded certificate on that machine, and connect by a name or address the certificate lists.");
+  const bridge = JSON.stringify({ mcpServers: { "latticelog-remote": { command: "latticelog", args: ["mcp", "--url", base, "--fingerprint", fp], env: { LATTICELOG_KEY: "<access key>" } } } }, null, 2);
+  const http = `claude mcp add --transport http latticelog-remote ${base}/mcp --header "Authorization: Bearer <access key>"`;
+  const block = (text) => h("div", { class: "access-snippet" }, h("pre", { class: "adm-pre mono", text }), ui.copy(text));
+  const address = (u) => h("div", { class: "access-url" }, h("code", { class: "mono", text: u }), ui.copy(u));
+  return h("div", { class: "access-tab" },
+    h("p", { class: "muted", text: tx("From an allowed machine, with an access key.") }),
+    h("div", { class: "adm-box" }, ui.kv(urls.length
+      ? [[tx("Console"), h("div", { class: "access-urls" }, ...urls.map((u) => address(u.console)))], ["MCP", h("div", { class: "access-urls" }, ...urls.map((u) => address(u.mcp)))]]
+      : [[tx("Console"), h("code", { class: "mono", text: tx("https://<this machine>:{port}/ui", { port }) })]])),
+    ui.fold(tx("Any MCP client (recommended)"),
+      h("p", { class: "muted small", text: tx("Install latticelog on that machine. The bridge pins this certificate, so a self-signed certificate needs no other setup.") }),
+      block(bridge)),
+    ui.fold(tx("Claude Code over HTTP"),
+      h("p", { class: "muted small", text: a.certificate?.kind === "custom"
+        ? tx("Works as is when that machine trusts the certificate's issuer.")
+        : tx("With the self-signed certificate, first point NODE_EXTRA_CA_CERTS to the downloaded certificate on that machine, and connect by a name or address the certificate lists.") }),
+      block(http)));
 }
 
 // ------------------------------------------------------------------ views and events

@@ -20,6 +20,8 @@
   `path_style`).
 - The Windows installer's wizard now points to Admin → Configuration for backups, S3 and replication.
 
+## 0.3.0-alpha.6 — 2026-12-12
+
 ### Windows installer for the server
 
 - **`latticelog-server-win-x64.msi`**: installs the central server as a Windows service with a setup wizard
@@ -36,6 +38,19 @@
   administrator to the console's first-run setup.
 - `latticelog-server open-console --data <dir>` opens the local server's console; while it has no administrator,
   the link carries the setup code in its #fragment and the console fills it in.
+
+### Access tab
+
+- The Access tab of the console (remote access) looks like the rest of the console and shows one thing at a time:
+  a short header with its state and listening address, then four tabs: addresses, keys, certificate and connect.
+  A new access key is shown once in a dialog; revoking a key and renewing the certificate ask first and say what
+  they do. The PFX file picker is the console's own, so it follows the console's language.
+- Tab bars in the console and the administration no longer show a needless vertical scroll bar.
+
+### Development
+
+- CI caches compiled Rust dependencies and builds its tests without LTO; a pull request's CI takes about half as
+  long. Release binaries are built as before.
 
 ## 0.3.0-alpha.5 — 2026-12-12
 
