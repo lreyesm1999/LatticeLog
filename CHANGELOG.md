@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Publishing the SDKs
+
+- `.github/workflows/sdk-publish.yml` publishes the Python SDK to PyPI, the Node.js SDK to npm and the Rust SDK to
+  crates.io, all as `latticelog`, with Trusted Publishing (no stored token), when a tag `python-v*`, `node-v*` or
+  `rust-v*` on main names the package's version. Each job runs the SDK's tests first. Guide:
+  `docs/operations/publishing-sdks.md`.
+- The packages now carry the MIT license file and links to the repository; the READMEs show the registry installs
+  (`pip install --pre latticelog`, `npm install latticelog@alpha`, `latticelog = "0.1.0-alpha.1"`).
+
 ## 0.3.0-alpha.7 — 2026-12-12
 
 ### Server configuration from the console

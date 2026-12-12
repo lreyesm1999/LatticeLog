@@ -3,12 +3,24 @@ name = "latticelog"
 version = "0.1.0a1"
 description = "LatticeLog SDK for Python: structured logs to a local durable spool, shipped to latticelog-server"
 requires-python = ">=3.10"
-license = { text = "MIT" }
+license = "MIT"
 dependencies = []
 readme = "README.md"
+keywords = ["logging", "structured-logging", "structlog", "observability", "latticelog"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Topic :: System :: Logging",
+]
+
+[project.urls]
+Homepage = "https://github.com/lreyesm1999/LatticeLog"
+Source = "https://github.com/lreyesm1999/LatticeLog/tree/main/sdks/python"
+Changelog = "https://github.com/lreyesm1999/LatticeLog/blob/main/CHANGELOG.md"
 
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]

@@ -40,8 +40,11 @@
   },
   "files": [
     "dist",
-    "README.md"
+    "README.md",
+    "LICENSE"
   ],
+  "homepage": "https://github.com/lreyesm1999/LatticeLog/tree/main/sdks/typescript#readme",
+  "bugs": "https://github.com/lreyesm1999/LatticeLog/issues",
   "sideEffects": false,
   "scripts": {
     "build": "tsc -p tsconfig.json",

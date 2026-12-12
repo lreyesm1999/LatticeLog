@@ -1,0 +1,127 @@
+# Publishes the Python, Node.js and Rust SDKs to PyPI, npm and crates.io with Trusted Publishing (OIDC): no token is
+# stored in this repository. Each registry trusts this workflow file (sdk-publish.yml) of lreyesm1999/LatticeLog, in
+# the GitHub environment named below. The PHP SDK is published by php-package.yml (Packagist reads a mirror).
+#   - a tag python-vX.Y.Z[-alpha.N] on main -> sdks/python to PyPI      (environment pypi)
+#   - a tag node-vX.Y.Z[-alpha.N] on main   -> sdks/typescript to npm   (environment npm)
+#   - a tag rust-vX.Y.Z[-alpha.N] on main   -> sdks/rust to crates.io   (environment crates-io)
+# The tag's version must be the package's version (pyproject.toml, package.json, Cargo.toml). Each job runs the SDK's
+# tests before publishing. Guide: docs/operations/publishing-sdks.md.
+name: sdk-publish
+on:
+  push:
+    tags: ['python-v*', 'node-v*', 'rust-v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sdk-publish-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    # The tag must point at a commit of main, and name the version the package declares.
+    if: github.repository == 'lreyesm1999/LatticeLog'
+    runs-on: ubuntu-latest
+    outputs:
+      sdk: ${{ steps.version.outputs.sdk }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: The tag is on main
+        run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+      - name: The tag names the package's version
+        id: version
+        run: |
+          tag="$GITHUB_REF_NAME"
+          sdk="${tag%%-v*}"
+          version="${tag#*-v}"
+          case "$sdk" in
+            python) declared=$(python3 -c 'import tomllib; print(tomllib.load(open("sdks/python/pyproject.toml","rb"))["project"]["version"])')
+                    pip install --quiet packaging
+                    python3 -c 'import sys; from packaging.version import Version as V; sys.exit(V(sys.argv[1]) != V(sys.argv[2]))' "$version" "$declared" ;;
+            node)   declared=$(node -p 'require("./sdks/typescript/package.json").version'); test "$version" = "$declared" ;;
+            rust)   declared=$(sed -n 's/^version = "\(.*\)"/\1/p' sdks/rust/Cargo.toml | head -1); test "$version" = "$declared" ;;
+            *)      echo "unknown SDK in tag $tag"; exit 1 ;;
+          esac || { echo "tag $tag does not match the declared version $declared"; exit 1; }
+          echo "sdk=$sdk" >> "$GITHUB_OUTPUT"
+          echo "publishing the $sdk SDK $declared"
+
+  pypi:
+    needs: check
+    if: needs.check.outputs.sdk == 'python'
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    defaults:
+      run:
+        working-directory: sdks/python
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - name: Tests
+        run: |
+          python -m pip install --quiet structlog
+          python -m unittest discover -s tests
+      - name: Build the sdist and wheel
+        run: |
+          python -m pip install --quiet build twine
+          python -m build
+          python -m twine check --strict dist/*
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: sdks/python/dist
+
+  npm:
+    needs: check
+    if: needs.check.outputs.sdk == 'node'
+    runs-on: ubuntu-latest
+    environment: npm
+    permissions:
+      id-token: write
+    defaults:
+      run:
+        working-directory: sdks/typescript
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          registry-url: 'https://registry.npmjs.org'
+      - name: npm 11.5.1 or later (Trusted Publishing)
+        run: npm install --global npm@11
+      - run: npm ci --no-audit --no-fund
+      - run: npm test
+      - name: Publish to npm
+        # A pre-release goes under the dist-tag "alpha" (npm install latticelog@alpha), not "latest".
+        run: |
+          version=$(node -p 'require("./package.json").version')
+          case "$version" in *-*) tag=alpha ;; *) tag=latest ;; esac
+          npm publish --access public --tag "$tag"
+
+  crates-io:
+    needs: check
+    if: needs.check.outputs.sdk == 'rust'
+    runs-on: ubuntu-latest
+    environment: crates-io
+    permissions:
+      id-token: write
+    defaults:
+      run:
+        working-directory: sdks/rust
+    steps:
+      - uses: actions/checkout@v7
+      - name: Rust toolchain
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: cargo test --features server
+      - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+        id: auth
+      - name: Publish to crates.io
+        run: cargo publish
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}

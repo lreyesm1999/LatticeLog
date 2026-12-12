@@ -4,6 +4,12 @@ Structured, typed records written **straight into LatticeLog's format in a local
 **durable local spool** shipped to `latticelog-server` in the background with ingest protocol v1. Standard library
 only (Python ≥ 3.10).
 
+```text
+pip install --pre latticelog          # pre-releases need --pre (or latticelog==0.1.0a1)
+```
+
+To use a checkout instead: `pip install ./sdks/python`.
+
 ## Local mode: one folder per service, found by name
 
 ```python

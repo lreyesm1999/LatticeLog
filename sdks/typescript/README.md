@@ -10,7 +10,11 @@ in-memory queue. It never touches a file. The writer runs on the event loop in b
 or at once past 512 Ki characters), assigns sequences and appends with positional writes on libuv's thread pool.
 fsync runs there too. Measured cost: see [Performance](#performance).
 
-Not on npm yet (see `ROADMAP.md`). Build it from the repository:
+```text
+npm install latticelog@alpha          # pre-releases are published under the dist-tag "alpha"
+```
+
+To use a checkout instead, build it from the repository:
 
 ```text
 cd sdks/typescript && npm ci          # installs the dev tools and builds dist/ (the "prepare" script)
