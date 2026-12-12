@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0-alpha.8 — 2026-12-12
 
 ### Publishing the SDKs
 
