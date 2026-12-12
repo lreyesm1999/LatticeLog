@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0-alpha.7 — 2026-12-12
 
 ### Server configuration from the console
 
