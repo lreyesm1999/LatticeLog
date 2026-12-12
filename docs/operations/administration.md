@@ -1,8 +1,8 @@
 # Administering `latticelog-server`
 
-This guide covers namespaces, tokens, retention, backups and scheduled jobs. The HTTP API is in
-`specs/server-api.md` §5a; design decisions are in ADR-0012 (control plane), ADR-0013 (operations engine) and ADR-0014
-(backups). Everything here is optional: a server started with only `--data` and `--tokens` works as before.
+This guide covers the server's configuration, namespaces, tokens, retention, backups and scheduled jobs. The HTTP
+API is in `specs/server-api.md` §5a; design decisions are in ADR-0012 (control plane), ADR-0013 (operations engine),
+ADR-0014 (backups) and ADR-0018 (configuration from the console, secret store). Everything here is optional: a server started with only `--data` and `--tokens` works as before.
 
 ## What the server keeps
 
@@ -15,6 +15,8 @@ This guide covers namespaces, tokens, retention, backups and scheduled jobs. The
 | `data/trash/…` | deleted namespaces until purged | by `delete` |
 | `data/ops/runs.jsonl` | job history, one CRC-checked line per run | by the operations engine |
 | `data/audit/` | administrative audit log, CRC per line | on every administrative action |
+| `data/server.toml` | start-up configuration (or `--config`); `server.toml.previous` is the version before the console's last change | by hand, `init`, or Admin → Configuration |
+| `data/secrets/` | S3 keys and the replica token set from the console: DPAPI-encrypted on Windows, owner-only files elsewhere (ADR-0018) | Admin → Configuration |
 | `--backup-dir` | one directory per backup, `BACKUP.json` manifest | backups |
 | `--archive-dir` | segments archived by retention, `ARCHIVE.jsonl` | retention with `archive` |
 | `--encryption-key-file` | keys that encrypt backups and archives (optional) | `latticelog-server keygen` |
@@ -43,6 +45,47 @@ server does not measure are shown as unknown, never estimated.
 The console speaks English and Spanish. It follows the browser's language until the **EN/ES** button in the top bar
 picks one, which is remembered in that browser. Log data and the messages the server sends back, such as errors and
 alerts, are shown as they come, in English.
+
+## Server configuration from the console
+
+**Admin → Configuration** (`/ui#admin/configuration`, administrators of every namespace) sets what the server reads
+when it starts, so a server installed with only a data folder and a port (the Windows installer, `init`) can be
+finished from the browser:
+
+| field | `server.toml` key | command line / environment that wins over it |
+|---|---|---|
+| Backup folder | `backup_dir` | `--backup-dir`, `LATTICELOG_BACKUP_DIR` |
+| Archive folder | `archive_dir` | `--archive-dir`, `LATTICELOG_ARCHIVE_DIR` |
+| Remote copies | `remote_backup` | `--remote-backup`, `LATTICELOG_REMOTE_BACKUP` |
+| Storage tiers, tier cache | `tier_storage`, `tier_cache_mb` | `--tier-storage`, `--tier-cache-mb`, `LATTICELOG_TIER_*` |
+| Endpoint, region, addressing | `[s3] endpoint`, `region`, `path_style` | `LATTICELOG_S3_ENDPOINT`, `LATTICELOG_S3_REGION` (or `AWS_REGION`), `LATTICELOG_S3_PATH_STYLE` |
+| Role: primary, replica address | `replicate_to` | `--replicate-to`, `LATTICELOG_REPLICATE_TO` |
+| Role: replica | `replica = true` | `--replica`, `LATTICELOG_REPLICA=1` |
+| Replicated acknowledgement wait | `replicated_ack_timeout` (`10s`, `500ms`, `2m`) | `--replicated-ack-timeout` |
+| S3 keys, replica token | never in the file: the secret store | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `LATTICELOG_REPLICA_TOKEN` and their `*_FILE` |
+
+- **Saving checks what the next start would check** and refuses with the field marked: the folders are created and
+  must be writable (not the data folder, its `ns/` or `secrets/`); S3 targets must be valid and have keys; remote
+  copies need a backup folder; a primary needs the replica token; a server is not both a primary and a replica.
+  Nothing is written when anything is refused.
+- **The file is replaced atomically.** Other keys (`listen`, `[tls]`, encryption, …) are kept, comments are not; the
+  version before the change stays as `server.toml.previous`. A `server.toml` that does not parse is never
+  overwritten: fix it by hand first.
+- **The command line and the environment win** over the file, as always: the page marks those fields as not applying.
+- **Secrets are write-only.** Typing a value replaces the stored one; *Remove the stored value* deletes it; the value
+  is never shown again, and never written to `server.toml` or the audit log. On Windows the store encrypts with DPAPI
+  for the machine in a folder only SYSTEM, Administrators and the server's account can open; elsewhere it keeps files
+  only the server's user can read (0600), like a Docker secret. A secret the environment gives (`NAME` or
+  `NAME_FILE`) wins, and the console refuses to change it.
+- **Audit**: `server.config.update` lists each changed key with its old and new value, and which secrets were set or
+  removed.
+- **Applying**: the values are read at start. The page lists what waits for a restart. Where a service manager starts
+  the server again, **Restart now** stops it cleanly (exit code 75) and the console reconnects when it is back: the
+  Windows service, a systemd unit (`latticelog-server install`), or a container with a restart policy that sets
+  `LATTICELOG_SUPERVISED=1` (the Compose files in `deploy/compose` do). Otherwise the page says to restart it the way
+  it was started. The restart is audited (`server.restart`).
+
+`latticelog-server config validate --data <dir>` checks the file the same way offline.
 
 ## Namespaces
 

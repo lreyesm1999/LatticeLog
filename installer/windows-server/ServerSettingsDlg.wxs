@@ -29,7 +29,7 @@
         <Control Id="RemoteHint" Type="Text" X="36" Y="139" Width="314" Height="48" NoPrefix="yes"
                  Text="Uses HTTPS with a certificate made for this computer (browsers warn about it until you trust it or install your own) and opens the port in Windows Firewall. Leave it off to use the server only from this computer." />
         <Control Id="Later" Type="Text" X="20" Y="196" Width="330" Height="30" NoPrefix="yes"
-                 Text="Next, the console asks you to create the first administrator. Backups, S3 copies and replication are set in server.toml in the data folder." />
+                 Text="Next, the console asks you to create the first administrator. Backups, S3 copies and replication are set there too, in Admin &gt; Configuration." />
 
         <Control Id="Back" Type="PushButton" X="180" Y="243" Width="56" Height="17" Text="!(loc.WixUIBack)">
           <Publish Event="NewDialog" Value="InstallDirDlg" />

@@ -11,6 +11,8 @@ services:
     ports:
       - "127.0.0.1:7400:7400"
     environment:
+      # restart: unless-stopped starts the server again: the console may offer a restart (Admin → Configuration).
+      LATTICELOG_SUPERVISED: "1"
       LATTICELOG_LISTEN: http://0.0.0.0:7400
       LATTICELOG_TLS: "off"
       # Inside the container the server listens on all interfaces; the port is only published on 127.0.0.1 above.

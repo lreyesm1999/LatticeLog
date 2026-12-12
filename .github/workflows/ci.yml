@@ -318,7 +318,8 @@ jobs:
 
   console:
     # Browser tests of the web console (tests/console, Playwright + Chromium) against a throwaway service with the demo
-    # store: connect, Sources, Search with a filter, event detail, Overview and Storage.
+    # store (connect, Sources, Search with a filter, event detail, Overview, Storage, Access), and the server console's
+    # Configuration page against a throwaway latticelog-server under a small supervisor (save, restart).
     # 24.04: Playwright's --with-deps cannot install its fonts on ubuntu-latest (26.04) yet.
     runs-on: ubuntu-24.04
     steps:
@@ -331,8 +332,8 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: tools/llog-scan-rust
           key: ${{ matrix.os || 'default' }}
-      - name: Build the CLI
-        run: cargo build --locked --release --features server-pilot --bin latticelog --manifest-path "$CRATE"
+      - name: Build the CLI and the server
+        run: cargo build --locked --release --features server-pilot --bin latticelog --bin latticelog-server --manifest-path "$CRATE"
       - uses: actions/setup-node@v7
         with:
           node-version: '22'

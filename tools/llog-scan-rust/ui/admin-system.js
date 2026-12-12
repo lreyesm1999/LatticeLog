@@ -1266,11 +1266,254 @@ async function renderAvailability() {
     replTable);
 }
 
+// ------------------------------------------------------------------ configuration (server.toml from the console)
+
+I18N.add({
+  "Configuration": "Configuración",
+  "What this server reads when it starts: backup folders, S3 and replication. Saved in server.toml; keys and tokens go to the secret store, never to the file.": "Lo que este servidor lee al arrancar: carpetas de backup, S3 y replicación. Se guarda en server.toml; las claves y los tokens van al almacén de secretos, nunca al archivo.",
+  "Changes here apply when the server starts again. A value set on the command line or in the environment wins over the file: the page marks it, and changing it here has no effect until it is removed there.": "Los cambios de aquí se aplican cuando el servidor vuelve a arrancar. Un valor fijado en la línea de comandos o en el entorno gana sobre el archivo: la página lo marca, y cambiarlo aquí no tiene efecto hasta que se quite de allí.",
+  "Secrets are stored per machine: on Windows encrypted with DPAPI in a folder only SYSTEM, Administrators and the server's account can open; elsewhere in files only the server's user can read. They are never shown again.": "Los secretos se guardan por máquina: en Windows cifrados con DPAPI en una carpeta que solo pueden abrir SYSTEM, los administradores y la cuenta del servidor; en otros sistemas, en archivos que solo puede leer el usuario del servidor. Nunca se vuelven a mostrar.",
+  "Restart needed": "Hace falta reiniciar",
+  "Saved changes apply when the server starts again.": "Los cambios guardados se aplican cuando el servidor vuelve a arrancar.",
+  "Restart now": "Reiniciar ahora",
+  "Restart the server": "Reiniciar el servidor",
+  "The server stops, and its service manager starts it again with the saved configuration.": "El servidor se detiene y su gestor de servicios lo vuelve a arrancar con la configuración guardada.",
+  "Producers and readers are refused for a few seconds; producers that retry lose nothing.": "Los productores y lectores se rechazan durante unos segundos; los productores que reintentan no pierden nada.",
+  "Restart": "Reiniciar",
+  "Restarting the server…": "Reiniciando el servidor…",
+  "The server is back": "El servidor ha vuelto",
+  "The server did not come back within two minutes: check its log": "El servidor no volvió en dos minutos: revisa su log",
+  "The configuration file cannot be read": "No se puede leer el archivo de configuración",
+  "Fix it by hand first: the console does not overwrite a file it cannot read.": "Corrígelo a mano primero: la consola no sobrescribe un archivo que no puede leer.",
+  "Read from {file}. The values of the running server are shown under each field when they differ.": "Leído de {file}. Bajo cada campo se muestra el valor con el que corre el servidor cuando es distinto.",
+  "Backup folder": "Carpeta de backups",
+  "Where backups are written. Relative to the data folder unless absolute. Empty: no backups.": "Dónde se escriben los backups. Relativa a la carpeta de datos salvo que sea absoluta. Vacía: sin backups.",
+  "Archive folder": "Carpeta de archivo",
+  "Where retention copies segments before removing them, for policies that archive. Empty: no archiving.": "Dónde la retención copia los segmentos antes de quitarlos, para las políticas que archivan. Vacía: sin archivado.",
+  "S3 storage": "Almacenamiento S3",
+  "s3://bucket/prefix: each backup and archive is copied there. Needs a backup folder.": "s3://bucket/prefijo: cada backup y archivo se copia allí. Necesita una carpeta de backups.",
+  "Storage tiers": "Niveles de almacenamiento",
+  "s3://bucket/prefix for warm and cold segments, still searchable.": "s3://bucket/prefijo para los segmentos templados y fríos, que se siguen pudiendo buscar.",
+  "Tier cache (MB)": "Caché de niveles (MB)",
+  "Remote blocks kept on local disk. Empty: 1024.": "Bloques remotos guardados en el disco local. Vacío: 1024.",
+  "Endpoint": "Endpoint",
+  "Empty: AWS. Otherwise https://host[:port] of an S3-compatible service.": "Vacío: AWS. Si no, https://host[:puerto] de un servicio compatible con S3.",
+  "Region": "Región",
+  "Empty: us-east-1.": "Vacío: us-east-1.",
+  "Addressing": "Direccionamiento",
+  "Automatic": "Automático",
+  "Path-style": "Por ruta",
+  "Virtual-hosted": "Por subdominio",
+  "Automatic: virtual-hosted on AWS, path-style on any other endpoint.": "Automático: por subdominio en AWS, por ruta en cualquier otro endpoint.",
+  "S3 keys": "Claves de S3",
+  "Access key": "Clave de acceso",
+  "Secret key": "Clave secreta",
+  "Session token": "Token de sesión",
+  "Optional, for temporary credentials.": "Opcional, para credenciales temporales.",
+  "Role": "Rol",
+  "Primary: copies every namespace to one replica. Replica: receives from a primary and refuses producers until promoted.": "Primario: copia cada namespace a una réplica. Réplica: recibe de un primario y rechaza productores hasta que se promueve.",
+  "Replica address": "Dirección de la réplica",
+  "The replica's address, such as https://replica:7400.": "La dirección de la réplica, como https://replica:7400.",
+  "Windows starts the LatticeLogServer service again.": "Windows vuelve a arrancar el servicio LatticeLogServer.",
+  "The systemd unit starts the server again.": "La unidad de systemd vuelve a arrancar el servidor.",
+  "The service manager starts the server again (LATTICELOG_SUPERVISED=1).": "El gestor de servicios vuelve a arrancar el servidor (LATTICELOG_SUPERVISED=1).",
+  "Nothing would start this server again: restart it the way it was started (latticelog-server restart, docker compose restart, or stop and start it).": "Nada volvería a arrancar este servidor: reinícialo como se arrancó (latticelog-server restart, docker compose restart, o detenlo y arráncalo).",
+  "Replicated acknowledgement waits up to": "La confirmación replicada espera hasta",
+  "A duration such as 10s or 500ms. Empty: 10s.": "Una duración como 10s o 500ms. Vacío: 10s.",
+  "Replica token": "Token de la réplica",
+  "A token of the replica with the replicate scope for every namespace.": "Un token de la réplica con el ámbito replicate para todos los namespaces.",
+  "Stored: type to replace it": "Guardado: escribe para reemplazarlo",
+  "Set by the environment of the server": "Fijado por el entorno del servidor",
+  "Remove the stored value": "Quitar el valor guardado",
+  "Set on the command line or in the environment: this field does not apply": "Fijado en la línea de comandos o en el entorno: este campo no se aplica",
+  "Running with: {value}": "Corriendo con: {value}",
+  "Save configuration": "Guardar la configuración",
+  "Configuration saved": "Configuración guardada",
+  "Configuration saved: restart to apply it": "Configuración guardada: reinicia para aplicarla",
+  "Fix the marked field": "Corrige el campo marcado",
+  "{n} change waits for a restart": "{n} cambio espera un reinicio",
+  "{n} changes wait for a restart": "{n} cambios esperan un reinicio",
+  "Checked: the configuration file, and what waits for a restart.": "Comprobado: el archivo de configuración y lo que espera un reinicio.",
+});
+
+/** How the server comes back after a restart, in the reader's language. */
+function restartHint(restart) {
+  const hints = {
+    "windows-service": tx("Windows starts the LatticeLogServer service again."),
+    systemd: tx("The systemd unit starts the server again."),
+    declared: tx("The service manager starts the server again (LATTICELOG_SUPERVISED=1)."),
+  };
+  return hints[restart?.supervisor] || tx("Nothing would start this server again: restart it the way it was started (latticelog-server restart, docker compose restart, or stop and start it).");
+}
+
+/** Polls the server until it answers again after a restart; true when it did. */
+async function waitForServer(ms = 120000) {
+  const end = Date.now() + ms;
+  await new Promise((r) => setTimeout(r, 1500));
+  while (Date.now() < end) {
+    try { await adminApi("GET", "/v1/whoami"); return true; } catch { await new Promise((r) => setTimeout(r, 1000)); }
+  }
+  return false;
+}
+
+function confirmRestart(restart) {
+  ui.confirm({
+    title: tx("Restart the server"), danger: false, verb: tx("Restart"),
+    impact: [tx("The server stops, and its service manager starts it again with the saved configuration."),
+      tx("Producers and readers are refused for a few seconds; producers that retry lose nothing."), restartHint(restart)],
+    run: async () => {
+      await adminApi("POST", "/v1/admin/server-config/restart");
+      toast(tx("Restarting the server…"));
+      const back = await ui.track(tx("Restarting the server…"), waitForServer());
+      toast(back ? tx("The server is back") : tx("The server did not come back within two minutes: check its log"));
+      if (back) await renderAdmin(true);
+    },
+  });
+}
+
+async function renderConfiguration() {
+  if (!adm.me.global) return globalOnly(tx("Configuration"));
+  const view = await adminApi("GET", "/v1/admin/server-config");
+  const v = view.values || {};
+  const overridden = new Set(view.overridden || []);
+  const fields = {};
+
+  /** A field of the file, with what the running server uses when it differs and whether the file applies at all. */
+  const field = (key, label, control, hint) => {
+    const notes = [];
+    if (overridden.has(key)) notes.push(h("span", { class: "muted small", text: tx("Set on the command line or in the environment: this field does not apply") }));
+    else if ((view.pending || []).includes(key)) {
+      const running = view.running?.[key];
+      notes.push(h("span", { class: "muted small", text: tx("Running with: {value}", { value: running === null || running === undefined ? tx("not set") : String(running) }) }));
+    }
+    const f = ui.field(label, control, { hint });
+    f.append(...notes);
+    fields[key] = f;
+    return f;
+  };
+  const text = (key, attrs = {}) => ui.input({ value: v[key] ?? "", class: "mono", name: key, ...attrs });
+
+  const backupDir = text("backup_dir", { placeholder: "backups" });
+  const archiveDir = text("archive_dir", { placeholder: "archive" });
+  const remote = text("remote_backup", { placeholder: "s3://bucket/prefix" });
+  const tiers = text("tier_storage", { placeholder: "s3://bucket/prefix" });
+  const cache = ui.input({ type: "number", min: "16", step: "1", value: v.tier_cache_mb ?? "", placeholder: "1024", name: "tier_cache_mb" });
+  const endpoint = text("s3_endpoint", { placeholder: "https://s3.example.com" });
+  const region = text("s3_region", { placeholder: "us-east-1" });
+  const style = ui.select([["", tx("Automatic")], ["path", tx("Path-style")], ["virtual", tx("Virtual-hosted")]],
+    v.s3_path_style === true ? "path" : v.s3_path_style === false ? "virtual" : "", { name: "s3_path_style" });
+  let role = v.replica ? "replica" : v.replicate_to ? "primary" : "standalone";
+  const target = text("replicate_to", { placeholder: "https://replica:7400" });
+  const ack = text("replicated_ack_timeout", { placeholder: "10s" });
+
+  /** A secret: write-only. Empty keeps the stored value; "remove" deletes it. Values never come back from the server. */
+  const secrets = {};
+  const secret = (name, label, hint) => {
+    const s = view.secrets?.[name] || {};
+    const fromEnv = s.source === "environment";
+    const input = ui.input({ type: "password", autocomplete: "new-password", name, disabled: fromEnv,
+      placeholder: fromEnv ? tx("Set by the environment of the server") : s.set ? tx("Stored: type to replace it") : tx("Not set") });
+    const remove = s.source === "store" ? ui.check(tx("Remove the stored value"), false) : null;
+    remove?.input.addEventListener("change", () => { input.disabled = remove.input.checked; if (remove.input.checked) input.value = ""; });
+    secrets[name] = { input, remove };
+    const f = ui.field(label, input, { hint });
+    if (remove) f.append(remove);
+    if ((view.pending || []).includes(`secret:${name}`)) f.append(h("span", { class: "muted small", text: tx("Saved changes apply when the server starts again.") }));
+    fields[name] = f;
+    return f;
+  };
+
+  const roleTarget = h("div", { class: "adm-form-grid" });
+  const drawRole = () => {
+    roleTarget.replaceChildren(...(role === "primary" ? [
+      field("replicate_to", tx("Replica address"), target, tx("The replica's address, such as https://replica:7400.")),
+      field("replicated_ack_timeout", tx("Replicated acknowledgement waits up to"), ack, tx("A duration such as 10s or 500ms. Empty: 10s.")),
+      secret("replica_token", tx("Replica token"), tx("A token of the replica with the replicate scope for every namespace.")),
+    ] : []));
+  };
+  const roleSwitch = ui.segmented([["standalone", tx("Standalone")], ["primary", tx("Primary")], ["replica", tx("Replica")]], role, (next) => { role = next; drawRole(); }, tx("Role"));
+  drawRole();
+
+  const values = () => {
+    const t = (input) => input.value.trim() || null;
+    return {
+      backup_dir: t(backupDir), archive_dir: t(archiveDir), remote_backup: t(remote), tier_storage: t(tiers),
+      tier_cache_mb: cache.value.trim() === "" ? null : Number(cache.value),
+      s3_endpoint: t(endpoint), s3_region: t(region), s3_path_style: style.value === "path" ? true : style.value === "virtual" ? false : null,
+      replicate_to: role === "primary" ? t(target) : null, replica: role === "replica",
+      replicated_ack_timeout: role === "primary" ? t(ack) : null,
+    };
+  };
+  const secretChanges = () => {
+    const out = {};
+    for (const [name, { input, remove }] of Object.entries(secrets)) {
+      if (remove?.input.checked) out[name] = null;
+      else if (!input.disabled && input.value.trim()) out[name] = input.value.trim();
+    }
+    return out;
+  };
+
+  const save = h("button", { type: "button", class: "primary", disabled: !!view.file_error }, tx("Save configuration"));
+  save.addEventListener("click", once(save, async () => {
+    for (const f of Object.values(fields)) f.setError("");
+    try {
+      const out = await ui.track(tx("Save configuration"), adminApi("PUT", "/v1/admin/server-config", {}, { values: values(), secrets: secretChanges() }));
+      for (const { input } of Object.values(secrets)) input.value = "";
+      toast(out.restart_required ? tx("Configuration saved: restart to apply it") : tx("Configuration saved"));
+      await renderAdmin(true);
+    } catch (err) {
+      const f = fields[err.data?.field];
+      if (f) { f.setError(err.message); f.querySelector("input, select")?.focus(); toast(tx("Fix the marked field")); } else toast(err.message);
+    }
+  }));
+
+  const pending = (view.pending || []).length;
+  const strip = ui.attention([
+    view.file_error ? { tone: "bad", title: tx("The configuration file cannot be read"), text: `${view.file_error} ${tx("Fix it by hand first: the console does not overwrite a file it cannot read.")}` } : null,
+    pending ? { tone: "warn", title: `${tx("Restart needed")}: ${txn("{n} change waits for a restart", "{n} changes wait for a restart", pending, { n: num(pending) })}`,
+      text: view.restart.supported ? tx("Saved changes apply when the server starts again.") : restartHint(view.restart),
+      action: view.restart.supported ? { label: tx("Restart now"), run: () => confirmRestart(view.restart) } : null } : null,
+  ], { ok: tx("Checked: the configuration file, and what waits for a restart.") });
+
+  return ui.page({ title: tx("Configuration"), scope: "node",
+    intro: tx("What this server reads when it starts: backup folders, S3 and replication. Saved in server.toml; keys and tokens go to the secret store, never to the file."),
+    more: [tx("Changes here apply when the server starts again. A value set on the command line or in the environment wins over the file: the page marks it, and changing it here has no effect until it is removed there."),
+      tx("Secrets are stored per machine: on Windows encrypted with DPAPI in a folder only SYSTEM, Administrators and the server's account can open; elsewhere in files only the server's user can read. They are never shown again.")] },
+  strip,
+  ui.panel("", { note: tx("Read from {file}. The values of the running server are shown under each field when they differ.", { file: view.file }) },
+    h("form", { class: "adm-form", id: "server-config", onsubmit: (ev) => ev.preventDefault() },
+      configFieldset(tx("Backups"), h("div", { class: "adm-form-grid" },
+        field("backup_dir", tx("Backup folder"), backupDir, tx("Where backups are written. Relative to the data folder unless absolute. Empty: no backups.")),
+        field("archive_dir", tx("Archive folder"), archiveDir, tx("Where retention copies segments before removing them, for policies that archive. Empty: no archiving.")))),
+      configFieldset(tx("S3 storage"),
+        h("div", { class: "adm-form-grid" },
+          field("remote_backup", tx("Remote copies"), remote, tx("s3://bucket/prefix: each backup and archive is copied there. Needs a backup folder.")),
+          field("tier_storage", tx("Storage tiers"), tiers, tx("s3://bucket/prefix for warm and cold segments, still searchable.")),
+          field("tier_cache_mb", tx("Tier cache (MB)"), cache, tx("Remote blocks kept on local disk. Empty: 1024."))),
+        h("div", { class: "adm-form-grid" },
+          field("s3_endpoint", tx("Endpoint"), endpoint, tx("Empty: AWS. Otherwise https://host[:port] of an S3-compatible service.")),
+          field("s3_region", tx("Region"), region, tx("Empty: us-east-1.")),
+          field("s3_path_style", tx("Addressing"), style, tx("Automatic: virtual-hosted on AWS, path-style on any other endpoint."))),
+        h("div", { class: "adm-form-grid", role: "group", "aria-label": tx("S3 keys") },
+          secret("s3_access_key", tx("Access key")),
+          secret("s3_secret_key", tx("Secret key")),
+          secret("s3_session_token", tx("Session token"), tx("Optional, for temporary credentials.")))),
+      configFieldset(tx("Replication"),
+        ui.field(tx("Role"), roleSwitch, { hint: tx("Primary: copies every namespace to one replica. Replica: receives from a primary and refuses producers until promoted.") }),
+        roleTarget),
+      h("div", { class: "row-end" }, save))));
+}
+
+function configFieldset(legend, ...children) {
+  return h("fieldset", { class: "adm-fieldset" }, h("legend", { text: legend }), ...children);
+}
+
 // ------------------------------------------------------------------ registration
 
 ADMIN.section({ key: "overview", group: "system", label: tx("Overview"), icon: "server", hotkey: "i", render: renderOverview });
 ADMIN.section({ key: "alerts", group: "system", label: tx("Alerts"), icon: "bell", hotkey: "l", render: renderAlerts, badge: () => alertBadge() });
 ADMIN.section({ key: "activity", group: "system", label: tx("Activity"), icon: "activity", hotkey: "c", render: renderActivity, visible: () => !!adm.me?.global });
 ADMIN.section({ key: "availability", group: "system", label: tx("High availability"), icon: "nodes", hotkey: "h", render: renderAvailability, badge: haBadge, visible: () => !!adm.me?.global });
+ADMIN.section({ key: "configuration", group: "system", label: tx("Configuration"), icon: "gear", hotkey: "e", render: renderConfiguration, visible: () => !!adm.me?.global });
 
 })();

@@ -11,6 +11,8 @@ services:
     container_name: latticelog
     restart: unless-stopped
     environment:
+      # restart: unless-stopped starts the server again: the console may offer a restart (Admin → Configuration).
+      LATTICELOG_SUPERVISED: "1"
       LATTICELOG_LISTEN: http://0.0.0.0:7400
       LATTICELOG_TLS: "off"
       LATTICELOG_ALLOW_INSECURE_HTTP: "1"

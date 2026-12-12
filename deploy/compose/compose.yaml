@@ -12,6 +12,8 @@ services:
     ports:
       - "7400:7400"
     environment:
+      # restart: unless-stopped starts the server again: the console may offer a restart (Admin → Configuration).
+      LATTICELOG_SUPERVISED: "1"
       LATTICELOG_TLS_NAMES: ${LATTICELOG_TLS_NAMES:-}
     volumes:
       - latticelog-data:/data

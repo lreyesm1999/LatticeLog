@@ -40,7 +40,9 @@ mod retention;
 #[cfg(test)]
 mod rewrite_tests;
 mod s3;
+pub mod secrets;
 mod security;
+pub mod server_config;
 pub mod setup;
 mod store;
 mod tiers;
@@ -218,6 +220,8 @@ struct Server {
     insecure_http_allowed: bool,
     /// Counters, history and measurements for the console (`insight`).
     insight: insight::Insight,
+    /// The console's Configuration page (`server_config`): none for servers not started from `serve`.
+    server_config: Option<server_config::ServerConfig>,
 }
 
 struct Namespace {
@@ -579,6 +583,8 @@ pub struct RunOptions {
     pub certificate: Option<tls::Source>,
     pub allow_insecure_http: bool,
     pub metrics_anonymous: bool,
+    /// The configuration file and the values this process starts with, for the console (`server_config`).
+    pub config: Option<server_config::Context>,
 }
 
 impl Default for RunOptions {
@@ -608,6 +614,7 @@ impl Default for RunOptions {
             certificate: None,
             allow_insecure_http: false,
             metrics_anonymous: false,
+            config: None,
         }
     }
 }
@@ -868,6 +875,7 @@ fn serve(
         tls: https,
         insecure_http_allowed: options.allow_insecure_http,
         insight: insight::Insight::default(),
+        server_config: options.config.take().map(server_config::ServerConfig::new),
     });
     if scheduled {
         operations::recover(&state)?;
@@ -963,6 +971,14 @@ fn serve(
             .route("/v1/setup", get(setup::status).post(setup::complete))
             .route("/v1/admin/tokens/{id}/revoke", post(admin::revoke_token))
             .route("/v1/admin/tokens/{id}/rotate", post(admin::rotate_token))
+            .route(
+                "/v1/admin/server-config",
+                get(server_config::get).put(server_config::put),
+            )
+            .route(
+                "/v1/admin/server-config/restart",
+                post(server_config::restart),
+            )
             .route(
                 "/v1/admin/settings",
                 get(admin::get_settings).put(admin::put_settings),
