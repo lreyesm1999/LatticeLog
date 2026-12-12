@@ -4634,3 +4634,177 @@ fn without_its_witness_a_primary_stops_writing_and_no_replica_is_promoted() {
     replica.stop();
     witness.stop();
 }
+
+/// A request to the OpenBao (or Vault) lab with `token`; returns the status and the JSON answer.
+fn bao(address: &str, token: &str, method: &str, path: &str, body: Value) -> (u16, Value) {
+    let body = if body.is_null() {
+        String::new()
+    } else {
+        body.to_string()
+    };
+    let (status, text) = http(
+        address,
+        method,
+        &format!("/v1/{path}"),
+        token,
+        "application/json",
+        body.as_bytes(),
+        &[],
+    )
+    .expect("OpenBao answers");
+    (status, serde_json::from_str(&text).unwrap_or(Value::Null))
+}
+
+#[test]
+fn data_keys_wrapped_by_openbao_transit_survive_restarts_rotation_and_revocation() {
+    use std::ffi::OsStr;
+    let var = |key: &str| std::env::var(key).ok().filter(|value| !value.is_empty());
+    let (Some(url), Some(root)) = (
+        var("LATTICELOG_TEST_VAULT"),
+        var("LATTICELOG_TEST_VAULT_TOKEN"),
+    ) else {
+        eprintln!("skipped: LATTICELOG_TEST_VAULT and LATTICELOG_TEST_VAULT_TOKEN are not set");
+        return;
+    };
+    let address = url
+        .trim_start_matches("http://")
+        .trim_end_matches('/')
+        .to_owned();
+    // A transit mount of this test's own, a key, and a token that may only use that key.
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let mount = format!("transit-{}-{nanos}", std::process::id());
+    let (status, answer) = bao(
+        &address,
+        &root,
+        "POST",
+        &format!("sys/mounts/{mount}"),
+        json!({"type": "transit"}),
+    );
+    assert!(status == 204 || status == 200, "{status} {answer}");
+    let (status, answer) = bao(
+        &address,
+        &root,
+        "POST",
+        &format!("{mount}/keys/latticelog"),
+        Value::Null,
+    );
+    assert!(status == 204 || status == 200, "{status} {answer}");
+    let policy = format!(
+        "path \"{mount}/keys/latticelog\" {{ capabilities = [\"read\"] }}\n\
+         path \"{mount}/encrypt/latticelog\" {{ capabilities = [\"update\"] }}\n\
+         path \"{mount}/decrypt/latticelog\" {{ capabilities = [\"update\"] }}\n"
+    );
+    let (status, answer) = bao(
+        &address,
+        &root,
+        "PUT",
+        &format!("sys/policies/acl/{mount}"),
+        json!({"policy": policy}),
+    );
+    assert!(status == 204 || status == 200, "{status} {answer}");
+    let (status, answer) = bao(
+        &address,
+        &root,
+        "POST",
+        "auth/token/create",
+        json!({"policies": [mount], "no_default_policy": true}),
+    );
+    assert_eq!(status, 200, "{answer}");
+    let token = answer["auth"]["client_token"].as_str().unwrap().to_owned();
+
+    let dir = Dir::new("openbao");
+    let kms = format!("vault-transit://{mount}/latticelog");
+    let options = [
+        OsStr::new("--encrypt-data"),
+        OsStr::new("--kms"),
+        OsStr::new(&kms),
+    ];
+    let env = [("VAULT_ADDR", url.clone()), ("VAULT_TOKEN", token.clone())];
+    let store = dir.0.join("data/ns/shop");
+    let marker = b"order.placed";
+
+    // Records are sealed under a data key that OpenBao wrapped; neither the data key nor the text is on disk.
+    let server = Server::start_env(&dir.0, &options, &env);
+    assert_eq!(server.ingest(ROOT, "shop", 1, 1, 100).0, 200);
+    let status = server.ok("GET", "/v1/admin/security", None);
+    assert_eq!(status["provider"]["kind"], "vault-transit", "{status}");
+    assert_eq!(status["provider"]["mount"], mount, "{status}");
+    assert!(
+        !status.to_string().contains(&token),
+        "the token is never shown"
+    );
+    server.stop();
+    let keys = fs::read_to_string(store.join("KEYS.json")).unwrap();
+    assert!(keys.contains("vault:v1:"), "{keys}");
+    assert!(keys.contains("vault:latticelog:v1"), "{keys}");
+    assert!(!keys.contains("\"key\""), "{keys}");
+    assert_eq!(
+        files_containing(&store, marker),
+        Vec::<PathBuf>::new(),
+        "no record text in the clear"
+    );
+
+    // A restart unwraps the data key through OpenBao and reads everything back.
+    let server = Server::start_env(&dir.0, &options, &env);
+    assert_eq!(server.orders("shop", "TRUE").len(), 100);
+
+    // The key is rotated in OpenBao; a rewrap moves every data key to the new version.
+    let (status, answer) = bao(
+        &address,
+        &root,
+        "POST",
+        &format!("{mount}/keys/latticelog/rotate"),
+        Value::Null,
+    );
+    assert!(status == 204 || status == 200, "{status} {answer}");
+    let rewrapped = server.ok("POST", "/v1/admin/keys/rewrap", None);
+    assert_eq!(rewrapped["kek"], "vault:latticelog:v2", "{rewrapped}");
+    assert_eq!(rewrapped["rewrapped"]["shop"], 1, "{rewrapped}");
+    assert_eq!(server.ingest(ROOT, "shop", 1, 101, 50).0, 200);
+    server.stop();
+    let keys = fs::read_to_string(store.join("KEYS.json")).unwrap();
+    assert!(
+        keys.contains("vault:v2:") && !keys.contains("vault:v1:"),
+        "{keys}"
+    );
+    let server = Server::start_env(&dir.0, &options, &env);
+    assert_eq!(server.orders("shop", "TRUE").len(), 150);
+    server.stop();
+
+    // Revoking the token in OpenBao cuts the server off its data: the namespace cannot be opened, and nothing leaks.
+    let (status, answer) = bao(
+        &address,
+        &root,
+        "POST",
+        "auth/token/revoke",
+        json!({"token": token}),
+    );
+    assert!(status == 204 || status == 200, "{status} {answer}");
+    let server = Server::start_env(&dir.0, &options, &env);
+    let (status, refused) = server.call("GET", "/v1/search?ns=shop&limit=1", ROOT, None);
+    assert_eq!(
+        (status, refused["error"].as_str()),
+        (503, Some("keys_unavailable")),
+        "{refused}"
+    );
+    assert!(!refused.to_string().contains(&token), "{refused}");
+    server.stop();
+
+    let _ = bao(
+        &address,
+        &root,
+        "DELETE",
+        &format!("sys/mounts/{mount}"),
+        Value::Null,
+    );
+    let _ = bao(
+        &address,
+        &root,
+        "DELETE",
+        &format!("sys/policies/acl/{mount}"),
+        Value::Null,
+    );
+}

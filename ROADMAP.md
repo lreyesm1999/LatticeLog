@@ -83,7 +83,7 @@ Statuses: PASS · CONDITIONAL (gate met with explicit open items) · NOT PASSED 
   (control plane, namespaces, managed tokens, operations engine, retention with archive, incremental backups, Admin
   console) and encrypted backups and archives. Second round, unreleased: retention by record class, encryption of
   live data, storage tiers on S3 and automatic failover through a witness (ADR-0015..0017). Still open: providers
-  other than SeaweedFS, Vault/KMS against real services, quorum with several replicas.
+  other than SeaweedFS, AWS KMS against the real service (Vault Transit is tested against OpenBao), quorum with several replicas.
 - The next-generation program (block index, crash tests, compaction, Loghub on the native build) keeps its own task
   list: `docs/next-generation/IMPLEMENTATION-STATUS.md`.
 

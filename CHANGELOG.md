@@ -15,7 +15,8 @@
   - sealed block indexes;
   - `GET /v1/admin/security`; `POST /v1/admin/keys/rotate|rewrap|migrate`;
   - backups carry the wrapped data keys.
-  - Format 0.5 (`specs/llog-format-v0.md`). Vault and AWS KMS have unit tests only; the overhead is not yet measured.
+  - Format 0.5 (`specs/llog-format-v0.md`). Vault Transit is tested end to end against OpenBao in CI. AWS KMS has
+    unit tests only. The overhead is not yet measured.
 - **Storage tiers** (`--tier-storage s3://bucket/prefix`, policy `tiering: {warm_after, cold_after,
   cold_storage_class}`):
   - sealed segments move to object storage and stay queryable through HTTP Range reads;
