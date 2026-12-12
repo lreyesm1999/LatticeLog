@@ -632,6 +632,7 @@ pub fn verify_backup(dir: &Path, key_file: Option<&Path>) -> io::Result<()> {
         "latticelog-verify-{}",
         super::hex(&super::new_key()?[..8])
     ));
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
     {

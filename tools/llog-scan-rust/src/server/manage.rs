@@ -1,7 +1,8 @@
-//! Operator commands of `latticelog-server` that do not serve: `init`, `setup-code`, `doctor`, `status`,
-//! `healthcheck`, `config validate`, and on Linux `install`, `uninstall`, `start`, `stop`, `restart`, `logs`
-//! (systemd). Each prints JSON with `--json` and text otherwise, and returns the process exit code:
-//! 0 success, 1 failure (or a doctor error), 2 wrong usage, 3 nothing to do (setup already complete).
+//! Operator commands of `latticelog-server` that do not serve: `init`, `setup-code`, `open-console`, `doctor`,
+//! `status`, `healthcheck`, `config validate`, and `install`, `uninstall`, `start`, `stop`, `restart`, `logs`
+//! (a systemd unit on Linux, a service on Windows). Each prints JSON with `--json` and text otherwise, and returns
+//! the process exit code: 0 success, 1 failure (or a doctor error), 2 wrong usage, 3 nothing to do (setup already
+//! complete).
 use super::{
     config::{self, FileConfig, TlsMode},
     setup, tls,
@@ -12,24 +13,31 @@ use std::{
     net::{SocketAddr, TcpListener},
     path::{Path, PathBuf},
     process::Command,
-    time::Duration,
+    thread,
+    time::{Duration, Instant},
 };
 
 pub const USAGE: &str = "operator commands (add --json for machine-readable output):
   latticelog-server init --data <dir> [--listen <url>] [--tls self-signed|off] [--tls-name <dns-or-ip>]...
-                         [--namespace <ns>] [--new-admin-token]
+                         [--namespace <ns>] [--new-admin-token | --no-admin]
       prepares a data folder (server.toml, certificate, first admin token; with --namespace an ingest token).
       Run it with the server stopped; running it again only finishes what is missing. Secrets are printed once.
+      --no-admin leaves the first administrator to the console's first-run setup (what the Windows installer does).
   latticelog-server setup-code --data <dir> [--new]
       prints the one-time code that the console's first-run setup asks for (valid one hour).
+  latticelog-server open-console --data <dir> [--wait <seconds>] [--no-open]
+      opens the console of the local server in the browser; while it has no administrator, with the setup code.
   latticelog-server doctor --data <dir> [--config <file>]
       checks configuration, data folder, disk, certificate, port, tokens and the running server; exit 1 on errors.
   latticelog-server status --data <dir> [--url <url>]     the running server's health (exit 1 when not healthy)
   latticelog-server healthcheck [--data <dir>] [--url <url>]   quiet status for container health checks
   latticelog-server config validate --data <dir> [--config <file>]
-  latticelog-server install --data <dir> [--user <name>] [--dry-run]   (Linux, systemd, as root)
+  latticelog-server install --data <dir> [--user <name>] [--dry-run]
+      Linux: systemd unit latticelog-server (as root). Windows: service LatticeLogServer as LocalService, from a
+      terminal opened as administrator; also opens the firewall port when listen is not loopback.
   latticelog-server uninstall [--purge-data <dir> --confirm <dir>]      (keeps the data unless --purge-data)
-  latticelog-server start | stop | restart | logs [-f]                  (Linux, systemd unit latticelog-server)";
+  latticelog-server start | stop | restart
+  latticelog-server logs [-f]                (Linux: the journal; Windows: --data <dir>, the file logs\\server.log)";
 
 pub const UNIT: &str = "latticelog-server";
 
@@ -93,6 +101,7 @@ pub fn run(command: &str, items: Vec<String>) -> Option<i32> {
     const COMMANDS: &[&str] = &[
         "init",
         "setup-code",
+        "open-console",
         "doctor",
         "status",
         "healthcheck",
@@ -120,13 +129,14 @@ pub fn run(command: &str, items: Vec<String>) -> Option<i32> {
     let result = match command {
         "init" => init(&mut args),
         "setup-code" => setup_code(&mut args),
+        "open-console" => open_console(&mut args),
         "doctor" => doctor(&mut args),
         "status" => status(&mut args, false),
         "healthcheck" => status(&mut args, true),
         "config" => config_command(&mut args),
         "install" => install(&mut args),
         "uninstall" => uninstall(&mut args),
-        "start" | "stop" | "restart" | "logs" => systemctl(command, &mut args),
+        "start" | "stop" | "restart" | "logs" => service_command(command, &mut args),
         _ => return None,
     };
     Some(match result {
@@ -214,7 +224,13 @@ fn init(args: &mut Args) -> Res<Outcome> {
     let names = args.values("--tls-name")?;
     let namespace = args.value("--namespace")?;
     let new_admin = args.flag("--new-admin-token");
+    let no_admin = args.flag("--no-admin");
     args.done()?;
+    if new_admin && no_admin {
+        return Err(Failure::Usage(
+            "--new-admin-token and --no-admin contradict each other".into(),
+        ));
+    }
     let value = setup::init(&setup::InitOptions {
         data,
         listen,
@@ -222,6 +238,7 @@ fn init(args: &mut Args) -> Res<Outcome> {
         names,
         namespace,
         new_admin,
+        no_admin,
     })?;
     let mut text = String::new();
     for step in value["steps"].as_array().into_iter().flatten() {
@@ -266,6 +283,92 @@ fn setup_code(args: &mut Args) -> Res<Outcome> {
         value["expires"].as_str().unwrap_or("")
     );
     ok(value, text)
+}
+
+/// `latticelog-server open-console`: waits for the local server to answer, then opens its console in the browser.
+/// While the server has no administrator, the link carries the one-time setup code in its #fragment (never sent over
+/// the network; the page fills the setup form with it and removes it from the address bar). The code is read from
+/// the data folder, so this works only for someone who may read it. Nothing secret is printed.
+fn open_console(args: &mut Args) -> Res<Outcome> {
+    let wait = match args.value("--wait")? {
+        Some(text) => text
+            .parse::<u64>()
+            .map_err(|_| Failure::Usage("--wait is a number of seconds".into()))?,
+        None => 30,
+    };
+    let no_open = args.flag("--no-open");
+    let data = args.data()?;
+    args.items.push("--data".into());
+    args.items.push(data.display().to_string());
+    let (url, ca) = target(args)?;
+    args.done()?;
+    let base = url.trim_end_matches('/').to_owned();
+    let client = agent(ca.as_deref())?;
+    let deadline = Instant::now() + Duration::from_secs(wait);
+    let required = loop {
+        match client.get(&format!("{base}/v1/setup")).call() {
+            Ok(mut response) => {
+                let body: Value = response
+                    .body_mut()
+                    .read_to_string()
+                    .ok()
+                    .and_then(|text| serde_json::from_str(&text).ok())
+                    .unwrap_or(Value::Null);
+                break response.status().as_u16() == 200 && body["required"] == json!(true);
+            }
+            Err(_) if Instant::now() < deadline => thread::sleep(Duration::from_millis(500)),
+            Err(error) => {
+                return Err(Failure::Io(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!("{base} did not answer within {wait} s ({error})"),
+                )));
+            }
+        }
+    };
+    let console = format!("{base}/ui");
+    let code = required.then(|| setup::current(&data)).flatten();
+    let link = match &code {
+        Some(code) => format!("{console}#setup={}", code.code),
+        None => console.clone(),
+    };
+    let opened = !no_open && open_browser(&link);
+    let text = match (required, code.is_some(), opened) {
+        (true, true, true) => {
+            format!("opened {console} with the setup code: create the first administrator there")
+        }
+        (true, true, false) => format!(
+            "open {console} and enter the setup code (latticelog-server setup-code --data {})",
+            data.display()
+        ),
+        (true, false, _) => format!(
+            "{console} needs its first administrator, but the setup code could not be read here: run `latticelog-server setup-code --data {}` as administrator",
+            data.display()
+        ),
+        (false, _, true) => format!("opened {console}"),
+        (false, _, false) => format!("console: {console}"),
+    };
+    ok(
+        json!({"console": console, "setup_required": required, "setup_code_included": code.is_some(), "opened": opened}),
+        text,
+    )
+}
+
+/// Opens a link in the default browser; false when that could not be started.
+fn open_browser(url: &str) -> bool {
+    let mut command = if cfg!(windows) {
+        let mut command = Command::new("cmd");
+        command.args(["/C", "start", "", url]);
+        command
+    } else if cfg!(target_os = "macos") {
+        let mut command = Command::new("open");
+        command.arg(url);
+        command
+    } else {
+        let mut command = Command::new("xdg-open");
+        command.arg(url);
+        command
+    };
+    command.status().is_ok_and(|status| status.success())
 }
 
 /// The configuration a command reads: `--config`, `LATTICELOG_CONFIG` or `server.toml` in the data folder.
@@ -931,6 +1034,29 @@ fn install(args: &mut Args) -> Res<Outcome> {
             "--data must be an absolute path for a service".into(),
         ));
     }
+    #[cfg(windows)]
+    {
+        let _ = user;
+        let listen = match config::load(&data.join(config::FILE))? {
+            Some(config) => config
+                .listen
+                .unwrap_or_else(|| "http://127.0.0.1:7400".into()),
+            None if dry_run => "http://127.0.0.1:7400".into(),
+            None => {
+                return Err(Failure::Io(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    format!(
+                        "{} has no server.toml: run `latticelog-server init --data {}` first",
+                        data.display(),
+                        data.display()
+                    ),
+                )));
+            }
+        };
+        let (value, text) = super::winsvc::install(&data, &listen, dry_run)?;
+        return ok(value, text);
+    }
+    #[allow(unreachable_code)]
     let executable = env::current_exe()?;
     let unit = unit_file(&executable, &data, &user);
     if dry_run {
@@ -942,7 +1068,7 @@ fn install(args: &mut Args) -> Res<Outcome> {
     if !cfg!(target_os = "linux") {
         return Err(Failure::Io(io::Error::new(
             io::ErrorKind::Unsupported,
-            "install manages a systemd unit and works on Linux only; on Windows and macOS see docs/deploy/services.md",
+            "install manages a systemd unit (Linux) or a Windows service; on macOS see docs/deploy/services.md",
         )));
     }
     if Command::new("systemctl").arg("--version").output().is_err() {
@@ -1006,6 +1132,28 @@ fn uninstall(args: &mut Args) -> Res<Outcome> {
             "deleting the data needs --confirm {dir} (it cannot be undone)"
         )));
     }
+    #[cfg(windows)]
+    {
+        if dry_run {
+            return ok(
+                json!({"service": super::winsvc::NAME, "purge_data": purge, "dry_run": true}),
+                "nothing changed (dry run)".into(),
+            );
+        }
+        let removed = super::winsvc::uninstall(false)?;
+        if let Some(dir) = &purge {
+            fs::remove_dir_all(dir)?;
+        }
+        return ok(
+            json!({"service": super::winsvc::NAME, "service_removed": removed, "data_deleted": purge}),
+            match (removed, purge.is_some()) {
+                (_, true) => "service removed and data deleted".into(),
+                (true, false) => "service removed; the data folder was kept".into(),
+                (false, false) => "the service was not installed; nothing changed".into(),
+            },
+        );
+    }
+    #[allow(unreachable_code)]
     if dry_run {
         return ok(
             json!({"unit_file": unit_path().display().to_string(), "purge_data": purge, "dry_run": true}),
@@ -1015,7 +1163,7 @@ fn uninstall(args: &mut Args) -> Res<Outcome> {
     if !cfg!(target_os = "linux") {
         return Err(Failure::Io(io::Error::new(
             io::ErrorKind::Unsupported,
-            "uninstall manages a systemd unit and works on Linux only",
+            "uninstall manages a systemd unit (Linux) or a Windows service; on macOS see docs/deploy/services.md",
         )));
     }
     let _ = run_command("systemctl", &["disable", "--now", UNIT]);
@@ -1034,14 +1182,33 @@ fn uninstall(args: &mut Args) -> Res<Outcome> {
     )
 }
 
-fn systemctl(command: &str, args: &mut Args) -> Res<Outcome> {
+fn service_command(command: &str, args: &mut Args) -> Res<Outcome> {
     let follow = args.flag("-f") || args.flag("--follow");
+    #[cfg(windows)]
+    {
+        if command == "logs" {
+            let data = args.data()?;
+            args.done()?;
+            super::winsvc::logs(&data, follow)?;
+            return ok(
+                json!({"service": super::winsvc::NAME, "command": command}),
+                String::new(),
+            );
+        }
+        args.done()?;
+        let text = super::winsvc::control(command)?;
+        return ok(
+            json!({"service": super::winsvc::NAME, "command": command}),
+            text,
+        );
+    }
+    #[allow(unreachable_code)]
     args.done()?;
     if !cfg!(target_os = "linux") {
         return Err(Failure::Io(io::Error::new(
             io::ErrorKind::Unsupported,
             format!(
-                "{command} drives the systemd unit and works on Linux only; containers: docker compose {command}"
+                "{command} drives the systemd unit (Linux) or the Windows service; containers: docker compose {command}"
             ),
         )));
     }

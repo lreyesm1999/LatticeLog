@@ -1,6 +1,7 @@
-# Builds the Windows installer (MSI) from a fresh native executable, installs it silently on a clean runner with
-# every feature, checks what it set up, uninstalls it and checks that nothing is left. release.yml does the same for
-# every tag before publishing.
+# Builds the Windows installers (MSI) from fresh native executables, installs each silently on a clean runner, checks
+# what it set up, uninstalls it and checks what is left: latticelog-win-x64.msi (per user, every feature) and
+# latticelog-server-win-x64.msi (the server as a Windows service). release.yml does the same for every tag before
+# publishing.
 name: installer
 on:
   pull_request:
@@ -8,6 +9,8 @@ on:
       - 'installer/**'
       - 'scripts/build-msi.ps1'
       - 'scripts/test-msi.ps1'
+      - 'scripts/build-server-msi.ps1'
+      - 'scripts/test-server-msi.ps1'
       - 'tools/llog-scan-rust/**'
       - '.github/workflows/installer.yml'
   workflow_dispatch:
@@ -45,4 +48,47 @@ jobs:
         with:
           name: msi-logs
           path: ${{ runner.temp }}/msi-*.log
+          if-no-files-found: ignore
+
+  server-msi:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - name: Rust toolchain
+        run: rustup toolchain install 1.100.0 --profile minimal -c clippy && rustup default 1.100.0
+      - name: Lints on Windows (clippy, warnings are errors; ci.yml lints on Linux, where the service code is not built)
+        shell: pwsh
+        run: |
+          cargo clippy --locked --all-targets --features server-pilot,encryption --manifest-path tools/llog-scan-rust/Cargo.toml -- -D warnings
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Release build of the server
+        shell: pwsh
+        run: |
+          $env:LATTICELOG_VERSION = "0.0.0-ci.${{ github.run_number }}"
+          cargo build --locked --release --features server-pilot,encryption --bin latticelog-server --manifest-path tools/llog-scan-rust/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Windows-only unit tests (service helpers)
+        shell: pwsh
+        run: |
+          cargo test --locked --release --features server-pilot --lib --manifest-path tools/llog-scan-rust/Cargo.toml -- winsvc setup::
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: WiX toolset (.NET SDK, only to build the MSI)
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.x'
+      - name: Build the server MSI
+        shell: pwsh
+        run: ./scripts/build-server-msi.ps1 -Exe tools/llog-scan-rust/target/release/latticelog-server.exe -Version "0.0.0-ci.${{ github.run_number }}" -OutDir dist
+      - name: Install, check, uninstall, check (MSI and the service commands)
+        shell: pwsh
+        run: ./scripts/test-server-msi.ps1 -Msi dist/latticelog-server-win-x64.msi -Exe tools/llog-scan-rust/target/release/latticelog-server.exe -Version "0.0.0-ci.${{ github.run_number }}"
+      - name: Installer and server logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: server-msi-logs
+          path: |
+            ${{ runner.temp }}/msi-server-*.log
+            ${{ runner.temp }}/llog-*-data/logs/server.log
           if-no-files-found: ignore

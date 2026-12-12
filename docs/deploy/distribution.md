@@ -41,8 +41,9 @@ commands above have nothing to verify. Before 0.3 the image was only built and t
 
 Each GitHub release attaches `latticelog-server-win-x64.exe`, `latticelog-server-linux-x64`,
 `latticelog-server-linux-arm64` and `latticelog-server-macos-arm64` (each one started from an empty folder over TLS in
-the release workflow), next to the per-user `latticelog` executables. Linux builds need glibc 2.36+ (Debian 12,
-Ubuntu 22.04 or newer) and OpenSSL 3.
+the release workflow), next to the per-user `latticelog` executables, and `latticelog-server-win-x64.msi`, the
+server's Windows installer (a Windows service; installed, checked and uninstalled in the release workflow;
+[guide](windows-server.md)). Linux builds need glibc 2.36+ (Debian 12, Ubuntu 22.04 or newer) and OpenSSL 3.
 
 ```bash
 sha256sum -c SHA256SUMS --ignore-missing
@@ -52,6 +53,6 @@ cosign verify-blob SHA256SUMS --bundle SHA256SUMS.sigstore.json \
 gh attestation verify latticelog-server-linux-x64 --owner lreyesm1999
 ```
 
-The executables are not code-signed for Windows SmartScreen or macOS Gatekeeper (macOS: `xattr -d
+The executables and installers are not code-signed for Windows SmartScreen or macOS Gatekeeper (macOS: `xattr -d
 com.apple.quarantine latticelog-server-macos-arm64`). Other platforms (linux-musl, macOS x64, Windows arm64) are not
 built because they are not tested.

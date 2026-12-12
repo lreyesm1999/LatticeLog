@@ -42,6 +42,10 @@ fn main() -> io::Result<()> {
             std::process::exit(code);
         }
     }
+    if args.peek().is_some_and(|arg| arg == "service-run") {
+        args.next();
+        return service_run(args.collect());
+    }
     if args.peek().is_some_and(|arg| arg == "hash-token") {
         args.next();
         return hash_token(args);
@@ -151,6 +155,33 @@ fn main() -> io::Result<()> {
     {
         return legacy_run(args);
     }
+    serve(args)
+}
+
+/// `latticelog-server service-run --data <dir> [serve options]`: what the Windows service runs (winsvc.rs).
+fn service_run(args: Vec<OsString>) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        let data = args
+            .iter()
+            .position(|arg| arg == "--data")
+            .and_then(|at| args.get(at + 1))
+            .map(PathBuf::from)
+            .or_else(|| env::var_os("LATTICELOG_DATA").map(PathBuf::from))
+            .ok_or_else(|| io::Error::other("service-run needs --data <dir>"))?;
+        server::winsvc::dispatch(data, Box::new(move || serve(args.into_iter())))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = args;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "service-run is for the Windows service; on Linux see `latticelog-server install`",
+        ))
+    }
+}
+
+fn serve(mut args: impl Iterator<Item = OsString>) -> io::Result<()> {
     let mut data = env::var_os("LATTICELOG_DATA").map(PathBuf::from);
     let mut config_path = env_path("LATTICELOG_CONFIG");
     let mut tokens = env_path("LATTICELOG_TOKENS");

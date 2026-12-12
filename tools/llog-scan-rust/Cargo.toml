@@ -13,7 +13,7 @@ crate-type = ["rlib"]
 [features]
 # Entry points for `cargo fuzz` (QA-01): `server::fuzz`.
 fuzzing = ["server-pilot"]
-server-pilot = ["dep:axum", "dep:base64", "dep:chrono", "dep:fs2", "dep:getrandom", "dep:hmac", "dep:native-tls", "dep:p12-keystore", "dep:rcgen", "dep:aws-lc-rs", "dep:regex", "dep:rustls", "dep:socket2", "dep:serde", "dep:serde_json", "dep:sha2", "dep:tokio", "dep:tokio-native-tls", "dep:toml", "dep:ureq", "dep:x509-parser"]
+server-pilot = ["dep:axum", "dep:base64", "dep:chrono", "dep:fs2", "dep:getrandom", "dep:hmac", "dep:native-tls", "dep:p12-keystore", "dep:rcgen", "dep:aws-lc-rs", "dep:regex", "dep:rustls", "dep:socket2", "dep:serde", "dep:serde_json", "dep:sha2", "dep:tokio", "dep:tokio-native-tls", "dep:toml", "dep:ureq", "dep:windows-service", "dep:x509-parser"]
 # Encrypted backups and retention archives (XChaCha20-Poly1305, STREAM): `--encryption-key-file`.
 encryption = ["server-pilot", "dep:aead-stream", "dep:chacha20poly1305"]
 
@@ -60,6 +60,10 @@ x509-parser = { version = "0.18", optional = true }
 rcgen = { version = "0.14", optional = true, default-features = false, features = ["aws_lc_rs"] }
 # Prebuilt NASM objects: Windows builds need no NASM installed.
 aws-lc-rs = { version = "1", optional = true, default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
+
+[target.'cfg(windows)'.dependencies]
+# latticelog-server as a Windows service (service control manager): `service-run`, `install`, `uninstall`.
+windows-service = { version = "0.8", optional = true }
 
 [build-dependencies]
 embed-resource = "3"
