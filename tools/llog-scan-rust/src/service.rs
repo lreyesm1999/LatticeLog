@@ -323,8 +323,102 @@ impl Conn for rustls::StreamOwned<rustls::ServerConnection, TcpStream> {
     }
 }
 
+// A port is ours only if loopback clients reach us there. macOS and Windows let two sockets of one user listen
+// on the same port when one has the wildcard address (remote access) and the other 127.0.0.1, and loopback
+// connections then go to the 127.0.0.1 one; Linux refuses the second bind. So a port that already answers on
+// loopback is never taken, and after binding a loopback connection must arrive at our own listeners (two
+// services starting at the same moment both pass the first check; the one loopback does not reach backs off).
+
+/// How long a loopback connection may take to be accepted: the kernel completes it, so a listener answers at once.
+/// A closed port is refused at once, except on Windows, which retries for about 2 s: that is the timeout's case.
+const PROBE_CONNECT: Duration = Duration::from_millis(200);
+/// How long our own accept of a probe connection may take.
+const PROBE_ACCEPT: Duration = Duration::from_secs(2);
+
+/// Whether something already listens on `127.0.0.1:port`, on that address or the wildcard one.
+fn answers_on_loopback(port: u16) -> bool {
+    port != 0
+        && TcpStream::connect_timeout(
+            &SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
+            PROBE_CONNECT,
+        )
+        .is_ok()
+}
+
+fn taken(port: u16) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::AddrInUse,
+        format!("another program answers on 127.0.0.1:{port}"),
+    )
+}
+
+/// Whether a connection to `127.0.0.1` on the listeners' port arrives at one of them. Connections from anyone
+/// else accepted meanwhile are dropped: this runs before the listeners serve.
+fn reaches_us(listeners: &[TcpListener]) -> io::Result<bool> {
+    use socket2::{Domain, Socket, Type};
+    let Some(port) = listeners
+        .first()
+        .map(TcpListener::local_addr)
+        .transpose()?
+        .map(|a| a.port())
+    else {
+        return Ok(false);
+    };
+    // The probe's own address is known before it connects, so its arrival cannot be missed.
+    let probe = Socket::new(Domain::IPV4, Type::STREAM, None)?;
+    probe.bind(&SocketAddr::from((Ipv4Addr::LOCALHOST, 0)).into())?;
+    let from = probe
+        .local_addr()?
+        .as_socket()
+        .ok_or_else(|| io::Error::other("probe address"))?;
+    for listener in listeners {
+        listener.set_nonblocking(true)?;
+    }
+    let found = (|| -> io::Result<bool> {
+        if probe
+            .connect_timeout(
+                &SocketAddr::from((Ipv4Addr::LOCALHOST, port)).into(),
+                PROBE_ACCEPT,
+            )
+            .is_err()
+        {
+            return Ok(false);
+        }
+        let deadline = Instant::now() + PROBE_ACCEPT;
+        while Instant::now() < deadline {
+            for listener in listeners {
+                match listener.accept() {
+                    Ok((_, peer)) if peer == from => return Ok(true),
+                    Ok(_) => {}
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+                    Err(error) => return Err(error),
+                }
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+        Ok(false)
+    })();
+    for listener in listeners {
+        listener.set_nonblocking(false)?;
+    }
+    found
+}
+
+/// `127.0.0.1:port` exactly, when no one else answers there and our listener gets loopback connections.
+fn bind_loopback_exactly(port: u16) -> io::Result<TcpListener> {
+    if answers_on_loopback(port) {
+        return Err(taken(port));
+    }
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
+    if port != 0 && !reaches_us(std::slice::from_ref(&listener))? {
+        return Err(taken(port));
+    }
+    Ok(listener)
+}
+
+/// `127.0.0.1:port`, or a port the system picks when that one is taken.
 fn bind_loopback(port: u16) -> io::Result<TcpListener> {
-    TcpListener::bind((Ipv4Addr::LOCALHOST, port)).or_else(|error| {
+    bind_loopback_exactly(port).or_else(|error| {
         if port == 0 {
             Err(error)
         } else {
@@ -333,8 +427,21 @@ fn bind_loopback(port: u16) -> io::Result<TcpListener> {
     })
 }
 
-/// Every interface: IPv4, and IPv6 on its own socket when the machine has it.
+/// Every interface: IPv4, and IPv6 on its own socket when the machine has it. Refused when another program
+/// answers on the port's loopback address, or takes loopback connections from us.
 fn bind_everywhere(port: u16) -> io::Result<Vec<TcpListener>> {
+    if answers_on_loopback(port) {
+        return Err(taken(port));
+    }
+    let listeners = bind_every_interface(port)?;
+    if !reaches_us(&listeners)? {
+        let port = listeners[0].local_addr()?.port();
+        return Err(taken(port));
+    }
+    Ok(listeners)
+}
+
+fn bind_every_interface(port: u16) -> io::Result<Vec<TcpListener>> {
     let mut listeners = vec![TcpListener::bind((Ipv4Addr::UNSPECIFIED, port))?];
     let v6 = (|| -> io::Result<TcpListener> {
         use socket2::{Domain, Socket, Type};
@@ -927,10 +1034,10 @@ impl Host {
                 error = Some(format!(
                     "remote access is off: cannot listen on port {port} of every interface ({cause})"
                 ));
-                TcpListener::bind((Ipv4Addr::LOCALHOST, port)).map(|listener| vec![listener])
+                bind_loopback_exactly(port).map(|listener| vec![listener])
             })
         } else {
-            TcpListener::bind((Ipv4Addr::LOCALHOST, port)).map(|listener| vec![listener])
+            bind_loopback_exactly(port).map(|listener| vec![listener])
         };
         match bound {
             Ok(listeners) => {
@@ -2531,6 +2638,65 @@ mod windows {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A port the system says is free right now.
+    fn free_port() -> u16 {
+        TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port()
+    }
+
+    /// macOS and Windows let a second socket of the same user listen on 127.0.0.1 next to another one's
+    /// wildcard address (and the other way round), and loopback clients then reach whichever has 127.0.0.1.
+    #[test]
+    fn a_port_another_listener_holds_is_not_shared() {
+        // Another service with remote access: the wildcard address.
+        let port = free_port();
+        let other = TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)).unwrap();
+        let ours = bind_loopback(port).unwrap();
+        assert_ne!(ours.local_addr().unwrap().port(), port);
+        assert_eq!(
+            bind_loopback_exactly(port).unwrap_err().kind(),
+            io::ErrorKind::AddrInUse
+        );
+        assert_eq!(
+            bind_everywhere(port).unwrap_err().kind(),
+            io::ErrorKind::AddrInUse
+        );
+        drop(other);
+
+        // Another service on loopback: remote access cannot take its port.
+        let port = free_port();
+        let other = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap();
+        assert_eq!(
+            bind_everywhere(port).unwrap_err().kind(),
+            io::ErrorKind::AddrInUse
+        );
+        drop(other);
+
+        // A free port is taken as asked, and loopback connections reach it.
+        let port = free_port();
+        let ours = bind_loopback_exactly(port).unwrap();
+        assert_eq!(ours.local_addr().unwrap().port(), port);
+        assert!(reaches_us(std::slice::from_ref(&ours)).unwrap());
+        drop(ours);
+        let everywhere = bind_everywhere(port).unwrap();
+        assert!(everywhere[0].local_addr().unwrap().ip().is_unspecified());
+        assert!(reaches_us(&everywhere).unwrap());
+    }
+
+    /// The listener left after the probe still blocks in accept, as the accept loop expects.
+    #[test]
+    fn a_checked_listener_accepts_normally() {
+        let listener = bind_loopback_exactly(0).unwrap();
+        assert!(reaches_us(std::slice::from_ref(&listener)).unwrap());
+        let address = listener.local_addr().unwrap();
+        let client = thread::spawn(move || TcpStream::connect(address).unwrap());
+        let (_stream, _) = listener.accept().unwrap();
+        client.join().unwrap();
+    }
 
     #[test]
     fn endpoint_time_has_seven_fraction_digits() {
