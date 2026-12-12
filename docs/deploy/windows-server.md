@@ -69,12 +69,14 @@ latticelog-server restart                                               # also s
 
 `sc query LatticeLogServer` and the *Services* app show the same service.
 
-**Changing settings** (port, TLS, backups, S3 copies, storage tiers, encryption, replication): edit `server.toml` in
-the data folder ([single-node](single-node.md), [administration](../operations/administration.md),
-[replication](../operations/replication.md)), then `latticelog-server restart`. Secrets such as S3 keys never go in
-that file; for a service, give them as files through the `*_FILE` variables, set on the service's registry key
-(`HKLM\SYSTEM\CurrentControlSet\Services\LatticeLogServer`, multi-string value `Environment`). Settings in the
-console are not available yet.
+**Changing settings**: backups, S3 copies and keys, storage tiers and replication are set in the console, **Admin →
+Configuration**, which validates them, writes `server.toml`, keeps the S3 keys and the replica token in the secret
+store (DPAPI-encrypted in `secrets\` of the data folder, never in `server.toml`) and restarts the service for you
+([administration](../operations/administration.md#server-configuration-from-the-console), ADR-0018). The port, TLS
+and encryption are still edited in `server.toml` in the data folder ([single-node](single-node.md)), then
+`latticelog-server restart`. Secrets can also come from the environment (`*_FILE` variables on the service's registry
+key `HKLM\SYSTEM\CurrentControlSet\Services\LatticeLogServer`, multi-string value `Environment`); those win over
+the console's.
 
 ## Upgrades and uninstalling
 

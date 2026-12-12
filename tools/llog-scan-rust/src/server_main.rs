@@ -155,7 +155,19 @@ fn main() -> io::Result<()> {
     {
         return legacy_run(args);
     }
-    serve(args)
+    serve(args, supervisor())
+}
+
+/// What starts this process again when it exits for a restart from the console: systemd (it sets `INVOCATION_ID`
+/// for its units), or a deployment that says so with `LATTICELOG_SUPERVISED=1` (a container with a restart policy).
+fn supervisor() -> Option<&'static str> {
+    if env::var("LATTICELOG_SUPERVISED").as_deref() == Ok("1") {
+        Some("declared")
+    } else if env_text("INVOCATION_ID").is_some() && cfg!(target_os = "linux") {
+        Some("systemd")
+    } else {
+        None
+    }
 }
 
 /// `latticelog-server service-run --data <dir> [serve options]`: what the Windows service runs (winsvc.rs).
@@ -169,7 +181,10 @@ fn service_run(args: Vec<OsString>) -> io::Result<()> {
             .map(PathBuf::from)
             .or_else(|| env::var_os("LATTICELOG_DATA").map(PathBuf::from))
             .ok_or_else(|| io::Error::other("service-run needs --data <dir>"))?;
-        server::winsvc::dispatch(data, Box::new(move || serve(args.into_iter())))
+        server::winsvc::dispatch(
+            data,
+            Box::new(move || serve(args.into_iter(), Some("windows-service"))),
+        )
     }
     #[cfg(not(windows))]
     {
@@ -181,7 +196,10 @@ fn service_run(args: Vec<OsString>) -> io::Result<()> {
     }
 }
 
-fn serve(mut args: impl Iterator<Item = OsString>) -> io::Result<()> {
+fn serve(
+    mut args: impl Iterator<Item = OsString>,
+    supervisor: Option<&'static str>,
+) -> io::Result<()> {
     let mut data = env::var_os("LATTICELOG_DATA").map(PathBuf::from);
     let mut config_path = env_path("LATTICELOG_CONFIG");
     let mut tokens = env_path("LATTICELOG_TOKENS");
@@ -204,7 +222,8 @@ fn serve(mut args: impl Iterator<Item = OsString>) -> io::Result<()> {
     let mut tier_storage = env_text("LATTICELOG_TIER_STORAGE");
     let mut tier_cache_mb: Option<u64> =
         env_text("LATTICELOG_TIER_CACHE_MB").and_then(|text| text.parse().ok());
-    let mut replica = env::var("LATTICELOG_REPLICATE_TO").ok();
+    let mut replica = env_text("LATTICELOG_REPLICATE_TO");
+    let mut ack_timeout = None;
     let mut witness = env_text("LATTICELOG_WITNESS");
     let mut readers = None;
     let mut options = RunOptions {
@@ -248,7 +267,7 @@ fn serve(mut args: impl Iterator<Item = OsString>) -> io::Result<()> {
             Some("--auto-failover") => options.auto_failover = true,
             Some("--lease-ttl") => options.lease_ttl = duration(&string_arg(&mut args)?)?,
             Some("--replicated-ack-timeout") => {
-                options.replicated_ack_timeout = duration(&string_arg(&mut args)?)?
+                ack_timeout = Some(duration(&string_arg(&mut args)?)?)
             }
             Some("--metrics-anonymous") => options.metrics_anonymous = true,
             Some("--allow-insecure-http") => options.allow_insecure_http = true,
@@ -265,8 +284,55 @@ fn serve(mut args: impl Iterator<Item = OsString>) -> io::Result<()> {
         ))
     })?;
     // The configuration file fills what the command line and the environment left unset.
-    let file =
-        config::load(&config_path.unwrap_or_else(|| data.join(config::FILE)))?.unwrap_or_default();
+    let config_path = config_path.unwrap_or_else(|| data.join(config::FILE));
+    let file = config::load(&config_path)?.unwrap_or_default();
+    // What the console cannot change while it is set here (server_config.rs).
+    let overridden: std::collections::BTreeSet<String> = [
+        ("backup_dir", backup.is_some()),
+        ("archive_dir", archive.is_some()),
+        ("remote_backup", remote_backup.is_some()),
+        ("tier_storage", tier_storage.is_some()),
+        ("tier_cache_mb", tier_cache_mb.is_some()),
+        ("s3_endpoint", env_text("LATTICELOG_S3_ENDPOINT").is_some()),
+        (
+            "s3_region",
+            env_text("LATTICELOG_S3_REGION").is_some() || env_text("AWS_REGION").is_some(),
+        ),
+        (
+            "s3_path_style",
+            env_text("LATTICELOG_S3_PATH_STYLE").is_some(),
+        ),
+        ("replicate_to", replica.is_some()),
+        ("replica", options.replica),
+        ("replicated_ack_timeout", ack_timeout.is_some()),
+    ]
+    .into_iter()
+    .filter(|(_, set)| *set)
+    .map(|(key, _)| key.to_owned())
+    .collect();
+    // The file's S3 service settings become the environment the S3 client reads, unless it is set; then the secret
+    // store fills the secrets the environment does not give. Before any server thread starts (on Windows, the service
+    // thread runs this while the main thread waits in the service dispatcher).
+    if let Some(s3) = &file.s3 {
+        for (name, value) in [
+            ("LATTICELOG_S3_ENDPOINT", s3.endpoint.clone()),
+            ("LATTICELOG_S3_REGION", s3.region.clone()),
+            (
+                "LATTICELOG_S3_PATH_STYLE",
+                s3.path_style
+                    .map(|on| if on { "1" } else { "0" }.to_owned()),
+            ),
+        ] {
+            if let Some(value) = value
+                && env_text(name).is_none()
+                && (name != "LATTICELOG_S3_REGION" || env_text("AWS_REGION").is_none())
+            {
+                // SAFETY: see above.
+                unsafe { env::set_var(name, value) };
+            }
+        }
+    }
+    server::secrets::load(&data)?;
     let at = |path: PathBuf| config::resolve(&data, &path);
     let tokens = tokens.or(file.tokens.clone().map(at));
     let listener = listener
@@ -286,6 +352,51 @@ fn serve(mut args: impl Iterator<Item = OsString>) -> io::Result<()> {
     options.metrics_anonymous |= file.metrics_anonymous.unwrap_or(false);
     options.allow_insecure_http |= file.allow_insecure_http.unwrap_or(false);
     options.readers = readers.or(file.max_readers).unwrap_or(options.readers);
+    options.replica |= file.replica.unwrap_or(false);
+    let replica = replica.or(file.replicate_to.clone());
+    if replica.is_some() && options.replica {
+        return Err(io::Error::other(
+            "a server replicates to a replica (--replicate-to, replicate_to) or is one (--replica, replica), not both",
+        ));
+    }
+    if let Some(timeout) = ack_timeout.or(match &file.replicated_ack_timeout {
+        Some(text) => Some(config::duration(text).ok_or_else(|| {
+            io::Error::other("replicated_ack_timeout is a duration such as 10s, 500ms or 2m")
+        })?),
+        None => None,
+    }) {
+        options.replicated_ack_timeout = timeout;
+    }
+    let running = server::server_config::Managed {
+        backup_dir: options
+            .backup_dir
+            .as_ref()
+            .map(|path| path.display().to_string()),
+        archive_dir: options
+            .archive_dir
+            .as_ref()
+            .map(|path| path.display().to_string()),
+        remote_backup: options.remote_backup.clone(),
+        tier_storage: options.tier_storage.clone(),
+        tier_cache_mb: Some(options.tier_cache_mb),
+        s3_endpoint: env_text("LATTICELOG_S3_ENDPOINT"),
+        s3_region: env_text("LATTICELOG_S3_REGION").or_else(|| env_text("AWS_REGION")),
+        s3_path_style: match env_text("LATTICELOG_S3_PATH_STYLE").as_deref() {
+            Some("1" | "true") => Some(true),
+            Some("0" | "false") => Some(false),
+            _ => None,
+        },
+        replicate_to: replica.clone(),
+        replica: Some(options.replica),
+        replicated_ack_timeout: Some(format!("{}ms", options.replicated_ack_timeout.as_millis())),
+    }
+    .effect(&data);
+    options.config = Some(server::server_config::Context {
+        path: config_path,
+        running,
+        overridden,
+        supervisor,
+    });
     let (listen, https) = address(&listener)?;
     let file_tls = file.tls.clone().unwrap_or_default();
     let parse = |text: String| {
@@ -373,7 +484,13 @@ fn serve(mut args: impl Iterator<Item = OsString>) -> io::Result<()> {
             .ok_or_else(|| io::Error::other("LATTICELOG_REPLICA_TOKEN is required"))?;
         options.replica_target = Some((target, token));
     }
-    server::run_with_file(options)
+    let result = server::run_with_file(options);
+    if server::server_config::restart_requested() {
+        // The service manager starts the server again with the new configuration.
+        eprintln!("stopped for a restart from the console");
+        std::process::exit(server::server_config::RESTART_EXIT_CODE);
+    }
+    result
 }
 
 fn env_text(name: &str) -> Option<String> {
@@ -418,20 +535,7 @@ fn secrets_from_files() -> io::Result<()> {
 
 /// `10s`, `500ms` or `2m`.
 fn duration(text: &str) -> io::Result<std::time::Duration> {
-    let (number, unit) = text
-        .find(|c: char| !c.is_ascii_digit())
-        .map_or((text, "s"), |at| text.split_at(at));
-    let value: u64 = number.parse().map_err(|_| input())?;
-    let millis = match unit {
-        "ms" => value,
-        "s" => value * 1000,
-        "m" => value * 60_000,
-        _ => return Err(input()),
-    };
-    if millis == 0 {
-        return Err(input());
-    }
-    Ok(std::time::Duration::from_millis(millis))
+    config::duration(text).ok_or_else(input)
 }
 
 fn key_file_env() -> Option<PathBuf> {

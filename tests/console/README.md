@@ -15,13 +15,17 @@ The tests cover:
 - the event detail, which carries the incident trace id;
 - the Overview and Storage tabs;
 - the Access tab: allowing a network, creating a key that is shown once, revoking it and removing the network.
+- the server console's Configuration page (`server-config.spec.mjs`), against a throwaway `latticelog-server` that
+  the spec starts under a small supervisor (it starts the server again when it exits with code 75, as a service
+  manager would): a refused folder marked on its field, saving S3 copies with their keys (which must not appear in
+  `server.toml`), restarting from the page, and the page in Spanish. `LATTICELOG_SERVER_BIN` names the server to test.
 
 CI runs them in the `console` job of `.github/workflows/ci.yml`.
 
 To run them locally:
 
 ```sh
-cargo build --release --features server-pilot --bin latticelog --manifest-path tools/llog-scan-rust/Cargo.toml
+cargo build --release --features server-pilot --bin latticelog --bin latticelog-server --manifest-path tools/llog-scan-rust/Cargo.toml
 cd tests/console
 npm ci
 npx playwright install chromium

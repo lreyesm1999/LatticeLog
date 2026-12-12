@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+### Server configuration from the console
+
+- **Admin → Configuration** sets what `latticelog-server` reads at start: backup and archive folders, S3 remote
+  copies and storage tiers (target, endpoint, region, addressing, keys) and replication (primary with its replica's
+  address and token, or replica; the replicated acknowledgement wait). Each change is checked as the next start would
+  check it, written to `server.toml` atomically (the previous version kept as `server.toml.previous`) and audited
+  (`server.config.update`). API: `GET`/`PUT /v1/admin/server-config`, administrators of every namespace only.
+- **Secret store** (ADR-0018): S3 keys and the replica token set from the console never go in `server.toml`. They
+  are kept in `secrets/` of the data folder, encrypted with DPAPI for the machine on Windows in a folder only SYSTEM,
+  Administrators and the server's account can open, and as owner-only files (0600) elsewhere. Write-only: never shown
+  again. The environment and `*_FILE` still win.
+- **Restart from the console** (`POST /v1/admin/server-config/restart`) where a service manager starts the server
+  again: the Windows service, a systemd unit, or a container that sets `LATTICELOG_SUPERVISED=1` (the Compose files
+  now do). The server exits with code 75 after a clean stop.
+- `server.toml` gains `replicate_to`, `replica`, `replicated_ack_timeout` and an `[s3]` table (`endpoint`, `region`,
+  `path_style`).
+- The Windows installer's wizard now points to Admin → Configuration for backups, S3 and replication.
+
 ### Windows installer for the server
 
 - **`latticelog-server-win-x64.msi`**: installs the central server as a Windows service with a setup wizard

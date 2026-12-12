@@ -52,7 +52,6 @@ I18N.add({
   "Audit events were dropped": "Se descartaron eventos de auditoría",
   "Back up {ns}": "Hacer backup de {ns}",
   "Backup and recovery": "Backup y recuperación",
-  "Backup directory": "Directorio de backups",
   "Backup taken, upload failed": "Backup hecho, la subida falló",
   "Backups and archives are written unencrypted": "Los backups y archivos se escriben sin cifrar",
   "Backups are not configured": "Los backups no están configurados",
@@ -204,14 +203,12 @@ I18N.add({
   "Records for unknown namespaces are refused": "Se rechazan los registros para namespaces desconocidos",
   "Refused": "Rechazado",
   "Remote": "Remota",
-  "Remote backup target": "Destino de los backups remotos",
   "Remote copy present: {n} files with their sizes": "Copia remota presente: {n} archivos con sus tamaños",
   "Remove sealed segments older than": "Eliminar segmentos sellados más antiguos que",
   "Remove the oldest sealed segments above (MB)": "Eliminar los segmentos sellados más antiguos por encima de (MB)",
   "Remove {value}": "Quitar {value}",
   "Replace them with tokens that expire": "Sustitúyelos por tokens que caduquen",
   "Replace {id}": "Sustituir {id}",
-  "Replicated acknowledgement timeout": "Tiempo de espera de la confirmación replicada",
   "Restore steps": "Pasos de la restauración",
   "Reused from the previous backup": "Reutilizado del backup anterior",
   "Review": "Revisión",
@@ -237,6 +234,8 @@ I18N.add({
   "Sends records to one namespace; nothing else": "Envía registros a un namespace; nada más",
   "Serve over HTTPS": "Sirve por HTTPS",
   "Set only at startup": "Solo se fijan al iniciar",
+  "Backup folders, S3 and replication are set on the Configuration page.": "Las carpetas de backup, S3 y la replicación se configuran en la página Configuración.",
+  "Open the configuration": "Abrir la configuración",
   "Setting": "Ajuste",
   "Shared with the previous backup, not copied again": "Compartido con el backup anterior, no se vuelve a copiar",
   "Shorten the description.": "Acorta la descripción.",
@@ -1134,8 +1133,7 @@ function securityBadge() {
 const STARTUP_ONLY = [
   ["--data", tx("Data directory")], ["--tokens", tx("Tokens file")], ["--listen", tx("Listen address")],
   ["--cert", tx("TLS certificate (PKCS#12; password in LATTICELOG_CERT_PASSWORD)")], ["--allow-insecure-http", tx("Plain HTTP on a remote listener")],
-  ["--backup-dir", tx("Backup directory")], ["--archive-dir", tx("Archive directory")], ["--encryption-key-file", tx("Encryption key file")],
-  ["--remote-backup", tx("Remote backup target")], ["--replicate-to / --replica", tx("Replication")], ["--replicated-ack-timeout", tx("Replicated acknowledgement timeout")],
+  ["--encryption-key-file", tx("Encryption key file")],
   ["--metrics-anonymous", tx("Anonymous access to /metrics")],
 ];
 
@@ -1230,6 +1228,7 @@ async function renderSecurity() {
       fine.length ? ui.fold(txn("{n} control in order", "{n} controls in order", fine.length, { n: num(fine.length) }), controlsTable(fine, false)) : null) },
     { key: "settings", label: tx("Settings"), render: () => settingsPanel(settings) },
     { key: "startup", label: tx("Startup options"), render: () => ui.panel(tx("Set only at startup"), { note: tx("Not editable here: change the command line or environment and restart") },
+      h("p", { class: "muted" }, tx("Backup folders, S3 and replication are set on the Configuration page."), " ", ui.link("configuration", "", tx("Open the configuration"))),
       ui.kv(STARTUP_ONLY.map(([flag, what]) => [what, codeText(flag)]))) },
   ] }));
 }

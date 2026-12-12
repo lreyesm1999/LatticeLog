@@ -2,7 +2,9 @@
 //!
 //! Every key is optional and has the same meaning as the command-line option of the same name; the command line and
 //! the environment win over the file. Paths are relative to the data folder. Secrets never go in this file: a PFX
-//! password or S3 keys come from the environment or from files named by `*_FILE` variables.
+//! password, S3 keys or the replica token come from the environment, from files named by `*_FILE` variables, or
+//! from the server's own secret store (`secrets.rs`, ADR-0018). The console's Configuration page rewrites the keys
+//! it manages (`server_config.rs`) and keeps the others.
 //!
 //! ```toml
 //! listen = "https://0.0.0.0:7400"
@@ -52,12 +54,39 @@ pub struct FileConfig {
     pub tier_cache_mb: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote_backup: Option<String>,
+    /// Where `remote_backup` and `tier_storage` live (the keys are secrets, never here).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub s3: Option<S3Config>,
+    /// Sends every namespace to this replica (`--replicate-to`); its token is a secret.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replicate_to: Option<String>,
+    /// Receives replication from a primary (`--replica`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replica: Option<bool>,
+    /// How long `LatticeLog-Ack: replicated` waits for the replica (`--replicated-ack-timeout`, such as `10s`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replicated_ack_timeout: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metrics_anonymous: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_insecure_http: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_readers: Option<usize>,
+}
+
+/// The S3-compatible service of `remote_backup` and `tier_storage`: what `LATTICELOG_S3_ENDPOINT`,
+/// `LATTICELOG_S3_REGION` and `LATTICELOG_S3_PATH_STYLE` say, which win over it.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct S3Config {
+    /// `https://host[:port]`; AWS when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region: Option<String>,
+    /// Path-style addressing (`https://host/bucket/key`); the default for any endpoint but AWS.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path_style: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -139,6 +168,16 @@ impl FileConfig {
         {
             return fail("max_readers must be between 1 and 64");
         }
+        if self.replica == Some(true) && self.replicate_to.is_some() {
+            return fail(
+                "a server is a primary (replicate_to) or a replica (replica = true), not both",
+            );
+        }
+        if let Some(text) = &self.replicated_ack_timeout
+            && duration(text).is_none()
+        {
+            return fail("replicated_ack_timeout is a duration such as 10s, 500ms or 2m");
+        }
         if let Some(tls) = &self.tls {
             match tls.mode {
                 TlsMode::Pem if tls.cert.is_none() || tls.key.is_none() => {
@@ -160,6 +199,70 @@ impl FileConfig {
     pub fn to_toml(&self) -> io::Result<String> {
         toml::to_string(self).map_err(io::Error::other)
     }
+}
+
+/// `10s`, `500ms` or `2m` (a number alone is seconds); `None` for zero or anything else.
+pub fn duration(text: &str) -> Option<std::time::Duration> {
+    let (number, unit) = text
+        .find(|c: char| !c.is_ascii_digit())
+        .map_or((text, "s"), |at| text.split_at(at));
+    let value: u64 = number.parse().ok()?;
+    let millis = match unit {
+        "ms" => value,
+        "s" => value.checked_mul(1000)?,
+        "m" => value.checked_mul(60_000)?,
+        _ => return None,
+    };
+    (millis > 0).then(|| std::time::Duration::from_millis(millis))
+}
+
+/// Replaces `path` with `bytes` so that a reader sees the old file or the new one, never a part: a temporary file
+/// next to it, flushed, then renamed over it. `private` makes the file readable by its owner only (Unix; on Windows
+/// the folder's permissions apply).
+pub fn write_atomic(path: &Path, bytes: &[u8], private: bool) -> io::Result<()> {
+    use std::io::Write;
+    let dir = path
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let name = path
+        .file_name()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "not a file path"))?;
+    let mut suffix = [0u8; 6];
+    getrandom::fill(&mut suffix).map_err(|error| io::Error::other(error.to_string()))?;
+    let temporary = dir.join(format!(
+        ".{}.{}.tmp",
+        name.to_string_lossy(),
+        suffix
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    ));
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    if private {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    #[cfg(not(unix))]
+    let _ = private;
+    let result = (|| {
+        let mut file = options.open(&temporary)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&temporary, path)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result?;
+    #[cfg(unix)]
+    if let Ok(dir) = fs::File::open(dir) {
+        let _ = dir.sync_all();
+    }
+    Ok(())
 }
 
 /// A path of the file, relative to the data folder unless absolute.
@@ -191,5 +294,42 @@ mod tests {
             toml::from_str::<FileConfig>(&config.to_toml().unwrap()).unwrap(),
             config
         );
+        let both: FileConfig =
+            toml::from_str("replicate_to = \"https://replica:7400\"\nreplica = true").unwrap();
+        assert!(both.check().is_err());
+        let slow: FileConfig = toml::from_str("replicated_ack_timeout = \"ten\"").unwrap();
+        assert!(slow.check().is_err());
+        assert!(toml::from_str::<FileConfig>("[s3]\nsecret_key = \"x\"").is_err());
+    }
+
+    #[test]
+    fn durations_and_atomic_writes() {
+        use std::time::Duration;
+        assert_eq!(duration("10s"), Some(Duration::from_secs(10)));
+        assert_eq!(duration("500ms"), Some(Duration::from_millis(500)));
+        assert_eq!(duration("2m"), Some(Duration::from_secs(120)));
+        assert_eq!(duration("7"), Some(Duration::from_secs(7)));
+        assert_eq!(duration("0s"), None);
+        assert_eq!(duration("1h"), None);
+        let dir = std::env::temp_dir().join(format!("llog-atomic-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("server.toml");
+        write_atomic(&path, b"one", true).unwrap();
+        write_atomic(&path, b"two", true).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"two");
+        assert_eq!(
+            fs::read_dir(&dir).unwrap().count(),
+            1,
+            "no temporary file is left"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

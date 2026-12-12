@@ -119,18 +119,28 @@ impl Connected<IncomingStream<'_, Transport>> for Peer {
     }
 }
 
-/// A stop asked for from outside the process's signals: the Windows service control manager's Stop and Shutdown.
+/// A stop asked for from outside the process's signals: the Windows service control manager's Stop and Shutdown,
+/// or a restart from the console (`server_config`).
 static STOP: tokio::sync::Notify = tokio::sync::Notify::const_new();
 
 /// Asks a running server to stop as on Ctrl+C. A request made before the server waits for it is kept.
-#[cfg_attr(not(windows), allow(dead_code))]
 pub fn request_stop() {
     STOP.notify_one();
 }
 
 pub async fn shutdown(stdin: bool) {
     if stdin {
-        let _ = tokio::task::spawn_blocking(|| io::stdin().read_line(&mut String::new())).await;
+        // A thread of its own, not a blocking task: the runtime would wait for the read when it shuts down after a
+        // stop request.
+        let (closed, stdin_closed) = tokio::sync::oneshot::channel::<()>();
+        std::thread::spawn(move || {
+            let _ = io::stdin().read_line(&mut String::new());
+            let _ = closed.send(());
+        });
+        tokio::select! {
+            _ = stdin_closed => {},
+            _ = STOP.notified() => {},
+        }
         return;
     }
     #[cfg(unix)]
