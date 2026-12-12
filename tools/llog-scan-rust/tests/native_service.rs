@@ -10,8 +10,14 @@ use std::{
 };
 
 /// A config folder, a data folder and a root holding one store, with the service stopped on drop.
+///
+/// Tests run in parallel threads, so a test that starts the service gives it a port of its own
+/// ([`Fixture::start`]): on the default port, one test's service listening on every interface (remote access)
+/// and another's on loopback can both bind 7462 on macOS, whose SO_REUSEADDR lets a specific address share a
+/// port with the wildcard; loopback clients then reach the other test's service and its token is refused.
 struct Fixture {
     root: PathBuf,
+    port: u16,
 }
 
 impl Fixture {
@@ -33,7 +39,10 @@ impl Fixture {
         for dir in ["config", "data", "logs/orders/segments"] {
             fs::create_dir_all(root.join(dir)).unwrap();
         }
-        let fixture = Self { root };
+        let fixture = Self {
+            root,
+            port: free_port(),
+        };
         let store = fixture.root.join("logs/orders");
         fs::remove_dir_all(&store).unwrap();
         assert!(
@@ -80,6 +89,16 @@ impl Fixture {
 
     fn endpoint(&self) -> PathBuf {
         self.root.join("data/service/service.json")
+    }
+
+    /// Starts the service on this fixture's own port, before any command would start it on the default one.
+    fn start(&self) -> String {
+        let started = self.ok(&["service", "start", "--port", &self.port.to_string()]);
+        assert!(
+            started.starts_with("LatticeLog service running"),
+            "a service was already running: {started}"
+        );
+        started
     }
 }
 
@@ -214,11 +233,7 @@ fn shim_starts_the_service_and_keeps_its_session_across_a_restart() {
 fn a_second_service_refuses_to_start_and_no_service_serves_in_process() {
     let fixture = Fixture::new();
     fixture.ok(&["roots", "add", fixture.root.join("logs").to_str().unwrap()]);
-    assert!(
-        fixture
-            .ok(&["service", "start"])
-            .contains("LatticeLog service running")
-    );
+    assert!(fixture.start().contains("LatticeLog service running"));
     let second = fixture.run(&["service", "run", "--port", "0"]);
     assert_eq!(second.status.code(), Some(6));
     assert!(String::from_utf8_lossy(&second.stderr).contains("already runs"));
@@ -282,6 +297,7 @@ fn get(
 fn the_service_serves_the_web_console_and_its_read_api() {
     let fixture = Fixture::new();
     fixture.ok(&["roots", "add", fixture.root.join("logs").to_str().unwrap()]);
+    fixture.start();
     let link = fixture.ok(&["ui", "--no-open"]);
     let endpoint: Value = serde_json::from_slice(&fs::read(fixture.endpoint()).unwrap()).unwrap();
     let (port, token) = (
@@ -522,6 +538,8 @@ fn other_machines_need_the_allowlist_tls_and_a_key() {
     };
     let fixture = Fixture::new();
     fixture.ok(&["roots", "add", fixture.root.join("logs").to_str().unwrap()]);
+    // Remote access listens on every interface of the service's port: a port no other test uses.
+    fixture.start();
     let access: Value = serde_json::from_str(&fixture.ok(&["access", "--format", "json"])).unwrap();
     assert_eq!(access["access"]["listening"]["remote"], false, "{access}");
     let endpoint: Value = serde_json::from_slice(&fs::read(fixture.endpoint()).unwrap()).unwrap();
