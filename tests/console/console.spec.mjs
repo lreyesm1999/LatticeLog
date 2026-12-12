@@ -77,6 +77,21 @@ test("Access allows an address and creates a key that is shown once, then both a
   await expect(view).toContainText("Only this machine can connect");
 });
 
+test.describe("in Spanish", () => {
+  test.use({ locale: "es-ES" });
+
+  test("Access is shown in Spanish, its copy buttons included", async ({ page }) => {
+    await page.goto(state.url);
+    await page.locator("#tabs").getByRole("button", { name: "Acceso" }).click();
+    const view = page.locator("#view-access");
+    await expect(view).toContainText("Solo esta máquina puede conectarse");
+    await expect(view.getByRole("heading", { name: "Claves de acceso" })).toBeVisible();
+    await expect(view.getByRole("button", { name: "Crear clave" })).toBeVisible();
+    await expect(view.getByRole("button", { name: "Copiar" }).first()).toBeVisible();
+    await expect(view).not.toContainText("Only this machine can connect");
+  });
+});
+
 test("Overview and Storage show the store's numbers", async ({ page }) => {
   await page.goto(state.url);
   await page.locator("#tabs").getByRole("button", { name: "Overview" }).click();
