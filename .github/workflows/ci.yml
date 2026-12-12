@@ -33,7 +33,7 @@ jobs:
       - name: Rust build cache (dependencies; saved from main only)
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' || github.head_ref == 'ci/faster-builds' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: tools/llog-scan-rust
       - name: Code style (rustfmt)
         run: cargo fmt --check --manifest-path "$CRATE"
@@ -74,7 +74,7 @@ jobs:
       - name: Rust build cache (dependencies; saved from main only)
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' || github.head_ref == 'ci/faster-builds' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: tools/llog-scan-rust
           key: ${{ matrix.os || 'default' }}
       - name: S3-compatible storage for the remote backup tests (SeaweedFS 4.57, SigV4 enforced; Linux x64 only)
@@ -135,7 +135,7 @@ jobs:
       - name: Rust build cache (dependencies; saved from main only)
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' || github.head_ref == 'ci/faster-builds' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: tools/llog-scan-rust
           key: ${{ matrix.os || 'default' }}
       - name: Build the previous release's server
@@ -168,7 +168,7 @@ jobs:
       - name: Rust build cache (dependencies; saved from main only)
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' || github.head_ref == 'ci/faster-builds' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: sdks/rust
           key: ${{ matrix.os }}
       - run: cargo fmt --check
@@ -264,14 +264,14 @@ jobs:
       - name: Rust build cache (dependencies; saved from main only)
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' || github.head_ref == 'ci/faster-builds' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: tools/llog-scan-rust
           key: ${{ matrix.os || 'default' }}
       - name: Rust build cache (dependencies; saved from main only)
         if: runner.os == 'Windows'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' || github.head_ref == 'ci/faster-builds' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: tools/llog-scan-rust
           key: native-shipped-profile
       - name: Release build (Windows; the shipped profile, as the release builds it)
@@ -328,7 +328,7 @@ jobs:
       - name: Rust build cache (dependencies; saved from main only)
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' || github.head_ref == 'ci/faster-builds' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: tools/llog-scan-rust
           key: ${{ matrix.os || 'default' }}
       - name: Build the CLI
@@ -399,7 +399,7 @@ jobs:
       - name: Rust build cache (dependencies; saved from main only)
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' || github.head_ref == 'ci/faster-builds' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: tools/llog-scan-rust
           key: ${{ matrix.os }}
       - name: Build
@@ -428,7 +428,7 @@ jobs:
       - name: Rust build cache (dependencies; saved from main only)
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' || github.head_ref == 'ci/faster-builds' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: tools/llog-scan-rust
           key: ${{ matrix.os || 'default' }}
       - name: Write a store and take a verified hot backup of it
@@ -461,7 +461,7 @@ jobs:
       - name: Rust build cache (dependencies; saved from main only)
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' || github.head_ref == 'ci/faster-builds' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: tools/llog-scan-rust
           key: ${{ matrix.os || 'default' }}
       - uses: actions/download-artifact@v8
@@ -494,7 +494,7 @@ jobs:
       - name: Rust build cache (dependencies; saved from main only)
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' || github.head_ref == 'ci/faster-builds' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-bin: true
           cache-targets: false
           key: tools
