@@ -223,9 +223,16 @@ mod tests {
         [3, 1, 1, 10, 0, 0, 0, 2, 0, 0, 0]
     }
 
+    /// A fresh key for each test: no key is written in the source.
+    fn random_key() -> [u8; 32] {
+        let mut key = [0; 32];
+        getrandom::fill(&mut key).unwrap();
+        key
+    }
+
     #[test]
     fn a_sealed_frame_opens_only_unchanged_and_with_its_key() {
-        let sealer = Sealer::new([7; 8], [9; 32]);
+        let sealer = Sealer::new([7; 8], random_key());
         let sealed = sealer.seal_frame(&fields(), b"0123456789").unwrap();
         assert_eq!(sealed.len(), 10 + crate::ENCRYPTION_OVERHEAD);
         assert!(
@@ -259,7 +266,7 @@ mod tests {
 
     #[test]
     fn sealed_files_name_their_purpose() {
-        let sealer = Sealer::new([8; 8], [10; 32]);
+        let sealer = Sealer::new([8; 8], random_key());
         let sealed = sealer.seal_file("block-index", b"index body").unwrap();
         assert!(is_sealed_file(&sealed));
         assert_eq!(open_file("block-index", &sealed).unwrap(), b"index body");

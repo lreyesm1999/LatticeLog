@@ -32,9 +32,10 @@ use super::auth::ADMIN;
 use super::store::tier::{self, Remote};
 use super::{ApiError, ApiResult, Server, control, now_nanos, remote, store, time_text};
 
-/// A crash on purpose after a step of the lifecycle, for the interruption tests (debug builds only).
+/// A crash on purpose after a step of the lifecycle, for the interruption tests. Release builds keep it, because the
+/// tests run on them too. Whoever sets a server's environment can stop it anyway.
 fn crash_point(phase: &str) {
-    if cfg!(debug_assertions) && std::env::var("LATTICELOG_TIER_CRASH").as_deref() == Ok(phase) {
+    if std::env::var("LATTICELOG_TIER_CRASH").as_deref() == Ok(phase) {
         // Exits at once, without unwinding or flushing anything of the server's: what a crash or a power cut
         // leaves (data written to files is kept, as the operating system keeps it). Not `abort()`: a core dump can
         // stall on systems that pipe them to a crash handler.
