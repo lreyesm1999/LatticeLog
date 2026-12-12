@@ -770,10 +770,9 @@ fn file_bytes(content: &str, utf16: bool) -> Vec<u8> {
 /// Every file the plan writes exists with exactly the bytes it would write (false for a plan without files).
 fn files_match(plan: &Plan) -> bool {
     !plan.write.is_empty()
-        && plan
-            .write
-            .iter()
-            .all(|(path, content, utf16)| fs::read(path).is_ok_and(|bytes| bytes == file_bytes(content, *utf16)))
+        && plan.write.iter().all(|(path, content, utf16)| {
+            fs::read(path).is_ok_and(|bytes| bytes == file_bytes(content, *utf16))
+        })
 }
 
 #[cfg(test)]
@@ -914,14 +913,21 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("llog-reg-current-{}", std::process::id()));
         let task = dir.join("task.xml");
         let mut plan = Plan::new("task", "test".into());
-        plan.write.push((task.clone(), "<Task>é</Task>".into(), true));
+        plan.write
+            .push((task.clone(), "<Task>é</Task>".into(), true));
         assert!(!files_match(&plan), "nothing written yet");
         let reg = Registration::with(recorder(0).0, "windows", r"C:\x\latticelog.exe", None);
         reg.apply(&plan).unwrap();
-        assert!(files_match(&plan), "same content, UTF-16 with its byte-order mark");
+        assert!(
+            files_match(&plan),
+            "same content, UTF-16 with its byte-order mark"
+        );
         plan.write[0].1 = "<Task>other</Task>".into();
         assert!(!files_match(&plan), "changed content");
-        assert!(!files_match(&Plan::new("run-key", "test".into())), "a plan without files is never current");
+        assert!(
+            !files_match(&Plan::new("run-key", "test".into())),
+            "a plan without files is never current"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }
