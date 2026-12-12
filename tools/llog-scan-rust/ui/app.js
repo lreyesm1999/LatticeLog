@@ -1904,48 +1904,44 @@ async function renderAccess(load = true) {
   const l = a.listening || {};
   const on = l.remote === true;
   root.replaceChildren(h("div", { class: "adm-page" },
-    accessHead(on),
-    accessStats(a, on),
+    accessHead(a, on),
     l.error ? ui.notice("bad", tx("The service could not listen for other machines"), l.error) : null,
-    on ? ui.notice("info", tx("Firewall"), tx("Your firewall must also let other machines reach this port; on Windows it may ask once.")) : null,
-    h("div", { class: "adm-cols-2" }, accessAllowPanel(a), accessKeysPanel(a)),
-    h("div", { class: "adm-cols-2" }, accessCertificatePanel(a), accessConnectPanel(a))));
+    ui.tabs({ id: "access", tabs: [
+      { key: "allow", label: tx("Addresses"), count: (a.allow || []).length, render: () => accessAllowTab(a) },
+      { key: "keys", label: tx("Keys"), count: (a.keys || []).length, render: () => accessKeysTab(a) },
+      { key: "certificate", label: tx("Certificate"), tone: a.certificate?.error ? "bad" : "", count: a.certificate?.error ? 1 : 0, render: () => accessCertificateTab(a) },
+      { key: "connect", label: tx("Connect"), render: () => accessConnectTab(a) },
+    ] })));
 }
 
-function accessHead(on) {
+function accessHead(a, on) {
+  const l = a.listening || {};
   return h("header", { class: "adm-page-head" },
     h("div", { class: "adm-title-row" },
       h("h1", { text: tx("Remote access") }),
       on ? ui.status("ok", tx("On")) : ui.status("off", tx("Off")),
       h("span", { class: "spacer" }),
+      h("span", { class: "muted small mono", text: (l.addresses || []).join(", ") }),
       h("button", { type: "button", class: "ghost icon-btn", title: tx("Refresh"), "aria-label": tx("Refresh"), onclick: () => renderAccess(true) }, ui.icon("refresh"))),
-    h("div", { class: "adm-intro-row" },
-      h("p", { class: "adm-intro", text: on
-        ? tx("Other machines on the allowlist can connect, over HTTPS, with an access key. They can read logs and change nothing.")
-        : tx("Only this machine can connect. Allow an address or a network below to let other machines in.") })));
+    h("p", { class: "adm-intro", text: on
+      ? tx("Other machines on the allowlist can connect, over HTTPS, with an access key. They can read logs and change nothing.")
+      : tx("Only this machine can connect. Allow an address or a network below to let other machines in.") }));
 }
 
-function accessStats(a, on) {
-  const l = a.listening || {};
-  const c = a.certificate || {};
-  const keys = a.keys || [];
-  const used = keys.filter((k) => k.last_used).length;
-  return ui.stats(
-    ui.stat(tx("Listening on"), (l.addresses || []).join(", ") || "–", { sub: tx("This machine (127.0.0.1, ::1) is always allowed, without a key.") }),
-    ui.stat(tx("Allowed addresses"), num((a.allow || []).length), { tone: on ? "ok" : "off", sub: on ? tx("other machines can connect") : tx("no other machine") }),
-    ui.stat(tx("Access keys"), num(keys.length), { sub: keys.length ? tx("{n} used at least once", { n: num(used) }) : tx("none created") }),
-    ui.stat(tx("Certificate"), c.not_after ? fmtDate(new Date(toMs(c.not_after))) : "–", { sub: c.kind === "custom" ? tx("your own, valid until") : tx("self-signed, valid until") }));
+/** A one-line form: a labelled input and its button, side by side. */
+function accessAddForm(label, input, button, onsubmit) {
+  return h("form", { class: "access-add", onsubmit }, ui.field(label, input), h("div", {}, button));
 }
 
-function accessAllowPanel(a) {
+function accessAllowTab(a) {
   const input = ui.input({ id: "allow-input", placeholder: tx("192.168.1.20 or 192.168.1.0/24") });
-  const field = ui.field(tx("Address or network to allow"), input, { hint: tx("A single address or a network in CIDR notation (IPv4 or IPv6); 0.0.0.0/0 means any IPv4 address.") });
   const add = (ev) => {
     ev.preventDefault();
     const address = input.value.trim();
     if (address) accessEdit({ kind: "allow", action: "add", address });
   };
-  return ui.panel(tx("Allowed addresses"), { note: tx("Connections from any other address are closed at once.") },
+  return h("div", { class: "access-tab" },
+    h("p", { class: "muted", text: tx("Machines that may connect. Connections from any other address are closed at once.") }),
     ui.table({
       columns: [
         { key: "address", label: tx("Address or network"), cls: "mono", sort: false, render: (entry) => entry },
@@ -1953,14 +1949,15 @@ function accessAllowPanel(a) {
           onclick: () => accessEdit({ kind: "allow", action: "remove", address: entry }) }, tx("Remove")) },
       ],
       rows: a.allow || [],
-      empty: { title: tx("No other machine is allowed"), text: tx("Only this machine can connect.") },
+      empty: { title: tx("No other machine is allowed") },
     }),
-    h("form", { class: "adm-form access-add", onsubmit: add }, field, h("div", {}, h("button", { type: "submit", class: "primary" }, ui.icon("plus"), " ", tx("Allow")))));
+    accessAddForm(tx("Address or network to allow"), input, h("button", { type: "submit", class: "primary" }, tx("Allow")), add),
+    h("p", { class: "muted small", text: tx("A single address or a network in CIDR notation (IPv4 or IPv6); 0.0.0.0/0 means any IPv4 address.") }),
+    (a.listening || {}).remote === true ? h("p", { class: "muted small", text: tx("Your firewall must also let other machines reach this port; on Windows it may ask once.") }) : null);
 }
 
-function accessKeysPanel(a) {
+function accessKeysTab(a) {
   const input = ui.input({ id: "key-name", maxlength: "80", placeholder: tx("Who uses it, e.g. ana-laptop") });
-  const field = ui.field(tx("Name of the new key"), input, { hint: tx("Each person or tool gets its own key, so one can be revoked without the others.") });
   const create = (ev) => {
     ev.preventDefault();
     const name = input.value.trim();
@@ -1976,24 +1973,25 @@ function accessKeysPanel(a) {
     verb: tx("Revoke"),
     run: () => accessEdit({ kind: "revoke_key", id: k.id }),
   });
-  return ui.panel(tx("Access keys"), { note: tx("A key reads logs (console and MCP) from an allowed address; it cannot change anything.") },
+  return h("div", { class: "access-tab" },
+    h("p", { class: "muted", text: tx("One key per person or tool. A key can read logs from an allowed address and change nothing.") }),
     ui.table({
       columns: [
         { key: "name", label: tx("Name"), render: (k) => k.name },
         { key: "hint", label: tx("Key"), cls: "mono", sort: false, render: (k) => k.hint + "…" },
         { key: "created", label: tx("Created"), sort: (k) => k.created || "", render: (k) => ui.time(k.created) },
         { key: "last_used", label: tx("Last used"), sort: (k) => k.last_used || "", render: (k) => (k.last_used
-          ? h("span", {}, ui.time(k.last_used), " ", h("span", { class: "muted", text: tx("from {address}", { address: k.last_address }) }))
+          ? h("span", { title: tx("from {address}", { address: k.last_address }) }, ui.time(k.last_used))
           : h("span", { class: "muted", text: tx("never") })) },
         { key: "actions", label: "", sort: false, num: true, render: (k) => h("button", { type: "button", class: "ghost small", onclick: () => revoke(k) }, tx("Revoke")) },
       ],
       rows: a.keys || [],
-      empty: { title: tx("No keys yet"), text: tx("Create one for each person or tool that reads from another machine.") },
+      empty: { title: tx("No keys yet") },
     }),
-    h("form", { class: "adm-form access-add", onsubmit: create }, field, h("div", {}, h("button", { type: "submit", class: "primary" }, ui.icon("key"), " ", tx("Create key")))));
+    accessAddForm(tx("Name of the new key"), input, h("button", { type: "submit", class: "primary" }, tx("Create key")), create));
 }
 
-function accessCertificatePanel(a) {
+function accessCertificateTab(a) {
   const c = a.certificate || {};
   const download = async () => {
     try {
@@ -2010,24 +2008,21 @@ function accessCertificatePanel(a) {
   const renew = () => ui.confirm({
     title: c.kind === "custom" ? tx("Switch to a self-signed certificate?") : tx("Make a new self-signed certificate?"),
     impact: [tx("Clients that pinned the current fingerprint must update it."), tx("Connections open now keep working until they close.")],
-    verb: c.kind === "custom" ? tx("Switch to self-signed") : tx("Renew self-signed"),
+    verb: c.kind === "custom" ? tx("Switch to self-signed") : tx("Renew"),
     danger: false,
     run: () => accessEdit({ kind: "renew_certificate" }),
   });
-  return ui.panel(tx("Certificate"), { actions: [
-      h("button", { type: "button", class: "ghost small", onclick: download }, tx("Download")),
-      h("button", { type: "button", class: "ghost small", onclick: renew }, c.kind === "custom" ? tx("Switch to self-signed") : tx("Renew")),
-    ] },
-    h("p", { class: "adm-intro", text: c.kind === "custom"
-      ? tx("Your own certificate (from a PFX file). Clients that trust its issuer connect without extra steps.")
-      : tx("A self-signed certificate made by LatticeLog. Clients pin its fingerprint (latticelog mcp --fingerprint) or trust the downloaded file.") }),
+  return h("div", { class: "access-tab" },
     c.error ? ui.notice("bad", tx("Certificate problem"), c.error) : null,
     h("div", { class: "adm-box" }, ui.kv([
       [tx("Kind"), c.kind === "custom" ? tx("Own (PFX)") : tx("Self-signed")],
-      ["SHA-256", h("code", { class: "mono access-fp", text: c.fingerprint || "?" }), c.fingerprint ? ui.copy(c.fingerprint, tx("Copy the fingerprint")) : null],
-      [tx("Names"), h("span", { class: "adm-chips" }, ...(c.names || []).map((n) => h("span", { class: "adm-chip access-name", text: n })))],
       [tx("Valid until"), c.not_after ? fmtDate(new Date(toMs(c.not_after))) : "?"],
+      [tx("Names"), (c.names || []).join(", ")],
+      ["SHA-256", h("code", { class: "mono access-fp", text: c.fingerprint || "?" }), c.fingerprint ? ui.copy(c.fingerprint, tx("Copy the fingerprint")) : null],
     ])),
+    h("div", { class: "access-actions" },
+      h("button", { type: "button", onclick: download }, tx("Download")),
+      h("button", { type: "button", onclick: renew }, c.kind === "custom" ? tx("Switch to self-signed") : tx("Renew"))),
     ui.fold(tx("Use your own certificate (PFX)"), accessPfxForm()));
 }
 
@@ -2051,12 +2046,12 @@ function accessPfxForm() {
     reader.readAsArrayBuffer(picked);
   };
   return h("form", { class: "adm-form", onsubmit: upload },
-    h("div", { class: "adm-field" }, h("span", { class: "access-label", text: tx("PFX or P12 file") }), h("div", { class: "access-file" }, pick, chosen, file)),
+    h("div", { class: "access-file" }, pick, chosen, file),
     ui.field(tx("PFX password"), password, { hint: tx("Used once to read the file; it is not stored.") }),
     h("div", {}, h("button", { type: "submit", class: "primary" }, tx("Use this certificate"))));
 }
 
-function accessConnectPanel(a) {
+function accessConnectTab(a) {
   const urls = a.urls || [];
   const port = a.listening?.port;
   const first = urls[0];
@@ -2065,20 +2060,20 @@ function accessConnectPanel(a) {
   const bridge = JSON.stringify({ mcpServers: { "latticelog-remote": { command: "latticelog", args: ["mcp", "--url", base, "--fingerprint", fp], env: { LATTICELOG_KEY: "<access key>" } } } }, null, 2);
   const http = `claude mcp add --transport http latticelog-remote ${base}/mcp --header "Authorization: Bearer <access key>"`;
   const block = (text) => h("div", { class: "access-snippet" }, h("pre", { class: "adm-pre mono", text }), ui.copy(text));
-  return ui.panel(tx("Connect from another machine"), { note: tx("From an allowed machine, with an access key.") },
-    h("div", { class: "adm-box" }, urls.length
-      ? ui.kv(urls.flatMap((u) => [[tx("Console"), h("code", { class: "mono", text: u.console }), ui.copy(u.console)], ["MCP", h("code", { class: "mono", text: u.mcp }), ui.copy(u.mcp)]]))
-      : ui.kv([[tx("Console"), h("code", { class: "mono", text: tx("https://<this machine>:{port}/ui", { port }) })]])),
-    ui.tabs({ id: "access-connect", tabs: [
-      { key: "bridge", label: tx("Any MCP client (recommended)"), render: () => h("div", { class: "adm-form" },
-        h("p", { class: "muted small", text: tx("Install latticelog on that machine. The bridge pins this certificate, so a self-signed certificate needs no other setup.") }),
-        block(bridge)) },
-      { key: "http", label: tx("Claude Code over HTTP"), render: () => h("div", { class: "adm-form" },
-        h("p", { class: "muted small", text: a.certificate?.kind === "custom"
-          ? tx("Works as is when that machine trusts the certificate's issuer.")
-          : tx("With the self-signed certificate, first point NODE_EXTRA_CA_CERTS to the downloaded certificate on that machine, and connect by a name or address the certificate lists.") }),
-        block(http)) },
-    ] }));
+  const address = (u) => h("div", { class: "access-url" }, h("code", { class: "mono", text: u }), ui.copy(u));
+  return h("div", { class: "access-tab" },
+    h("p", { class: "muted", text: tx("From an allowed machine, with an access key.") }),
+    h("div", { class: "adm-box" }, ui.kv(urls.length
+      ? [[tx("Console"), h("div", { class: "access-urls" }, ...urls.map((u) => address(u.console)))], ["MCP", h("div", { class: "access-urls" }, ...urls.map((u) => address(u.mcp)))]]
+      : [[tx("Console"), h("code", { class: "mono", text: tx("https://<this machine>:{port}/ui", { port }) })]])),
+    ui.fold(tx("Any MCP client (recommended)"),
+      h("p", { class: "muted small", text: tx("Install latticelog on that machine. The bridge pins this certificate, so a self-signed certificate needs no other setup.") }),
+      block(bridge)),
+    ui.fold(tx("Claude Code over HTTP"),
+      h("p", { class: "muted small", text: a.certificate?.kind === "custom"
+        ? tx("Works as is when that machine trusts the certificate's issuer.")
+        : tx("With the self-signed certificate, first point NODE_EXTRA_CA_CERTS to the downloaded certificate on that machine, and connect by a name or address the certificate lists.") }),
+      block(http)));
 }
 
 // ------------------------------------------------------------------ views and events

@@ -62,6 +62,7 @@ test("Access allows an address and creates a key that is shown once, then both a
   await expect(view).toContainText("Other machines on the allowlist can connect");
 
   // The new key is shown once, in a dialog, like the server's tokens.
+  await view.getByRole("tab", { name: /^Keys/ }).click();
   await page.locator("#key-name").fill("console-test");
   await view.getByRole("button", { name: "Create key" }).click();
   const shown = page.getByRole("dialog");
@@ -77,6 +78,7 @@ test("Access allows an address and creates a key that is shown once, then both a
   await expect(confirm).toContainText("Whoever uses it loses access at once.");
   await confirm.getByRole("button", { name: "Revoke" }).click();
   await expect(view).toContainText("No keys yet");
+  await view.getByRole("tab", { name: /^Addresses/ }).click();
   await view.locator("tr", { hasText: "192.0.2.0/24" }).getByRole("button", { name: "Remove" }).click();
   await expect(view).toContainText("Only this machine can connect");
 });
@@ -89,8 +91,10 @@ test.describe("in Spanish", () => {
     await page.locator("#tabs").getByRole("button", { name: "Acceso" }).click();
     const view = page.locator("#view-access");
     await expect(view).toContainText("Solo esta máquina puede conectarse");
-    await expect(view.getByRole("heading", { name: "Claves de acceso" })).toBeVisible();
+    await expect(view.getByRole("button", { name: "Permitir" })).toBeVisible();
+    await view.getByRole("tab", { name: /^Claves/ }).click();
     await expect(view.getByRole("button", { name: "Crear clave" })).toBeVisible();
+    await view.getByRole("tab", { name: /^Certificado/ }).click();
     await expect(view.getByRole("button", { name: "Copiar la huella" })).toBeVisible();
     await view.getByText("Usar tu propio certificado (PFX)").click();
     await expect(view.getByRole("button", { name: "Elegir fichero…" })).toBeVisible();
