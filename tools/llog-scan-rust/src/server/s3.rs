@@ -88,7 +88,16 @@ pub fn authorization(
     headers: &[(&str, &str)],
     payload_sha256: &str,
 ) -> String {
-    authorization_for("s3", credentials, region, method, path, query, headers, payload_sha256)
+    authorization_for(
+        "s3",
+        credentials,
+        region,
+        method,
+        path,
+        query,
+        headers,
+        payload_sha256,
+    )
 }
 
 /// [`authorization`] for another AWS service (`kms`).
@@ -524,7 +533,10 @@ impl Remote {
         if body.len() as u64 != length {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                format!("S3 ranged read of {key}: {} bytes instead of {length}", body.len()),
+                format!(
+                    "S3 ranged read of {key}: {} bytes instead of {length}",
+                    body.len()
+                ),
             ));
         }
         Ok(body)

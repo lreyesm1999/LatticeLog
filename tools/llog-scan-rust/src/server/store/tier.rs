@@ -157,7 +157,10 @@ fn write_atomic(path: &Path, data: &[u8]) -> Result<()> {
         file.sync_all()?;
     }
     fs::rename(&staging, path)?;
-    sync_dir(path.parent().ok_or_else(|| invalid("stub without a directory"))?)
+    sync_dir(
+        path.parent()
+            .ok_or_else(|| invalid("stub without a directory"))?,
+    )
 }
 
 pub fn read_stub(path: &Path) -> Result<Stub> {
@@ -263,7 +266,9 @@ pub fn open_remote(stub_file: &Path, scanner: &mut Scanner) -> Result<Segment> {
         remote: Some(Arc::new(stub.remote.clone())),
     };
     if !recovery::read_catalog_copy(&index.totals, &mut segment.schemas, &mut segment.contexts)? {
-        return Err(invalid("a remote segment needs the catalog copy in its footer"));
+        return Err(invalid(
+            "a remote segment needs the catalog copy in its footer",
+        ));
     }
     for entry in &index.entries {
         segment
@@ -359,7 +364,11 @@ impl Segment {
 
     /// Nanoseconds of its newest record (by record time), from the block directory.
     pub fn newest_time(&self) -> Option<i64> {
-        self.blocks.iter().filter(|block| block.kind == 3).map(|block| block.max).max()
+        self.blocks
+            .iter()
+            .filter(|block| block.kind == 3)
+            .map(|block| block.max)
+            .max()
     }
 
     /// The segment as a local file, downloading it (size and SHA-256 checked) into `segments/.fetch-*` when it is
@@ -374,11 +383,7 @@ impl Segment {
         if remote.cold() {
             return Err(cold_error(self.id, remote));
         }
-        let name = format!(
-            ".fetch-{}-{}",
-            self.id,
-            hex(&super::super::new_key()?[..8])
-        );
+        let name = format!(".fetch-{}-{}", self.id, hex(&super::super::new_key()?[..8]));
         let path = self.path.with_file_name(name);
         let copy = LocalCopy {
             path,
@@ -421,9 +426,16 @@ impl Store {
             .find(|segment| segment.id == id && segment.remote.is_some())
             .cloned()
             .ok_or_else(|| invalid("the segment is no longer in object storage"))?;
-        let mut segment = scan_segment(&old.path, SegmentAccess::Footer, &mut Scanner::default(), None)?;
+        let mut segment = scan_segment(
+            &old.path,
+            SegmentAccess::Footer,
+            &mut Scanner::default(),
+            None,
+        )?;
         if segment.footer_crc != old.footer_crc {
-            return Err(invalid("the downloaded segment differs from the one in object storage"));
+            return Err(invalid(
+                "the downloaded segment differs from the one in object storage",
+            ));
         }
         segment.compacted = old.compacted;
         let segment = Arc::new(segment);

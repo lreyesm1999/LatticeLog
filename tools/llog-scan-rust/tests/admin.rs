@@ -3603,7 +3603,12 @@ impl Server {
     fn orders(&self, ns: &str, filter: &str) -> Vec<u64> {
         let path = format!(
             "/v1/search?ns={ns}&limit=10000&where={}",
-            filter.replace(' ', "%20").replace('\'', "%27").replace('=', "%3D").replace('<', "%3C").replace('>', "%3E")
+            filter
+                .replace(' ', "%20")
+                .replace('\'', "%27")
+                .replace('=', "%3D")
+                .replace('<', "%3C")
+                .replace('>', "%3E")
         );
         let found = self.ok("GET", &path, None);
         let mut orders: Vec<u64> = found["events"]
@@ -3611,7 +3616,14 @@ impl Server {
             .unwrap_or_else(|| panic!("{found}"))
             .iter()
             .map(|event| {
-                event["body"].as_str().unwrap().split(' ').nth(1).unwrap().parse().unwrap()
+                event["body"]
+                    .as_str()
+                    .unwrap()
+                    .split(' ')
+                    .nth(1)
+                    .unwrap()
+                    .parse()
+                    .unwrap()
             })
             .collect();
         orders.sort_unstable();
@@ -3635,11 +3647,14 @@ fn retention_by_record_class_rewrites_segments_and_respects_holds() {
     assert_eq!(send_records(&server, ROOT, ns, 1, 1, &records).0, 200);
     server.stop();
     let server = Server::start(&dir.0);
-    let before: Vec<Value> =
-        server.ok("GET", &format!("/v1/search?ns={ns}&limit=100&where=body%20CONTAINS%20%27order%2015%20%27"), None)["events"]
-            .as_array()
-            .unwrap()
-            .clone();
+    let before: Vec<Value> = server.ok(
+        "GET",
+        &format!("/v1/search?ns={ns}&limit=100&where=body%20CONTAINS%20%27order%2015%20%27"),
+        None,
+    )["events"]
+        .as_array()
+        .unwrap()
+        .clone();
     assert_eq!(before.len(), 1);
 
     // A rule's filter must parse; keep and max_age exclude each other.
@@ -3694,7 +3709,11 @@ fn retention_by_record_class_rewrites_segments_and_respects_holds() {
         ROOT,
         None,
     );
-    assert_eq!((status, error["error"].as_str()), (409, Some("records_held")), "{error}");
+    assert_eq!(
+        (status, error["error"].as_str()),
+        (409, Some("records_held")),
+        "{error}"
+    );
     let (status, _) = server.call(
         "POST",
         &format!("/v1/admin/namespace/delete?ns={ns}&confirm={ns}"),
@@ -3704,14 +3723,29 @@ fn retention_by_record_class_rewrites_segments_and_respects_holds() {
     assert_eq!(status, 409);
     // The active segment is never touched: order 61 is debug and 10 days old too. (The refused erasure above sealed
     // the segment that was active then.)
-    assert_eq!(send_records(&server, ROOT, ns, 1, 61, &[(days_ago(10), 5, "checkout")]).0, 200);
+    assert_eq!(
+        send_records(&server, ROOT, ns, 1, 61, &[(days_ago(10), 5, "checkout")]).0,
+        200
+    );
 
-    let preview = server.ok("POST", &format!("/v1/admin/retention?ns={ns}&dry_run=true"), None);
+    let preview = server.ok(
+        "POST",
+        &format!("/v1/admin/retention?ns={ns}&dry_run=true"),
+        None,
+    );
     // Debug 1-10 except the held order 3 (9), warning 21-30 (10), critical 41-50 (10).
     assert_eq!(preview["records"], 29, "{preview}");
-    assert_eq!(preview["by_rule"], json!({"debug": 9, "warning": 10, "critical": 10}), "{preview}");
+    assert_eq!(
+        preview["by_rule"],
+        json!({"debug": 9, "warning": 10, "critical": 10}),
+        "{preview}"
+    );
     assert_eq!(preview["protected_records"], 1, "{preview}");
-    assert_eq!(server.orders(ns, "TRUE").len(), 61, "a dry run removes nothing");
+    assert_eq!(
+        server.orders(ns, "TRUE").len(),
+        61,
+        "a dry run removes nothing"
+    );
 
     let job = server.ok(
         "POST",
@@ -3735,16 +3769,34 @@ fn retention_by_record_class_rewrites_segments_and_respects_holds() {
         None,
     );
     assert_eq!(after["events"][0]["ref"], before[0]["ref"], "{after}");
-    let reference = before[0]["ref"].as_str().unwrap().replace('/', "%2F").replace(':', "%3A");
-    let (status, event) = server.call("GET", &format!("/v1/events/{reference}?ns={ns}"), ROOT, None);
+    let reference = before[0]["ref"]
+        .as_str()
+        .unwrap()
+        .replace('/', "%2F")
+        .replace(':', "%3A");
+    let (status, event) = server.call(
+        "GET",
+        &format!("/v1/events/{reference}?ns={ns}"),
+        ROOT,
+        None,
+    );
     assert_eq!(status, 200, "{event}");
     // The original segment, with every record, was archived before the rewrite.
-    let log = fs::read_to_string(dir.0.join("archive").join(ns.replace('/', "~")).join("ARCHIVE.jsonl")).unwrap();
+    let log = fs::read_to_string(
+        dir.0
+            .join("archive")
+            .join(ns.replace('/', "~"))
+            .join("ARCHIVE.jsonl"),
+    )
+    .unwrap();
     assert_eq!(log.lines().count(), 1, "{log}");
 
     // History of what was removed, and a second run that reads nothing again.
     let history = server.ok("GET", &format!("/v1/admin/retention/history?ns={ns}"), None);
-    assert_eq!(history["entries"][0]["op"], "segment_rewritten", "{history}");
+    assert_eq!(
+        history["entries"][0]["op"], "segment_rewritten",
+        "{history}"
+    );
     assert_eq!(history["entries"][0]["records_removed"], 29, "{history}");
     let again = server.ok("POST", &format!("/v1/admin/retention?ns={ns}"), None);
     assert_eq!(again["records"], 0, "{again}");
@@ -3764,7 +3816,11 @@ fn retention_by_record_class_rewrites_segments_and_respects_holds() {
         server.stop();
         Server::start(&dir.0)
     };
-    assert_eq!(restarted.orders(ns, "TRUE").len(), 31, "the rewrite survives a restart");
+    assert_eq!(
+        restarted.orders(ns, "TRUE").len(),
+        31,
+        "the rewrite survives a restart"
+    );
 }
 
 #[test]
@@ -3776,13 +3832,19 @@ fn a_size_cap_never_removes_records_a_rule_keeps() {
         let first = 1 + segment * 3995;
         let sent = server.ingest(ROOT, "capped", 1, first, 3995);
         assert_eq!(sent.0, 200, "{}", sent.1);
-        let errors: Vec<(String, u8, &str)> = (0..5).map(|_| (days_ago(1), 17, "checkout")).collect();
-        assert_eq!(send_records(&server, ROOT, "capped", 2, 1 + segment * 5, &errors).0, 200);
+        let errors: Vec<(String, u8, &str)> =
+            (0..5).map(|_| (days_ago(1), 17, "checkout")).collect();
+        assert_eq!(
+            send_records(&server, ROOT, "capped", 2, 1 + segment * 5, &errors).0,
+            200
+        );
         server.stop();
         server = Server::start(&dir.0);
     }
     let size = |server: &Server| {
-        server.ok("GET", "/v1/admin/namespace?ns=capped", None)["usage"]["bytes"].as_u64().unwrap()
+        server.ok("GET", "/v1/admin/namespace?ns=capped", None)["usage"]["bytes"]
+            .as_u64()
+            .unwrap()
     };
     let before = size(&server);
     assert!(before > 1024 * 1024, "{before}");
@@ -3794,7 +3856,11 @@ fn a_size_cap_never_removes_records_a_rule_keeps() {
     let result = server.ok("POST", "/v1/admin/retention?ns=capped", None);
     assert!(result["records"].as_u64().unwrap() > 0, "{result}");
     assert!(size(&server) <= 1024 * 1024 + 64 * 1024, "{result}");
-    assert_eq!(server.orders("capped", "level >= ERROR").len(), 20, "{result}");
+    assert_eq!(
+        server.orders("capped", "level >= ERROR").len(),
+        20,
+        "{result}"
+    );
 }
 
 /// Every file under `dir` (recursively) that contains `needle`.
@@ -3805,7 +3871,9 @@ fn files_containing(dir: &Path, needle: &[u8]) -> Vec<PathBuf> {
         let path = entry.path();
         if path.is_dir() {
             found.extend(files_containing(&path, needle));
-        } else if fs::read(&path).is_ok_and(|data| data.windows(needle.len()).any(|window| window == needle)) {
+        } else if fs::read(&path)
+            .is_ok_and(|data| data.windows(needle.len()).any(|window| window == needle))
+        {
             found.push(path);
         }
     }
@@ -3841,7 +3909,10 @@ fn live_data_is_encrypted_rotated_migrated_and_restored() {
     let server = Server::start_with(&dir.0, &with_key);
     assert_eq!(server.ingest(ROOT, "shop", 1, 1, 100).0, 200);
     server.stop();
-    assert!(!files_containing(&store, marker).is_empty(), "plaintext segments to start from");
+    assert!(
+        !files_containing(&store, marker).is_empty(),
+        "plaintext segments to start from"
+    );
 
     let server = Server::start_with(&dir.0, &encrypting);
     assert_eq!(server.ingest(ROOT, "shop", 1, 101, 100).0, 200);
@@ -3849,9 +3920,16 @@ fn live_data_is_encrypted_rotated_migrated_and_restored() {
     assert_eq!(status["encrypted"], true, "{status}");
     let first_key = status["data_keys"]["active"].as_str().unwrap().to_owned();
     assert_eq!(status["segments"]["plaintext"], 1, "{status}");
-    assert!(!fs::read_to_string(store.join("KEYS.json")).unwrap().contains("\"key\""));
-    let reference = server.ok("GET", "/v1/search?ns=shop&limit=1&where=body%20CONTAINS%20%27order%20150%20%27", None)
-        ["events"][0]["ref"]
+    assert!(
+        !fs::read_to_string(store.join("KEYS.json"))
+            .unwrap()
+            .contains("\"key\"")
+    );
+    let reference = server.ok(
+        "GET",
+        "/v1/search?ns=shop&limit=1&where=body%20CONTAINS%20%27order%20150%20%27",
+        None,
+    )["events"][0]["ref"]
         .clone();
 
     // Migration rewrites the plaintext segment under the data key, keeping sequence numbers.
@@ -3871,7 +3949,14 @@ fn live_data_is_encrypted_rotated_migrated_and_restored() {
     assert_eq!(server.orders("shop", "TRUE").len(), 200);
     let (status, event) = server.call(
         "GET",
-        &format!("/v1/events/{}?ns=shop", reference.as_str().unwrap().replace('/', "%2F").replace(':', "%3A")),
+        &format!(
+            "/v1/events/{}?ns=shop",
+            reference
+                .as_str()
+                .unwrap()
+                .replace('/', "%2F")
+                .replace(':', "%3A")
+        ),
         ROOT,
         None,
     );
@@ -3884,15 +3969,21 @@ fn live_data_is_encrypted_rotated_migrated_and_restored() {
     assert_eq!(server.ingest(ROOT, "shop", 1, 201, 50).0, 200);
     assert_eq!(server.orders("shop", "TRUE").len(), 250);
     let status = security(&server, "shop");
-    assert!(status["segments"]["to_migrate"].as_u64().unwrap() > 0, "{status}");
+    assert!(
+        status["segments"]["to_migrate"].as_u64().unwrap() > 0,
+        "{status}"
+    );
     server.ok("POST", "/v1/admin/keys/migrate?ns=shop", None);
     let status = security(&server, "shop");
     assert_eq!(status["segments"]["to_migrate"], 0, "{status}");
     assert_eq!(server.orders("shop", "TRUE").len(), 250);
 
     // Rewrapping under a rotated key-encryption key changes KEYS.json, not the records.
-    let (ok, rotated_kek, _) =
-        server_command(&[OsStr::new("keygen"), key.as_os_str(), OsStr::new("--rotate")]);
+    let (ok, rotated_kek, _) = server_command(&[
+        OsStr::new("keygen"),
+        key.as_os_str(),
+        OsStr::new("--rotate"),
+    ]);
     assert!(ok, "{rotated_kek}");
     server.stop();
     let server = Server::start_with(&dir.0, &encrypting);
@@ -3901,15 +3992,24 @@ fn live_data_is_encrypted_rotated_migrated_and_restored() {
     assert_eq!(server.orders("shop", "TRUE").len(), 250);
 
     // Backups carry the wrapped data keys; restores read the encrypted segments.
-    let job = server.ok("POST", "/v1/admin/jobs", Some(json!({"kind": "backup", "namespace": "shop"})));
+    let job = server.ok(
+        "POST",
+        "/v1/admin/jobs",
+        Some(json!({"kind": "backup", "namespace": "shop"})),
+    );
     let run = server.run_job(job["id"].as_str().unwrap());
     assert_eq!(run["state"], "succeeded", "{run}");
-    let name = run["result"]["namespaces"][0]["backup"].as_str().unwrap().to_owned();
+    let name = run["result"]["namespaces"][0]["backup"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     let backup = dir.0.join("backups/shop").join(&name);
     assert!(backup.join("KEYS.json").is_file());
     let restored = server.ok(
         "POST",
-        &format!("/v1/admin/namespace/restore?ns=shop-copy&from=shop&backup={name}&confirm=shop-copy"),
+        &format!(
+            "/v1/admin/namespace/restore?ns=shop-copy&from=shop&backup={name}&confirm=shop-copy"
+        ),
         None,
     );
     assert_eq!(restored["records"], 250, "{restored}");
@@ -3923,7 +4023,10 @@ fn live_data_is_encrypted_rotated_migrated_and_restored() {
     ]);
     assert!(ok && offline["records"] == 250, "{offline}");
     let (ok, offline, _) = server_command(&[OsStr::new("verify-backup"), backup.as_os_str()]);
-    assert!(!ok, "without the key the segments cannot be read: {offline}");
+    assert!(
+        !ok,
+        "without the key the segments cannot be read: {offline}"
+    );
 
     // Without the key provider an encrypted namespace is unavailable, with a clear error, not empty.
     let server = Server::start(&dir.0);
@@ -3934,7 +4037,10 @@ fn live_data_is_encrypted_rotated_migrated_and_restored() {
     // The same with a different key-encryption key.
     let other = dir.0.join("other.key");
     assert!(server_command(&[OsStr::new("keygen"), other.as_os_str()]).0);
-    let server = Server::start_with(&dir.0, &[OsStr::new("--encryption-key-file"), other.as_os_str()]);
+    let server = Server::start_with(
+        &dir.0,
+        &[OsStr::new("--encryption-key-file"), other.as_os_str()],
+    );
     let (status, refused) = server.call("GET", "/v1/search?ns=shop&limit=1", ROOT, None);
     assert_eq!(status, 503, "{refused}");
     server.stop();
@@ -3997,7 +4103,10 @@ fn segments_move_to_object_storage_stay_queryable_and_survive_interruptions() {
     let mut server = start(&[]);
     for batch in 0..3u64 {
         let records: Vec<_> = (0..10).map(|_| (days_ago(30), 9, "checkout")).collect();
-        assert_eq!(send_records(&server, ROOT, ns, 1, 1 + batch * 10, &records).0, 200);
+        assert_eq!(
+            send_records(&server, ROOT, ns, 1, 1 + batch * 10, &records).0,
+            200
+        );
         server.stop();
         server = start(&[]);
     }
@@ -4005,53 +4114,117 @@ fn segments_move_to_object_storage_stay_queryable_and_survive_interruptions() {
     assert_eq!(send_records(&server, ROOT, ns, 1, 31, &recent).0, 200);
     let all: Vec<u64> = (1..=40).collect();
     assert_eq!(server.orders(ns, "TRUE"), all);
-    let reference = server.ok("GET", &format!("/v1/search?ns={ns}&limit=1&where=body%20CONTAINS%20%27order%2015%20%27"), None)
-        ["events"][0]["ref"].as_str().unwrap().replace('/', "%2F").replace(':', "%3A");
+    let reference = server.ok(
+        "GET",
+        &format!("/v1/search?ns={ns}&limit=1&where=body%20CONTAINS%20%27order%2015%20%27"),
+        None,
+    )["events"][0]["ref"]
+        .as_str()
+        .unwrap()
+        .replace('/', "%2F")
+        .replace(':', "%3A");
 
     // A policy is needed, and checked.
-    let (status, refused) = server.call("POST", &format!("/v1/admin/tiers/run?ns={ns}"), ROOT, None);
-    assert_eq!((status, refused["error"].as_str()), (409, Some("no_tiering")), "{refused}");
-    let (status, _) = server.call("PATCH", &format!("/v1/admin/namespace?ns={ns}"), ROOT,
-        Some(json!({"tiering": {"warm_after": "7d", "cold_after": "1d"}})));
+    let (status, refused) =
+        server.call("POST", &format!("/v1/admin/tiers/run?ns={ns}"), ROOT, None);
+    assert_eq!(
+        (status, refused["error"].as_str()),
+        (409, Some("no_tiering")),
+        "{refused}"
+    );
+    let (status, _) = server.call(
+        "PATCH",
+        &format!("/v1/admin/namespace?ns={ns}"),
+        ROOT,
+        Some(json!({"tiering": {"warm_after": "7d", "cold_after": "1d"}})),
+    );
     assert_eq!(status, 400, "cold before warm is refused");
-    server.ok("PATCH", &format!("/v1/admin/namespace?ns={ns}"), Some(json!({"tiering": {"warm_after": "7d"}})));
-    let dry = server.ok("POST", &format!("/v1/admin/tiers/run?ns={ns}&dry_run=true"), None);
+    server.ok(
+        "PATCH",
+        &format!("/v1/admin/namespace?ns={ns}"),
+        Some(json!({"tiering": {"warm_after": "7d"}})),
+    );
+    let dry = server.ok(
+        "POST",
+        &format!("/v1/admin/tiers/run?ns={ns}&dry_run=true"),
+        None,
+    );
     assert_eq!(dry["moved_to_warm"].as_array().unwrap().len(), 3, "{dry}");
     server.stop();
 
     // A crash after each step of the move leaves every segment local and readable; the next run completes.
     for phase in ["uploaded", "stubbed", "swapped"] {
         let server = start(&[("LATTICELOG_TIER_CRASH", phase.to_owned())]);
-        let answer = http(&server.address, "POST", &format!("/v1/admin/tiers/run?ns={ns}"), ROOT, "application/json", b"", &[]);
-        assert!(answer.is_none_or(|(status, _)| status != 200), "{phase}: the server should have stopped");
+        let answer = http(
+            &server.address,
+            "POST",
+            &format!("/v1/admin/tiers/run?ns={ns}"),
+            ROOT,
+            "application/json",
+            b"",
+            &[],
+        );
+        assert!(
+            answer.is_none_or(|(status, _)| status != 200),
+            "{phase}: the server should have stopped"
+        );
         server.kill();
         let server = start(&[]);
         assert_eq!(server.orders(ns, "TRUE"), all, "after a crash at {phase}");
         let tiers = server.ok("GET", &format!("/v1/admin/tiers?ns={ns}"), None);
         assert_eq!(tiers["totals"]["hot"]["segments"], 4, "{phase}: {tiers}");
-        assert_eq!(segment_files(&store).1, 0, "{phase}: no stub is left behind");
+        assert_eq!(
+            segment_files(&store).1,
+            0,
+            "{phase}: no stub is left behind"
+        );
         server.stop();
     }
 
     // The move itself: segments leave local disk and stay queryable through ranged reads.
     let server = start(&[]);
     let moved = server.ok("POST", &format!("/v1/admin/tiers/run?ns={ns}"), None);
-    assert_eq!(moved["moved_to_warm"].as_array().unwrap().len(), 3, "{moved}");
-    assert_eq!(segment_files(&store), (1, 3), "one local segment, three stubs");
+    assert_eq!(
+        moved["moved_to_warm"].as_array().unwrap().len(),
+        3,
+        "{moved}"
+    );
+    assert_eq!(
+        segment_files(&store),
+        (1, 3),
+        "one local segment, three stubs"
+    );
     let found = server.ok("GET", &format!("/v1/search?ns={ns}&limit=100"), None);
     assert_eq!(found["events"].as_array().unwrap().len(), 40, "{found}");
-    assert_eq!(found["stats"]["remote_segments_read"], 3, "{}", found["stats"]);
+    assert_eq!(
+        found["stats"]["remote_segments_read"], 3,
+        "{}",
+        found["stats"]
+    );
     assert!(found["stats"]["remote_bytes_read"].as_u64().unwrap() > 0);
     // Pruning still works from the local footer: a query on recent records reads nothing remote.
-    let narrow = server.ok("GET", &format!("/v1/search?ns={ns}&limit=100&since={}", days_ago(3)), None);
-    assert_eq!(narrow["stats"]["remote_segments_read"], 0, "{}", narrow["stats"]);
+    let narrow = server.ok(
+        "GET",
+        &format!("/v1/search?ns={ns}&limit=100&since={}", days_ago(3)),
+        None,
+    );
+    assert_eq!(
+        narrow["stats"]["remote_segments_read"], 0,
+        "{}",
+        narrow["stats"]
+    );
     // The second read of the same blocks comes from the cache.
     server.ok("GET", &format!("/v1/search?ns={ns}&limit=100"), None);
     let tiers = server.ok("GET", &format!("/v1/admin/tiers?ns={ns}"), None);
     assert!(tiers["cache"]["hits"].as_u64().unwrap() >= 3, "{tiers}");
     assert_eq!(tiers["totals"]["warm"]["segments"], 3, "{tiers}");
     assert_eq!(tiers["totals"]["warm"]["records"], 30, "{tiers}");
-    let (status, event) = server.call("GET", &format!("/v1/events/{reference}?ns={ns}"), ROOT, None);
+    let (status, event) = server.call(
+        "GET",
+        &format!("/v1/events/{reference}?ns={ns}"),
+        ROOT,
+        None,
+    );
     assert_eq!(status, 200, "{event}");
     server.stop();
 
@@ -4059,16 +4232,31 @@ fn segments_move_to_object_storage_stay_queryable_and_survive_interruptions() {
     let server = start(&[]);
     assert_eq!(server.orders(ns, "TRUE"), all);
     // A rewrite (erasure) reads a remote segment by ranges and writes its output locally.
-    let erased = server.ok("POST", &format!("/v1/admin/erase?ns={ns}&where=body%20STARTSWITH%20%27order%205%20%27"), None);
+    let erased = server.ok(
+        "POST",
+        &format!("/v1/admin/erase?ns={ns}&where=body%20STARTSWITH%20%27order%205%20%27"),
+        None,
+    );
     assert_eq!(erased["records"], 1, "{erased}");
     let without_five: Vec<u64> = all.iter().copied().filter(|order| *order != 5).collect();
     assert_eq!(server.orders(ns, "TRUE"), without_five);
     // Backups copy remote segments in full; the restored copy is local and complete.
-    let job = server.ok("POST", "/v1/admin/jobs", Some(json!({"kind": "backup", "namespace": ns})));
+    let job = server.ok(
+        "POST",
+        "/v1/admin/jobs",
+        Some(json!({"kind": "backup", "namespace": ns})),
+    );
     let run = server.run_job(job["id"].as_str().unwrap());
     assert_eq!(run["state"], "succeeded", "{run}");
-    let name = run["result"]["namespaces"][0]["backup"].as_str().unwrap().to_owned();
-    server.ok("POST", &format!("/v1/admin/namespace/restore?ns=copy&from={ns}&backup={name}&confirm=copy"), None);
+    let name = run["result"]["namespaces"][0]["backup"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    server.ok(
+        "POST",
+        &format!("/v1/admin/namespace/restore?ns=copy&from={ns}&backup={name}&confirm=copy"),
+        None,
+    );
     assert_eq!(server.orders("copy", "TRUE"), without_five);
     assert_eq!(segment_files(&dir.0.join("data/ns/copy")).1, 0);
     // Verification checks remote objects without downloading them.
@@ -4081,15 +4269,368 @@ fn segments_move_to_object_storage_stay_queryable_and_survive_interruptions() {
     thread::sleep(Duration::from_millis(1500)); // past the sweep grace of the erased segment's object
     let cooled = server.ok("POST", &format!("/v1/admin/tiers/run?ns={ns}"), None);
     let cold = cooled["moved_to_cold"].as_array().unwrap();
-    assert_eq!(cold.len(), 2, "two remote segments are left after the erasure moved one back: {cooled}");
-    assert!(cooled["sweep"]["deleted"].as_u64().unwrap() >= 1, "the erased segment's object is swept: {cooled}");
+    assert_eq!(
+        cold.len(),
+        2,
+        "two remote segments are left after the erasure moved one back: {cooled}"
+    );
+    assert!(
+        cooled["sweep"]["deleted"].as_u64().unwrap() >= 1,
+        "the erased segment's object is swept: {cooled}"
+    );
     let partial = server.ok("GET", &format!("/v1/search?ns={ns}&limit=100"), None);
-    assert_eq!(partial["coverage"]["partial_results"], true, "{}", partial["coverage"]);
-    assert_eq!(partial["stats"]["cold_segments_skipped"], 2, "{}", partial["stats"]);
+    assert_eq!(
+        partial["coverage"]["partial_results"], true,
+        "{}",
+        partial["coverage"]
+    );
+    assert_eq!(
+        partial["stats"]["cold_segments_skipped"], 2,
+        "{}",
+        partial["stats"]
+    );
     let segment = cold[0]["segment"].as_u64().unwrap();
-    let recalled = server.ok("POST", &format!("/v1/admin/tiers/recall?ns={ns}&segment={segment}"), None);
+    let recalled = server.ok(
+        "POST",
+        &format!("/v1/admin/tiers/recall?ns={ns}&segment={segment}"),
+        None,
+    );
     assert_eq!(recalled["tier"], "hot", "{recalled}");
     let after = server.ok("GET", &format!("/v1/search?ns={ns}&limit=100"), None);
-    assert_eq!(after["stats"]["cold_segments_skipped"], 1, "{}", after["stats"]);
+    assert_eq!(
+        after["stats"]["cold_segments_skipped"], 1,
+        "{}",
+        after["stats"]
+    );
     server.stop();
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Automatic failover with a witness (ADR-0017, 2026-12-11).
+
+/// A TCP proxy the test can cut (a network partition) and point at a new address (a restarted server).
+struct Proxy {
+    address: String,
+    target: std::sync::Arc<std::sync::Mutex<String>>,
+    open: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    streams: std::sync::Arc<std::sync::Mutex<Vec<TcpStream>>>,
+}
+
+impl Proxy {
+    fn to(target: &str) -> Self {
+        use std::sync::{Arc, Mutex, atomic::AtomicBool};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let target = Arc::new(Mutex::new(target.to_owned()));
+        let open = Arc::new(AtomicBool::new(true));
+        let streams: Arc<Mutex<Vec<TcpStream>>> = Arc::default();
+        let (to, gate, all) = (target.clone(), open.clone(), streams.clone());
+        thread::spawn(move || {
+            for client in listener.incoming() {
+                let Ok(client) = client else { continue };
+                if !gate.load(std::sync::atomic::Ordering::Acquire) {
+                    continue; // dropped: the connection is reset
+                }
+                let destination = to.lock().unwrap().clone();
+                let Ok(server) = TcpStream::connect(&destination) else {
+                    continue;
+                };
+                {
+                    let mut all = all.lock().unwrap();
+                    all.push(client.try_clone().unwrap());
+                    all.push(server.try_clone().unwrap());
+                }
+                for (mut from, mut into) in [
+                    (client.try_clone().unwrap(), server.try_clone().unwrap()),
+                    (server, client),
+                ] {
+                    thread::spawn(move || {
+                        let _ = std::io::copy(&mut from, &mut into);
+                        let _ = into.shutdown(std::net::Shutdown::Both);
+                    });
+                }
+            }
+        });
+        Self {
+            address,
+            target,
+            open,
+            streams,
+        }
+    }
+
+    fn url(&self) -> String {
+        format!("http://{}", self.address)
+    }
+
+    /// Cuts every connection through the proxy and refuses new ones.
+    fn cut(&self) {
+        self.open.store(false, std::sync::atomic::Ordering::Release);
+        for stream in self.streams.lock().unwrap().drain(..) {
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+        }
+    }
+
+    fn heal(&self, target: Option<&str>) {
+        if let Some(target) = target {
+            *self.target.lock().unwrap() = target.to_owned();
+        }
+        self.open.store(true, std::sync::atomic::Ordering::Release);
+    }
+}
+
+const LEASE: &str = "1s";
+
+fn start_witness(root: &Path) -> Server {
+    Server::start_with(root, &[std::ffi::OsStr::new("--witness-server")])
+}
+
+fn start_auto_replica(root: &Path, witness: &str) -> Server {
+    use std::ffi::OsStr;
+    Server::start_env(
+        root,
+        &[
+            OsStr::new("--replica"),
+            OsStr::new("--auto-failover"),
+            OsStr::new("--witness"),
+            OsStr::new(witness),
+            OsStr::new("--lease-ttl"),
+            OsStr::new(LEASE),
+        ],
+        &[("LATTICELOG_WITNESS_TOKEN", REPLICATOR.into())],
+    )
+}
+
+fn start_leased_primary(root: &Path, replica: &str, witness: &str) -> Server {
+    use std::ffi::OsStr;
+    Server::start_env(
+        root,
+        &[
+            OsStr::new("--replicate-to"),
+            OsStr::new(replica),
+            OsStr::new("--replicated-ack-timeout"),
+            OsStr::new("5s"),
+            OsStr::new("--witness"),
+            OsStr::new(witness),
+            OsStr::new("--lease-ttl"),
+            OsStr::new(LEASE),
+        ],
+        &[
+            ("LATTICELOG_REPLICA_TOKEN", REPLICATOR.into()),
+            ("LATTICELOG_WITNESS_TOKEN", REPLICATOR.into()),
+        ],
+    )
+}
+
+fn holds_lease(server: &Server) -> bool {
+    role(server)["lease"]["held"] == true
+}
+
+#[test]
+fn a_replica_takes_over_automatically_when_the_primary_dies_and_the_old_primary_is_fenced() {
+    let (w_dir, p_dir, r_dir) = (
+        Dir::new("fo-witness"),
+        Dir::new("fo-primary"),
+        Dir::new("fo-replica"),
+    );
+    let witness = start_witness(&w_dir.0);
+    let w_url = format!("http://{}", witness.address);
+    let replica = start_auto_replica(&r_dir.0, &w_url);
+    let r_url = format!("http://{}", replica.address);
+    let primary = start_leased_primary(&p_dir.0, &r_url, &w_url);
+    eventually("the primary holds its lease", || holds_lease(&primary));
+    let (status, text) = primary.ingest_ack(ROOT, "shop", 1, 1, 50, "replicated");
+    assert_eq!(status, 200, "{text}");
+
+    // While the primary renews, the replica stays a replica, and a manual promotion is refused too.
+    thread::sleep(Duration::from_secs(3));
+    assert_eq!(role(&replica)["role"], "replica");
+    let (status, refused) =
+        replica.call("POST", "/v1/admin/ha/promote?confirm=promote", ROOT, None);
+    assert_eq!(
+        (status, refused["error"].as_str()),
+        (409, Some("lease_held")),
+        "{refused}"
+    );
+    let state = witness.ok("GET", "/v1/admin/ha", None);
+    assert_eq!(state["witness"]["epoch"], 1, "{state}");
+    assert_eq!(
+        state["witness"]["holder"],
+        role(&primary)["node"],
+        "{state}"
+    );
+
+    // The primary dies: once its lease ran out at the witness, the replica is promoted with the next epoch.
+    let killed = Instant::now();
+    primary.kill();
+    eventually("the replica is promoted", || {
+        role(&replica)["role"] == "primary"
+    });
+    let took = killed.elapsed();
+    assert!(
+        took >= Duration::from_millis(600),
+        "not before the lease ran out: {took:?}"
+    );
+    let promoted = role(&replica);
+    assert_eq!(
+        (promoted["epoch"].as_u64(), promoted["promoted_by"].as_str()),
+        (Some(2), Some("automatic")),
+        "{promoted}"
+    );
+    eventually("the new primary holds its lease", || holds_lease(&replica));
+    assert_eq!(
+        replica.records("shop"),
+        50,
+        "replicated records survive the failover"
+    );
+    let (status, text) = replica.ingest(ROOT, "shop", 2, 1, 10);
+    assert_eq!(status, 200, "the new primary accepts producers: {text}");
+    let audit = replica.ok("GET", "/v1/admin/audit?action=ha.failover", None);
+    assert!(audit.to_string().contains("ha.failover"), "{audit}");
+
+    // The old primary comes back with the same command line: it is refused by the witness and fences itself.
+    let old = start_leased_primary(&p_dir.0, &r_url, &w_url);
+    eventually("the old primary is fenced", || {
+        role(&old)["role"] == "fenced"
+    });
+    let (status, text) = old.ingest(ROOT, "shop", 3, 1, 5);
+    assert_eq!(
+        (status, body(&text)["error"].clone()),
+        (409, json!("fenced")),
+        "{text}"
+    );
+    old.stop();
+
+    // The promoted server restarts with its replica flags and stays the primary (the witness still names it).
+    replica.stop();
+    let again = start_auto_replica(&r_dir.0, &w_url);
+    assert_eq!(role(&again)["role"], "primary");
+    eventually("the restarted primary renews its lease", || {
+        holds_lease(&again)
+    });
+    let (status, text) = again.ingest(ROOT, "shop", 2, 11, 5);
+    assert_eq!(status, 200, "{text}");
+    again.stop();
+    witness.stop();
+}
+
+#[test]
+fn a_partitioned_primary_stops_writing_before_the_replica_takes_over() {
+    let (w_dir, p_dir, r_dir) = (
+        Dir::new("part-witness"),
+        Dir::new("part-primary"),
+        Dir::new("part-replica"),
+    );
+    let witness = start_witness(&w_dir.0);
+    let w_url = format!("http://{}", witness.address);
+    let replica = start_auto_replica(&r_dir.0, &w_url);
+    let r_url = format!("http://{}", replica.address);
+    // Only the primary's path to the witness goes through the proxy: an asymmetric partition.
+    let to_witness = Proxy::to(&witness.address);
+    let primary = start_leased_primary(&p_dir.0, &r_url, &to_witness.url());
+    eventually("the primary holds its lease", || holds_lease(&primary));
+
+    // Producers write to whichever server accepts, every 20 ms, before and after the cut.
+    let (mut p_next, mut r_next) = (1u64, 1u64);
+    let mut p_last_ok = None;
+    let mut r_first_ok = None;
+    let mut p_refusals = std::collections::BTreeSet::new();
+    let started = Instant::now();
+    let mut cut_at = None;
+    while started.elapsed() < Duration::from_secs(12)
+        && r_first_ok.is_none_or(|at: Instant| at.elapsed() < Duration::from_secs(1))
+    {
+        if cut_at.is_none() && started.elapsed() > Duration::from_millis(500) {
+            to_witness.cut();
+            cut_at = Some(Instant::now());
+        }
+        let (status, text) = primary.ingest(ROOT, "probe", 5, p_next, 1);
+        if status == 200 {
+            p_next += 1;
+            p_last_ok = Some(Instant::now());
+        } else if let Some(code) = body(&text)["error"].as_str() {
+            p_refusals.insert(code.to_owned());
+        }
+        let (status, _) = replica.ingest(ROOT, "probe", 6, r_next, 1);
+        if status == 200 {
+            r_next += 1;
+            r_first_ok.get_or_insert_with(Instant::now);
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    let cut_at = cut_at.unwrap();
+    let r_first_ok = r_first_ok.expect("the replica took over");
+    let p_last_ok = p_last_ok.expect("the primary wrote before the cut");
+    assert!(
+        p_last_ok < r_first_ok,
+        "never two writers: the primary's last write precedes the replica's first"
+    );
+    assert!(
+        p_last_ok.duration_since(cut_at) < Duration::from_secs(1),
+        "the primary stopped within its lease"
+    );
+    assert!(p_refusals.contains("lease_lost"), "{p_refusals:?}");
+    // The old primary still reaches the replica: its next replication request is refused and fences it.
+    eventually("the partitioned primary is fenced", || {
+        role(&primary)["role"] == "fenced"
+    });
+    assert_eq!(role(&replica)["epoch"], 2);
+    primary.stop();
+    replica.stop();
+    witness.stop();
+}
+
+#[test]
+fn without_its_witness_a_primary_stops_writing_and_no_replica_is_promoted() {
+    let (w_dir, p_dir, r_dir) = (
+        Dir::new("wd-witness"),
+        Dir::new("wd-primary"),
+        Dir::new("wd-replica"),
+    );
+    let witness = start_witness(&w_dir.0);
+    let proxy = Proxy::to(&witness.address);
+    let replica = start_auto_replica(&r_dir.0, &proxy.url());
+    let r_url = format!("http://{}", replica.address);
+    let primary = start_leased_primary(&p_dir.0, &r_url, &proxy.url());
+    eventually("the primary holds its lease", || holds_lease(&primary));
+    assert_eq!(primary.ingest(ROOT, "shop", 1, 1, 10).0, 200);
+
+    // The witness stops: the primary refuses writes once its lease ends, and the replica cannot be promoted.
+    proxy.cut();
+    witness.kill();
+    eventually("the primary refuses writes", || {
+        let (status, text) = primary.ingest(ROOT, "shop", 1, 11, 1);
+        status == 503 && body(&text)["error"] == "lease_lost"
+    });
+    thread::sleep(Duration::from_secs(3));
+    assert_eq!(
+        role(&replica)["role"],
+        "replica",
+        "no promotion without the witness"
+    );
+    assert_eq!(role(&primary)["role"], "primary");
+    let (status, refused) =
+        replica.call("POST", "/v1/admin/ha/promote?confirm=promote", ROOT, None);
+    assert_eq!(
+        (status, refused["error"].as_str()),
+        (503, Some("witness_unavailable")),
+        "{refused}"
+    );
+
+    // The witness restarts from its file: it waits a lease time, then the same holder renews and writes resume.
+    let witness = start_witness(&w_dir.0);
+    proxy.heal(Some(&witness.address));
+    eventually("the primary renews its lease", || holds_lease(&primary));
+    let (status, text) = primary.ingest(ROOT, "shop", 1, 11, 5);
+    assert_eq!(status, 200, "{text}");
+    thread::sleep(Duration::from_secs(2));
+    assert_eq!(
+        role(&replica)["role"],
+        "replica",
+        "the restarted witness did not hand the lease to the replica"
+    );
+    assert_eq!(role(&primary)["epoch"], 1);
+    primary.stop();
+    replica.stop();
+    witness.stop();
 }

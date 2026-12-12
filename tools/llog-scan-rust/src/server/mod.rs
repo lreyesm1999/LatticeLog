@@ -22,8 +22,7 @@ pub mod fuzz;
 mod ha;
 mod insight;
 mod kms;
-mod security;
-mod tiers;
+mod lease;
 pub mod local;
 mod local_index;
 mod log;
@@ -41,8 +40,10 @@ mod retention;
 #[cfg(test)]
 mod rewrite_tests;
 mod s3;
+mod security;
 pub mod setup;
 mod store;
+mod tiers;
 pub mod tls;
 mod transport;
 mod wire;
@@ -196,6 +197,10 @@ struct Server {
     replication: replica::Statuses,
     /// Role and epoch of this server between a primary and a replica (`ha`).
     ha: ha::Ha,
+    /// This server's lease with a witness (none without `--witness`).
+    lease: lease::Lease,
+    /// The lease this server grants as a witness (`--witness-server`).
+    witness: Option<lease::Witness>,
     /// How long `LatticeLog-Ack: replicated` waits for the replica.
     replicated_ack_timeout: std::time::Duration,
     metrics_anonymous: bool,
@@ -419,7 +424,8 @@ impl Server {
                     "{ns} is encrypted: start the server with its key provider"
                 )));
             };
-            keys.load(path).map_err(|error| unavailable(error.to_string()))?;
+            keys.load(path)
+                .map_err(|error| unavailable(error.to_string()))?;
         }
         let namespace =
             Namespace::open(ns, path, self.storage_options).map_err(ApiError::storage)?;
@@ -560,6 +566,14 @@ pub struct RunOptions {
     pub replica: bool,
     /// How long `LatticeLog-Ack: replicated` waits for the replica (default 10 s).
     pub replicated_ack_timeout: std::time::Duration,
+    /// URL and token of the witness this server keeps its lease with (`--witness`).
+    pub witness_target: Option<(String, String)>,
+    /// Lease time with the witness (default 10 s).
+    pub lease_ttl: std::time::Duration,
+    /// A replica takes over once the primary's lease ran out (`--auto-failover`).
+    pub auto_failover: bool,
+    /// Grants leases to a primary and its replica (`--witness-server`).
+    pub witness_server: bool,
     pub certificate: Option<tls::Source>,
     pub allow_insecure_http: bool,
     pub metrics_anonymous: bool,
@@ -585,6 +599,10 @@ impl Default for RunOptions {
             replica_target: None,
             replica: false,
             replicated_ack_timeout: std::time::Duration::from_secs(10),
+            witness_target: None,
+            lease_ttl: std::time::Duration::from_secs(10),
+            auto_failover: false,
+            witness_server: false,
             certificate: None,
             allow_insecure_http: false,
             metrics_anonymous: false,
@@ -629,7 +647,17 @@ pub fn run_with_file(mut options: RunOptions) -> io::Result<()> {
         .take()
         .map(|(target, token)| replica::Config::parse(&target, token))
         .transpose()?;
-    let ha = ha::Ha::open(&options.data, replica.is_some(), options.replica)?;
+    if options.auto_failover && (options.witness_target.is_none() || !options.replica) {
+        return Err(crate::invalid(
+            "--auto-failover needs --replica and --witness",
+        ));
+    }
+    let ha = ha::Ha::open(
+        &options.data,
+        replica.is_some(),
+        options.replica,
+        options.witness_target.is_some(),
+    )?;
     if let Some(config) = &replica
         && ha.role() == ha::Role::Primary
         && let Some(newer) = replica::newer_epoch(config, ha.epoch())
@@ -709,7 +737,7 @@ pub(crate) fn persistent_key(data: &Path) -> io::Result<[u8; 32]> {
 
 #[allow(clippy::too_many_arguments)] // independent inputs; a parameter struct would only repeat their names
 fn serve(
-    options: RunOptions,
+    mut options: RunOptions,
     auth: Auth,
     cursor_key: [u8; 32],
     stores: HashMap<String, Arc<Namespace>>,
@@ -731,20 +759,24 @@ fn serve(
         })?)),
         None => None,
     };
-    let provider: Option<Arc<dyn datakeys::KeyProvider>> = match (&options.kms, &options.key_command, &keys) {
-        (Some(uri), _, _) => Some(kms::provider(uri)?),
-        (None, Some(command), _) => {
-            let provider = datakeys::KeyringProvider::command(command)?;
-            // The same keys encrypt backups and archives when no key file is given.
-            keys = keys.or_else(|| Some(provider.keyring()));
-            Some(Arc::new(provider))
-        }
-        (None, None, Some(keyring)) => Some(Arc::new(datakeys::KeyringProvider::file(
-            keyring.clone(),
-            options.encryption_key_file.as_deref().unwrap_or(Path::new("")),
-        ))),
-        (None, None, None) => None,
-    };
+    let provider: Option<Arc<dyn datakeys::KeyProvider>> =
+        match (&options.kms, &options.key_command, &keys) {
+            (Some(uri), _, _) => Some(kms::provider(uri)?),
+            (None, Some(command), _) => {
+                let provider = datakeys::KeyringProvider::command(command)?;
+                // The same keys encrypt backups and archives when no key file is given.
+                keys = keys.or_else(|| Some(provider.keyring()));
+                Some(Arc::new(provider))
+            }
+            (None, None, Some(keyring)) => Some(Arc::new(datakeys::KeyringProvider::file(
+                keyring.clone(),
+                options
+                    .encryption_key_file
+                    .as_deref()
+                    .unwrap_or(Path::new("")),
+            ))),
+            (None, None, None) => None,
+        };
     if options.encrypt_data {
         crypt::Keyring::available()?;
         if provider.is_none() {
@@ -783,6 +815,20 @@ fn serve(
         }
         None => None,
     };
+    let lease = match options.witness_target.take() {
+        Some((target, token)) => lease::Lease::with_witness(lease::Config::parse(
+            &target,
+            token,
+            options.lease_ttl,
+            options.auto_failover,
+        )?),
+        None => lease::Lease::none(),
+    };
+    let witness = if options.witness_server {
+        Some(lease::Witness::open(&options.data.join("witness"))?)
+    } else {
+        None
+    };
     let scheduled = control.persistent();
     let operations = operations::Engine::new(scheduled.then_some(options.data.as_path()));
     let alert_log = alerting::AlertLog::open(scheduled.then_some(options.data.as_path()));
@@ -809,6 +855,8 @@ fn serve(
         encrypt_data: options.encrypt_data,
         replication: replica::Statuses::default(),
         ha,
+        lease,
+        witness,
         replicated_ack_timeout: options.replicated_ack_timeout,
         metrics_anonymous: options.metrics_anonymous,
         control,
@@ -829,9 +877,14 @@ fn serve(
         .build()?;
     runtime.block_on(async {
         let listener = TcpListener::bind(options.listen).await?;
-        let replicator = if let Some(replica) = replica {
+        let replicator = if let Some(replica) = replica.clone() {
             replica.validate_target(listener.local_addr()?)?;
             Some(replica::Worker::start(state.clone(), replica)?)
+        } else {
+            None
+        };
+        let leaser = if state.lease.configured() {
+            Some(lease::Worker::start(state.clone(), replica.clone())?)
         } else {
             None
         };
@@ -854,6 +907,8 @@ fn serve(
             .route("/v1/health", get(health))
             .route("/v1/ha/status", get(ha::status))
             .route("/v1/ha/control", post(ha::receive_control))
+            .route("/v1/ha/lease", post(lease::lease))
+            .route("/v1/ha/witness", get(lease::witness_status))
             .route("/v1/admin/ha", get(ha::admin_status))
             .route("/v1/admin/ha/promote", post(ha::promote))
             .route("/v1/admin/verify", post(ops::verify))
@@ -950,6 +1005,7 @@ fn serve(
         .with_graceful_shutdown(transport::shutdown(options.stdin_shutdown))
         .await?;
         drop(replicator);
+        drop(leaser);
         for task in [scheduler, measurer].into_iter().flatten() {
             task.abort();
         }
@@ -1134,6 +1190,16 @@ async fn ingest_request(server: &Arc<Server>, request: Request) -> ApiResult<Jso
                 .map_err(|_| ApiError::persist_failed())?;
         }
         ack["ack"] = json!("FsyncConfirmed");
+    }
+    if waiter.ha.role() == ha::Role::Primary && !waiter.lease.held() {
+        // The lease ended while the batch was written: another server may be the primary by now. The batch stays
+        // here unacknowledged (the producer resends it to the new primary; `ha rejoin` counts it).
+        return Err(ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "lease_lost",
+            "this primary lost its lease while the batch was written; it was not acknowledged: resend it",
+        )
+        .retry_after(1));
     }
     // Waiting for the replica takes no ingest slot: a slow replica must not block `fsync` producers.
     drop(slot);
@@ -1599,7 +1665,8 @@ fn walk_configured(
         {
             // Not read: its records would need a recall from the archival storage class first.
             stats.cold_skipped += 1;
-            stats.partial = Some("segments in cold storage were skipped; recall them to include their records");
+            stats.partial =
+                Some("segments in cold storage were skipped; recall them to include their records");
             continue;
         }
         let wants_index =

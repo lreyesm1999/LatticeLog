@@ -394,14 +394,9 @@ pub fn copy_backup_encrypted(
                 None => {
                     let (plain, records) = if segment.sealed {
                         let local = segment.local_copy()?;
-                        let checked = recover_segment(
-                            &*local,
-                            false,
-                            &mut scanner,
-                            &mut HashMap::new(),
-                            None,
-                        )
-                        .map_err(at("read", &*local))?;
+                        let checked =
+                            recover_segment(&local, false, &mut scanner, &mut HashMap::new(), None)
+                                .map_err(at("read", &local))?;
                         let mut output = io::BufWriter::new(
                             OpenOptions::new()
                                 .write(true)
@@ -409,8 +404,7 @@ pub fn copy_backup_encrypted(
                                 .open(&path)
                                 .map_err(at("create", &path))?,
                         );
-                        let mut input =
-                            File::open(&*local).map_err(at("open", &*local))?;
+                        let mut input = File::open(&*local).map_err(at("open", &local))?;
                         let digest = keys
                             .encrypt(&mut (&mut input).take(length), &mut output)
                             .map_err(at("encrypt", &path))?;

@@ -95,10 +95,10 @@ pub async fn whoami(State(server): Shared, headers: HeaderMap) -> ApiResult<Json
         "features": {
             "admin_api": true, "backups": server.backup_dir.is_some(), "archive": server.archive_dir.is_some(),
             "replication": !server.replication.json().is_empty(),
-            "encryption_at_rest": false, "encrypted_backups": server.keys.is_some(),
+            "encryption_at_rest": server.encrypt_data, "encrypted_backups": server.keys.is_some(),
             "remote_backups": server.remote.is_some(),
-            "ha_role": server.ha.role().name(),
-            "object_storage": false, "cluster": false,
+            "ha_role": server.ha.role().name(), "witness": server.lease.configured(),
+            "object_storage": server.tiers.is_some(), "cluster": false,
         },
     })))
 }
@@ -530,7 +530,9 @@ fn apply_body(
     }
     if let Some(hold) = body.add_hold {
         if hold.reason.chars().count() > 500 {
-            return Err(ApiError::invalid("a hold's reason is limited to 500 characters"));
+            return Err(ApiError::invalid(
+                "a hold's reason is limited to 500 characters",
+            ));
         }
         if hold.filter.len() > 8192 {
             return Err(ApiError::invalid("a hold's filter is limited to 8 KiB"));
@@ -538,10 +540,15 @@ fn apply_body(
         let predicate = super::query::Predicate::parse(&hold.filter)
             .map_err(|error| ApiError::new(StatusCode::BAD_REQUEST, "invalid_query", error))?;
         if predicate.unfiltered() {
-            return Err(ApiError::invalid("a record hold needs a filter narrower than TRUE; use legal_hold for the whole namespace"));
+            return Err(ApiError::invalid(
+                "a record hold needs a filter narrower than TRUE; use legal_hold for the whole namespace",
+            ));
         }
         if config.holds.len() >= super::retention::MAX_RULES {
-            return Err(conflict("too_many_holds", "a namespace has at most 64 record holds"));
+            return Err(conflict(
+                "too_many_holds",
+                "a namespace has at most 64 record holds",
+            ));
         }
         config.holds.push(control::RecordHold {
             id: new_id("hold")?,
@@ -763,7 +770,10 @@ pub fn delete_local(server: &Server, ns: &str) -> ApiResult<Value> {
             return Err(conflict("legal_hold", "the namespace is under legal hold"));
         }
         if config.is_some_and(|config| !config.holds.is_empty()) {
-            return Err(conflict("records_held", "some of the namespace's records are under legal hold"));
+            return Err(conflict(
+                "records_held",
+                "some of the namespace's records are under legal hold",
+            ));
         }
         config.map(|config| config.state).unwrap_or_default()
     };
@@ -909,7 +919,10 @@ pub fn purge(server: &Server, ns: &str) -> ApiResult<Value> {
             ));
         }
         if config.legal_hold || !config.holds.is_empty() {
-            return Err(conflict("legal_hold", "the namespace or some of its records are under legal hold"));
+            return Err(conflict(
+                "legal_hold",
+                "the namespace or some of its records are under legal hold",
+            ));
         }
         config.trash.clone()
     };
@@ -1717,9 +1730,17 @@ pub async fn overview(State(server): Shared, headers: HeaderMap) -> ApiResult<Js
                     "backups_and_archives": server.keys.is_some(),
                     "key_id": server.keys.as_ref().filter(|_| token.global()).map(|keys| keys.active_id()),
                     "keys": server.keys.as_ref().map_or(0, |keys| keys.ids().len()),
-                    "live_data": false,
+                    "live_data": server.encrypt_data,
                 },
-                "warm": {"available": false, "note": "object storage tiers are not implemented yet"},
+                // Where tiers go is server configuration, like the remote backup target.
+                "warm": match &server.tiers {
+                    Some(tiers) => json!({
+                        "available": true,
+                        "target": token.global().then(|| tiers.target.describe()["location"].clone()),
+                        "cache": tiers.cache.describe(),
+                    }),
+                    None => json!({"available": false, "note": "start the server with --tier-storage s3://bucket/prefix"}),
+                },
             },
             "replication": if token.global() { Value::Object(replication) } else { Value::Null },
             "operations": {

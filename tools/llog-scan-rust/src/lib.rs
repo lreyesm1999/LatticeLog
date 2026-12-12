@@ -299,7 +299,11 @@ impl Frame {
             records: le32(&bytes[12..16]),
             crc: le32(&bytes[16..20]),
         };
-        let overhead = if frame.encrypted { ENCRYPTION_OVERHEAD } else { 0 };
+        let overhead = if frame.encrypted {
+            ENCRYPTION_OVERHEAD
+        } else {
+            0
+        };
         if !matches!(frame.kind, 1..=3 | 15)
             || frame.codec > 2
             || frame.compression > 1

@@ -17,8 +17,8 @@ const VERSION: &str = match option_env!("LATTICELOG_VERSION") {
     None => env!("CARGO_PKG_VERSION"),
 };
 
-const USAGE: &str = "usage: latticelog-server [serve] --data <path> [--config <server.toml>] [--tokens <path>] [--listen <url>]\n         [--tls self-signed|pem|pfx|off] [--tls-name <dns-or-ip>]... [--tls-cert <pem> --tls-key <pem>] [--cert <pfx>] [--backup-dir <path>] [--archive-dir <path>] [--encryption-key-file <path>] [--encrypt-data [--key-command <cmd> | --kms vault-transit://mount/key | aws-kms://key]] [--remote-backup s3://bucket/prefix] [--tier-storage s3://bucket/prefix [--tier-cache-mb 1024]] [--metrics-anonymous] [--replicate-to <url> [--replicated-ack-timeout 10s] | --replica] [--allow-insecure-http] [--max-readers 8]\n       latticelog-server init | setup-code | doctor | status | healthcheck | config validate | install | uninstall\n                         | start | stop | restart | logs      (latticelog-server init --help)\n       latticelog-server hash-token <secret>\n       latticelog-server admin <command> ...   (latticelog-server admin help)\n       latticelog-server verify-backup <backup-dir> [--key-file <path>]\n       latticelog-server restore --backup <backup-dir> --data <data-dir> --ns <namespace> [--key-file <path>] [--allow-plaintext]\n       latticelog-server restore --remote-backup s3://bucket/prefix --backup <name> [--from <namespace>] --data <data-dir> --ns <namespace> [--key-file <path>] [--allow-plaintext]\n       latticelog-server keygen <key-file> [--rotate]\n       latticelog-server ha rejoin --data <data-dir>   (server stopped: a replaced primary becomes an empty replica)\n       latticelog-server decrypt --key-file <path> <encrypted-file> <output-file>\n       latticelog-server remote check [--create-bucket] | list <namespace>   [--remote-backup s3://bucket/prefix]\n(environment: LATTICELOG_DATA, LATTICELOG_CONFIG, LATTICELOG_LISTEN, LATTICELOG_TLS, LATTICELOG_TLS_NAMES,\n LATTICELOG_TLS_CERT, LATTICELOG_TLS_KEY, LATTICELOG_CERT, LATTICELOG_CERT_PASSWORD; LATTICELOG_ENCRYPTION_KEY_FILE, LATTICELOG_ENCRYPT_DATA, LATTICELOG_KEY_COMMAND, LATTICELOG_KMS,
- VAULT_ADDR, VAULT_TOKEN, VAULT_NAMESPACE, LATTICELOG_KMS_REGION, LATTICELOG_KMS_ENDPOINT; LATTICELOG_TIER_STORAGE, LATTICELOG_TIER_CACHE_MB; LATTICELOG_REMOTE_BACKUP, LATTICELOG_S3_ENDPOINT, LATTICELOG_S3_REGION,\n LATTICELOG_S3_PATH_STYLE, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN;\n each secret also as NAME_FILE)";
+const USAGE: &str = "usage: latticelog-server [serve] --data <path> [--config <server.toml>] [--tokens <path>] [--listen <url>]\n         [--tls self-signed|pem|pfx|off] [--tls-name <dns-or-ip>]... [--tls-cert <pem> --tls-key <pem>] [--cert <pfx>] [--backup-dir <path>] [--archive-dir <path>] [--encryption-key-file <path>] [--encrypt-data [--key-command <cmd> | --kms vault-transit://mount/key | aws-kms://key]] [--remote-backup s3://bucket/prefix] [--tier-storage s3://bucket/prefix [--tier-cache-mb 1024]] [--metrics-anonymous] [--replicate-to <url> [--replicated-ack-timeout 10s] | --replica [--auto-failover]] [--witness <url> [--lease-ttl 10s]] [--witness-server] [--allow-insecure-http] [--max-readers 8]\n       latticelog-server init | setup-code | doctor | status | healthcheck | config validate | install | uninstall\n                         | start | stop | restart | logs      (latticelog-server init --help)\n       latticelog-server hash-token <secret>\n       latticelog-server admin <command> ...   (latticelog-server admin help)\n       latticelog-server verify-backup <backup-dir> [--key-file <path>]\n       latticelog-server restore --backup <backup-dir> --data <data-dir> --ns <namespace> [--key-file <path>] [--allow-plaintext]\n       latticelog-server restore --remote-backup s3://bucket/prefix --backup <name> [--from <namespace>] --data <data-dir> --ns <namespace> [--key-file <path>] [--allow-plaintext]\n       latticelog-server keygen <key-file> [--rotate]\n       latticelog-server ha rejoin --data <data-dir>   (server stopped: a replaced primary becomes an empty replica)\n       latticelog-server decrypt --key-file <path> <encrypted-file> <output-file>\n       latticelog-server remote check [--create-bucket] | list <namespace>   [--remote-backup s3://bucket/prefix]\n(environment: LATTICELOG_DATA, LATTICELOG_CONFIG, LATTICELOG_LISTEN, LATTICELOG_TLS, LATTICELOG_TLS_NAMES,\n LATTICELOG_TLS_CERT, LATTICELOG_TLS_KEY, LATTICELOG_CERT, LATTICELOG_CERT_PASSWORD; LATTICELOG_ENCRYPTION_KEY_FILE, LATTICELOG_ENCRYPT_DATA, LATTICELOG_KEY_COMMAND, LATTICELOG_KMS,
+ VAULT_ADDR, VAULT_TOKEN, VAULT_NAMESPACE, LATTICELOG_KMS_REGION, LATTICELOG_KMS_ENDPOINT; LATTICELOG_TIER_STORAGE, LATTICELOG_TIER_CACHE_MB; LATTICELOG_REMOTE_BACKUP, LATTICELOG_S3_ENDPOINT, LATTICELOG_S3_REGION,\n LATTICELOG_S3_PATH_STYLE, LATTICELOG_WITNESS, LATTICELOG_WITNESS_TOKEN, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN;\n each secret also as NAME_FILE)";
 
 fn main() -> io::Result<()> {
     secrets_from_files()?;
@@ -171,8 +171,10 @@ fn main() -> io::Result<()> {
     let mut key_command = env_text("LATTICELOG_KEY_COMMAND");
     let mut kms = env_text("LATTICELOG_KMS");
     let mut tier_storage = env_text("LATTICELOG_TIER_STORAGE");
-    let mut tier_cache_mb: Option<u64> = env_text("LATTICELOG_TIER_CACHE_MB").and_then(|text| text.parse().ok());
+    let mut tier_cache_mb: Option<u64> =
+        env_text("LATTICELOG_TIER_CACHE_MB").and_then(|text| text.parse().ok());
     let mut replica = env::var("LATTICELOG_REPLICATE_TO").ok();
+    let mut witness = env_text("LATTICELOG_WITNESS");
     let mut readers = None;
     let mut options = RunOptions {
         allow_insecure_http: env::var("LATTICELOG_ALLOW_INSECURE_HTTP").as_deref() == Ok("1"),
@@ -210,6 +212,10 @@ fn main() -> io::Result<()> {
             }
             Some("--replicate-to") => replica = Some(string_arg(&mut args)?),
             Some("--replica") => options.replica = true,
+            Some("--witness") => witness = Some(string_arg(&mut args)?),
+            Some("--witness-server") => options.witness_server = true,
+            Some("--auto-failover") => options.auto_failover = true,
+            Some("--lease-ttl") => options.lease_ttl = duration(&string_arg(&mut args)?)?,
             Some("--replicated-ack-timeout") => {
                 options.replicated_ack_timeout = duration(&string_arg(&mut args)?)?
             }
@@ -243,7 +249,9 @@ fn main() -> io::Result<()> {
     options.key_command = key_command.or(file.key_command.clone());
     options.kms = kms.or(file.kms.clone());
     options.tier_storage = tier_storage.or(file.tier_storage.clone());
-    options.tier_cache_mb = tier_cache_mb.or(file.tier_cache_mb).unwrap_or(options.tier_cache_mb);
+    options.tier_cache_mb = tier_cache_mb
+        .or(file.tier_cache_mb)
+        .unwrap_or(options.tier_cache_mb);
     options.metrics_anonymous |= file.metrics_anonymous.unwrap_or(false);
     options.allow_insecure_http |= file.allow_insecure_http.unwrap_or(false);
     options.readers = readers.or(file.max_readers).unwrap_or(options.readers);
@@ -321,6 +329,12 @@ fn main() -> io::Result<()> {
     options.data = data;
     options.tokens = tokens;
     options.listen = listen;
+    if let Some(target) = witness {
+        let token = env_text("LATTICELOG_WITNESS_TOKEN").ok_or_else(|| {
+            io::Error::other("LATTICELOG_WITNESS_TOKEN is required with --witness")
+        })?;
+        options.witness_target = Some((target, token));
+    }
     if let Some(target) = replica {
         let token = env::var("LATTICELOG_REPLICA_TOKEN")
             .ok()
@@ -347,6 +361,7 @@ fn secrets_from_files() -> io::Result<()> {
     for name in [
         "LATTICELOG_CERT_PASSWORD",
         "LATTICELOG_REPLICA_TOKEN",
+        "LATTICELOG_WITNESS_TOKEN",
         "LATTICELOG_ADMIN_TOKEN",
         "AWS_ACCESS_KEY_ID",
         "AWS_SECRET_ACCESS_KEY",

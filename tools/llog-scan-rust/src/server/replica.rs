@@ -17,6 +17,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[derive(Clone)]
 pub struct Config {
     endpoint: String,
     /// `scheme://authority` of the replica, for `/v1/ha/...`.
@@ -301,7 +302,7 @@ fn listen(server: Arc<Server>, config: Config, stop: Arc<AtomicBool>) {
     }
 }
 
-fn fence(server: &Server, epoch: u64) {
+pub(super) fn fence(server: &Server, epoch: u64) {
     let outcome = server.ha.fence(epoch);
     server.replication.notify.notify_waiters();
     match outcome {

@@ -2,6 +2,12 @@
 "use strict";
 
 I18N.add({
+  "Start the server with --encrypt-data and a key provider (--encryption-key-file, --key-command or --kms).": "Inicia el servidor con --encrypt-data y un proveedor de claves (--encryption-key-file, --key-command o --kms).",
+  "Start the server with --tier-storage s3://bucket/prefix, then give namespaces a tiering policy.": "Inicia el servidor con --tier-storage s3://bucket/prefijo y luego da a los namespaces una política de niveles.",
+  "Block cache": "Caché de bloques",
+  "{hits} hits · {misses} misses · {used} of {limit}": "{hits} aciertos · {misses} fallos · {used} de {limit}",
+  "Where the data lives and how much space it takes.": "Dónde están los datos y cuánto espacio ocupan.",
+  "Rules by severity, service or attribute (a filter) rewrite a segment to drop only the expired records; event references do not change. Holds on records protect what matches them.": "Las reglas por severidad, servicio o atributo (un filtro) reescriben un segmento para quitar solo los registros vencidos; las referencias de los eventos no cambian. Las retenciones sobre registros protegen lo que coincide con ellas.",
   "Batches since start": "Lotes desde el inicio",
   "Last batch": "Último lote",
   "Last producer sequence": "Última secuencia del productor",
@@ -189,7 +195,6 @@ I18N.add({
   "Nothing to apply": "Nada que aplicar",
   "Nothing would be erased.": "No se suprimiría nada.",
   "Nothing would be removed now": "Ahora no se eliminaría nada",
-  "Object storage tiers are not implemented: the server only queries the local disk. Archived segments stay in the archive directory (and its remote copy) and are read with the command-line tools.": "Los niveles de almacenamiento de objetos no están implementados: el servidor solo consulta el disco local. Los segmentos archivados quedan en el directorio de archivo histórico (y en su copia remota) y se leen con las herramientas de línea de comandos.",
   "of {total}": "de {total}",
   "Offset": "Desplazamiento",
   "Oldest record": "Registro más antiguo",
@@ -210,7 +215,6 @@ I18N.add({
   "Policies": "Políticas",
   "Policies are applied only when a retention job runs or when you apply them from a preview.": "Las políticas solo se aplican cuando se ejecuta un job de retención o cuando las aplicas desde una vista previa.",
   "Policies by namespace": "Políticas por namespace",
-  "Policies by severity, service or attribute are not available: a segment mixes them, and retention removes whole segments.": "No hay políticas por severidad, servicio o atributo: un segmento los mezcla y la retención elimina segmentos completos.",
   "Policies, the archive directory and retention jobs checked.": "Se revisaron las políticas, el directorio de archivo histórico y los jobs de retención.",
   "Policy used: {policy}.": "Política usada: {policy}.",
   "Preview and apply…": "Vista previa y aplicar…",
@@ -218,7 +222,6 @@ I18N.add({
   "Producers create one on their first batch, or create one here.": "Los productores crean uno con su primer lote, o puedes crearlo aquí.",
   "Producers send batches": "Los productores envían lotes",
   "Project": "Proyecto",
-  "Protect the data directory with disk encryption and file permissions.": "Protege el directorio de datos con cifrado de disco y permisos de archivo.",
   "Purge for good": "Purgar definitivamente",
   "Purged": "Purgado",
   "Quota used": "Cuota usada",
@@ -327,7 +330,6 @@ I18N.add({
   "Verify {ns}": "Verificar {ns}",
   "Warm and cold tiers": "Niveles templado y frío",
   "What if": "Y si…",
-  "Where the data lives and how much space it takes; only this server's disk is queried.": "Dónde están los datos y cuánto espacio ocupan; solo se consulta el disco de este servidor.",
   "While held, retention, deletion, purge and erasure are refused for this namespace.": "Mientras dure, se rechazan la retención, la eliminación, la purga y la supresión de este namespace.",
   "Whole sealed segments whose newest record is older; e.g. 7d, 12h, 52w": "Segmentos sellados completos cuyo registro más reciente es más antiguo; p. ej. 7d, 12h, 52w",
   "Write a filter": "Escribe un filtro",
@@ -1215,15 +1217,21 @@ async function renderStorage() {
     have.push([tx("Keys loaded"), num(enc.keys ?? 0)]);
   } else missing.push([tx("Backups and archives"), ui.health("unprotected", tx("Not encrypted")), h("span", { class: "muted small", text: tx("Start the server with a key file to encrypt them.") })]);
   if (enc.live_data) have.push([tx("Live data"), ui.status("ok", tx("Encrypted"))]);
-  else missing.push([tx("Encryption at rest"), ui.health("unimplemented"), h("span", { class: "muted small", text: tx("Protect the data directory with disk encryption and file permissions.") })]);
-  missing.push([tx("Warm and cold tiers"), ui.health("unimplemented"), h("span", { class: "muted small", text: tx("Object storage tiers are not implemented: the server only queries the local disk. Archived segments stay in the archive directory (and its remote copy) and are read with the command-line tools.") })]);
+  else missing.push([tx("Encryption at rest"), ui.health("unconfigured"), h("span", { class: "muted small", text: tx("Start the server with --encrypt-data and a key provider (--encryption-key-file, --key-command or --kms).") })]);
+  const warm = st.warm || {};
+  if (warm.available) {
+    have.push([tx("Warm and cold tiers"), ui.status("ok", tx("Configured"))]);
+    if (warm.target) have.push([tx("Target"), h("code", { text: warm.target })]);
+    const c = warm.cache || {};
+    have.push([tx("Block cache"), tx("{hits} hits · {misses} misses · {used} of {limit}", { hits: num(c.hits ?? 0), misses: num(c.misses ?? 0), used: bytes(c.bytes ?? 0), limit: bytes(c.limit_bytes ?? 0) })]);
+  } else missing.push([tx("Warm and cold tiers"), ui.health("unconfigured"), h("span", { class: "muted small", text: tx("Start the server with --tier-storage s3://bucket/prefix, then give namespaces a tiering policy.") })]);
 
   out.push(h("div", { class: "adm-cols-2" },
     ui.panel(tx("Directories"), { note: tx("On this server's disks") }, dirs),
     have.length ? ui.panel(tx("Copies and encryption"), {}, h("div", { class: "adm-box" }, ui.kv(have))) : null));
   out.push(ui.fold(tx("Not available on this server"), h("div", { class: "adm-box" }, ui.kv(missing))));
 
-  return ui.page({ title: tx("Storage"), scope: global ? "server" : "mine", intro: tx("Where the data lives and how much space it takes; only this server's disk is queried.") }, ...out);
+  return ui.page({ title: tx("Storage"), scope: global ? "server" : "mine", intro: tx("Where the data lives and how much space it takes.") }, ...out);
 }
 
 // ------------------------------------------------------------------ retention
@@ -1515,7 +1523,7 @@ async function renderRetention() {
     more: [
       tx("Retention removes whole sealed segments whose newest record is older than the limit, or the oldest ones over a size. The segment being written is never removed, and nothing under legal hold is."),
       h("p", {}, ui.term(tx("Sealed segments"), tx("Closed and read-only; retention removes whole sealed segments")), " · ", ui.term(tx("Open segment"), tx("Receives new records; never removed by retention"))),
-      tx("Policies by severity, service or attribute are not available: a segment mixes them, and retention removes whole segments."),
+      tx("Rules by severity, service or attribute (a filter) rewrite a segment to drop only the expired records; event references do not change. Holds on records protect what matches them."),
     ],
     actions: [h("button", { type: "button", class: "primary", onclick: () => scheduleDrawer(namespaces) }, icon("plus"), " ", tx("Schedule retention"))],
   },

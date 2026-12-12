@@ -28,7 +28,6 @@ use std::{
 };
 
 mod backup;
-pub mod tier;
 mod encoding;
 #[cfg(test)]
 mod level_curve;
@@ -36,6 +35,7 @@ mod recovery;
 mod repair;
 mod rewrite;
 pub mod sidecar;
+pub mod tier;
 
 pub use backup::*;
 use encoding::*;
@@ -228,7 +228,9 @@ impl ReadSnapshot {
                     if !history.retired.contains(&id) && !tier::segment_path(&path).exists() {
                         match tier::open_remote(&path, &mut scanner) {
                             Ok(segment) => snapshot.segments.push(Arc::new(segment)),
-                            Err(error) => issues.push(issue(&path, "CorruptBlock", 0, &error.to_string())),
+                            Err(error) => {
+                                issues.push(issue(&path, "CorruptBlock", 0, &error.to_string()))
+                            }
                         }
                     }
                     continue;
@@ -1101,7 +1103,13 @@ fn append_block(
     let ctx = if new_contexts == 0 {
         Vec::new()
     } else {
-        frame(2, 0, new_contexts as u32, &ctx_bytes, active.sealer.as_deref())?
+        frame(
+            2,
+            0,
+            new_contexts as u32,
+            &ctx_bytes,
+            active.sealer.as_deref(),
+        )?
     };
     let context_offset = seg.length + schema_frame.len() as u64;
     let ctx_entry = Entry::new(context_offset, ctx.len() as u64, 2, new_contexts as u32);
@@ -1119,7 +1127,13 @@ fn append_block(
                 first: Some(first),
             },
         )?;
-        let data = frame(3, codec, rows.len() as u32, &records, active.sealer.as_deref())?;
+        let data = frame(
+            3,
+            codec,
+            rows.len() as u32,
+            &records,
+            active.sealer.as_deref(),
+        )?;
         let mut entry = Entry::new(offset, data.len() as u64, 3, rows.len() as u32);
         entry.records(rows, first, &schemas, catalog, &remap);
         active
@@ -1195,7 +1209,10 @@ impl Store {
         // Segments in object storage (`tier`), and what an interrupted move or download left behind.
         let mut stubs = Vec::new();
         for path in &paths {
-            let name = path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
+            let name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or_default();
             if let Some(id) = tier::stub_id(path) {
                 stubs.push((id, path.clone()));
             } else if name.starts_with(".fetch-") || name.ends_with(".partial") {
@@ -1623,7 +1640,12 @@ impl Store {
         if let Some(mut active) = self.active.take() {
             let result = (|| {
                 let segment = Arc::make_mut(&mut active.segment);
-                append_footer(&mut active.file, segment, &active.link_keys, active.sealer.as_deref())?;
+                append_footer(
+                    &mut active.file,
+                    segment,
+                    &active.link_keys,
+                    active.sealer.as_deref(),
+                )?;
                 // Sealed snapshots read the index file; they no longer keep the writer's index in memory.
                 segment.live = None;
                 append_manifest(&self.dir, &active.segment, active.file.metadata()?.len())
@@ -1854,7 +1876,6 @@ impl Store {
         writeln!(file, "{:08x} {data}", crc32fast::hash(data.as_bytes()))?;
         file.sync_all()
     }
-
 
     /// Every producer this store has a cursor for: the sequence it is stored through (persisted), and what this
     /// process saw of it since it started. Most recently seen first, then by name; at most `limit`.

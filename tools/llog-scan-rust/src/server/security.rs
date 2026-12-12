@@ -49,12 +49,19 @@ fn key_of(segment: &super::store::Segment) -> Option<String> {
 fn current_key(server: &Server, namespace: &super::Namespace) -> Option<String> {
     let path = server.store_path(&namespace.name);
     (server.encrypt_data && server.data_keys.is_some())
-        .then(|| datakeys::describe(&path)["active"].as_str().map(str::to_owned))
+        .then(|| {
+            datakeys::describe(&path)["active"]
+                .as_str()
+                .map(str::to_owned)
+        })
         .flatten()
 }
 
 /// `GET /v1/admin/security`: the key provider, and per namespace its data keys and how its segments are stored.
-pub async fn status(State(server): State<Arc<Server>>, headers: HeaderMap) -> ApiResult<Json<Value>> {
+pub async fn status(
+    State(server): State<Arc<Server>>,
+    headers: HeaderMap,
+) -> ApiResult<Json<Value>> {
     let token = server.auth.require(&headers, ADMIN)?;
     spawn_blocking(move || {
         let names = server.list(&token).map_err(ApiError::storage)?;
@@ -123,13 +130,30 @@ pub async fn rotate(
         let namespace = server.open(&ns, false)?;
         let _admin = namespace.admin.lock().expect("admin operation");
         let path = server.store_path(&ns);
-        let sealer = keys
-            .rotate(&path, &namespace.store_id)
-            .map_err(|error| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "keys_unavailable", error.to_string()))?;
-        namespace.writer.lock().expect("writer lock").set_sealer(Some(sealer)).map_err(ApiError::storage)?;
+        let sealer = keys.rotate(&path, &namespace.store_id).map_err(|error| {
+            ApiError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "keys_unavailable",
+                error.to_string(),
+            )
+        })?;
+        namespace
+            .writer
+            .lock()
+            .expect("writer lock")
+            .set_sealer(Some(sealer))
+            .map_err(ApiError::storage)?;
         let described = datakeys::describe(&path);
-        server.audit.action(&token, "keys.rotate", &ns, Some(&ns), json!({"active": described["active"]}));
-        Ok(Json(json!({"namespace": ns, "active": described["active"], "data_keys": described})))
+        server.audit.action(
+            &token,
+            "keys.rotate",
+            &ns,
+            Some(&ns),
+            json!({"active": described["active"]}),
+        );
+        Ok(Json(
+            json!({"namespace": ns, "active": described["active"], "data_keys": described}),
+        ))
     })
     .await
     .map_err(ApiError::storage)?
@@ -137,13 +161,24 @@ pub async fn rotate(
 
 /// `POST /v1/admin/keys/rewrap`: wraps every data key of every namespace again with the provider's current
 /// key-encryption key, after it was rotated. Records are not rewritten. Global administrators only.
-pub async fn rewrap(State(server): State<Arc<Server>>, headers: HeaderMap) -> ApiResult<Json<Value>> {
+pub async fn rewrap(
+    State(server): State<Arc<Server>>,
+    headers: HeaderMap,
+) -> ApiResult<Json<Value>> {
     let token = server.auth.require(&headers, ADMIN)?;
     if !token.global() {
-        return Err(ApiError::new(StatusCode::FORBIDDEN, "forbidden", "rewrapping needs a global administrator"));
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            "rewrapping needs a global administrator",
+        ));
     }
     let Some(keys) = server.data_keys.clone() else {
-        return Err(ApiError::new(StatusCode::CONFLICT, "encryption_off", "no key provider is configured"));
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "encryption_off",
+            "no key provider is configured",
+        ));
     };
     spawn_blocking(move || {
         let mut changed = BTreeMap::new();
@@ -153,12 +188,24 @@ pub async fn rewrap(State(server): State<Arc<Server>>, headers: HeaderMap) -> Ap
                 continue;
             }
             let count = keys.rewrap(&path).map_err(|error| {
-                ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "keys_unavailable", format!("{name}: {error}"))
+                ApiError::new(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "keys_unavailable",
+                    format!("{name}: {error}"),
+                )
             })?;
             changed.insert(name, count);
         }
-        server.audit.action(&token, "keys.rewrap", "*", None, json!({"rewrapped": changed}));
-        Ok(Json(json!({"kek": keys.provider().current_kek().ok(), "rewrapped": changed})))
+        server.audit.action(
+            &token,
+            "keys.rewrap",
+            "*",
+            None,
+            json!({"rewrapped": changed}),
+        );
+        Ok(Json(
+            json!({"kek": keys.provider().current_kek().ok(), "rewrapped": changed}),
+        ))
     })
     .await
     .map_err(ApiError::storage)?

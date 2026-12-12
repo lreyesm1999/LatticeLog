@@ -125,6 +125,14 @@ impl Audit {
         }));
     }
 
+    /// Records an action the server took on its own (automatic failover).
+    pub fn system(&self, action: &str, detail: Value) {
+        self.push(json!({
+            "time": super::time_text(now_nanos()), "action": action, "actor": "system",
+            "target": "server", "namespace": null, "detail": detail,
+        }));
+    }
+
     /// The newest `limit` entries that pass `keep`, newest first, read from the daily files between `days` (inclusive
     /// `YYYYMMDD` bounds, oldest then newest; files outside are not read). Entries whose checksum does not match are
     /// returned as `{"tampered": true}` when `tampered` is set (they have no time or actor to filter on), otherwise

@@ -74,10 +74,13 @@ fn unenvelope(plain: &[u8], context: &[u8]) -> io::Result<[u8; 32]> {
 pub fn provider(uri: &str) -> io::Result<Arc<dyn KeyProvider>> {
     if let Some(rest) = uri.strip_prefix("vault-transit://") {
         let (mount, key) = rest.rsplit_once('/').ok_or_else(|| {
-            io::Error::other("--kms vault-transit://<mount>/<key>, e.g. vault-transit://transit/latticelog")
+            io::Error::other(
+                "--kms vault-transit://<mount>/<key>, e.g. vault-transit://transit/latticelog",
+            )
         })?;
         let address = var("VAULT_ADDR").ok_or_else(|| io::Error::other("VAULT_ADDR is not set"))?;
-        let token = secret("VAULT_TOKEN")?.ok_or_else(|| io::Error::other("VAULT_TOKEN is not set"))?;
+        let token =
+            secret("VAULT_TOKEN")?.ok_or_else(|| io::Error::other("VAULT_TOKEN is not set"))?;
         return Ok(Arc::new(Vault {
             address: address.trim_end_matches('/').to_owned(),
             mount: mount.trim_matches('/').to_owned(),
@@ -98,7 +101,9 @@ pub fn provider(uri: &str) -> io::Result<Arc<dyn KeyProvider>> {
             .split_once("://")
             .filter(|(scheme, host)| matches!(*scheme, "http" | "https") && !host.contains('/'))
             .map(|(scheme, host)| (scheme.to_owned(), host.to_owned()))
-            .ok_or_else(|| io::Error::other("LATTICELOG_KMS_ENDPOINT must look like https://host[:port]"))?;
+            .ok_or_else(|| {
+                io::Error::other("LATTICELOG_KMS_ENDPOINT must look like https://host[:port]")
+            })?;
         let credentials = s3::Credentials {
             access_key: var("AWS_ACCESS_KEY_ID").unwrap_or_default(),
             secret_key: secret("AWS_SECRET_ACCESS_KEY")?.unwrap_or_default(),
@@ -135,7 +140,8 @@ struct Vault {
 impl Vault {
     fn call(&self, method: &str, path: &str, body: Option<Value>) -> io::Result<Value> {
         let url = format!("{}/v1/{}/{path}", self.address, self.mount);
-        let failed = |error: ureq::Error| io::Error::other(format!("Vault {method} {path}: {error}"));
+        let failed =
+            |error: ureq::Error| io::Error::other(format!("Vault {method} {path}: {error}"));
         let response = match body {
             Some(body) => {
                 let mut request = self.agent.post(&url).header("X-Vault-Token", &self.token);
@@ -171,7 +177,10 @@ impl Vault {
             } else {
                 io::ErrorKind::Other
             };
-            return Err(io::Error::new(kind, format!("Vault {path}: HTTP {status} {errors}")));
+            return Err(io::Error::new(
+                kind,
+                format!("Vault {path}: HTTP {status} {errors}"),
+            ));
         }
         Ok(value)
     }
@@ -198,7 +207,10 @@ impl KeyProvider for Vault {
             .as_str()
             .ok_or_else(|| io::Error::other("Vault encrypt: no ciphertext in the answer"))?;
         let version = ciphertext.split(':').nth(1).unwrap_or("v0");
-        Ok((format!("vault:{}:{version}", self.key), ciphertext.to_owned()))
+        Ok((
+            format!("vault:{}:{version}", self.key),
+            ciphertext.to_owned(),
+        ))
     }
 
     fn unwrap(&self, _kek: &str, wrapped: &str, context: &[u8]) -> io::Result<[u8; 32]> {
@@ -282,7 +294,10 @@ impl Kms {
             } else {
                 io::ErrorKind::Other
             };
-            return Err(io::Error::new(kind, format!("KMS {action}: HTTP {status} {code}")));
+            return Err(io::Error::new(
+                kind,
+                format!("KMS {action}: HTTP {status} {code}"),
+            ));
         }
         Ok(value)
     }
@@ -310,7 +325,10 @@ impl KeyProvider for Kms {
         let blob = reply["CiphertextBlob"]
             .as_str()
             .ok_or_else(|| io::Error::other("KMS Encrypt: no CiphertextBlob in the answer"))?;
-        Ok((reply["KeyId"].as_str().unwrap_or(&self.key).to_owned(), blob.to_owned()))
+        Ok((
+            reply["KeyId"].as_str().unwrap_or(&self.key).to_owned(),
+            blob.to_owned(),
+        ))
     }
 
     fn unwrap(&self, kek: &str, wrapped: &str, context: &[u8]) -> io::Result<[u8; 32]> {

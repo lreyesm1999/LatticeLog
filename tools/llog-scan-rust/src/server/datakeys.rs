@@ -77,7 +77,8 @@ impl KeyringProvider {
                 output.status
             )));
         }
-        let text = String::from_utf8(output.stdout).map_err(|_| invalid("key command output is not UTF-8"))?;
+        let text = String::from_utf8(output.stdout)
+            .map_err(|_| invalid("key command output is not UTF-8"))?;
         Ok(Self {
             keyring: Arc::new(Keyring::parse(&text)?),
             kind: "command",
@@ -113,7 +114,9 @@ impl KeyProvider for KeyringProvider {
                 format!("key-encryption key {kek} is not in the key file"),
             )
         })?;
-        let sealed = STANDARD.decode(wrapped).map_err(|_| invalid("wrapped data key is not base64"))?;
+        let sealed = STANDARD
+            .decode(wrapped)
+            .map_err(|_| invalid("wrapped data key is not base64"))?;
         if sealed.len() < 24 + 16 {
             return Err(invalid("wrapped data key too short"));
         }
@@ -121,7 +124,9 @@ impl KeyProvider for KeyringProvider {
         aad.extend_from_slice(context);
         let mut plain = Vec::new();
         frames::open(&key, &aad, &sealed, &mut plain)?;
-        plain.try_into().map_err(|_| invalid("a data key has 32 bytes"))
+        plain
+            .try_into()
+            .map_err(|_| invalid("a data key has 32 bytes"))
     }
 
     fn describe(&self) -> Value {
@@ -170,7 +175,10 @@ fn write(dir: &Path, value: &Value) -> io::Result<()> {
 fn parse_id(text: &str) -> io::Result<[u8; 8]> {
     let bytes = (0..text.len())
         .step_by(2)
-        .map(|i| text.get(i..i + 2).and_then(|pair| u8::from_str_radix(pair, 16).ok()))
+        .map(|i| {
+            text.get(i..i + 2)
+                .and_then(|pair| u8::from_str_radix(pair, 16).ok())
+        })
         .collect::<Option<Vec<u8>>>()
         .ok_or_else(|| invalid("invalid data key id"))?;
     bytes.try_into().map_err(|_| invalid("invalid data key id"))
@@ -207,7 +215,10 @@ impl DataKeys {
                     &context(&store_id, id),
                 )
                 .map_err(|error| {
-                    io::Error::new(error.kind(), format!("data key {id} of {}: {error}", dir.display()))
+                    io::Error::new(
+                        error.kind(),
+                        format!("data key {id} of {}: {error}", dir.display()),
+                    )
                 })?;
             let sealer = frames::Sealer::new(parsed, key);
             if value["active"].as_str() == Some(id) {
@@ -235,7 +246,12 @@ impl DataKeys {
         self.add_key(dir, store_id, current)
     }
 
-    fn add_key(&self, dir: &Path, store_id: &str, current: Option<Value>) -> io::Result<Arc<frames::Sealer>> {
+    fn add_key(
+        &self,
+        dir: &Path,
+        store_id: &str,
+        current: Option<Value>,
+    ) -> io::Result<Arc<frames::Sealer>> {
         let mut key = [0; 32];
         let mut id = [0; 8];
         getrandom::fill(&mut key).map_err(|error| io::Error::other(error.to_string()))?;
@@ -354,7 +370,11 @@ mod tests {
         let store = "0123456789abcdef0123456789abcdef";
         let keys = DataKeys::new(provider(K1));
         let first = keys.ensure(&dir, store).unwrap();
-        assert_eq!(keys.ensure(&dir, store).unwrap().id(), first.id(), "ensure keeps the active key");
+        assert_eq!(
+            keys.ensure(&dir, store).unwrap().id(),
+            first.id(),
+            "ensure keeps the active key"
+        );
         let text = fs::read_to_string(dir.join(FILE)).unwrap();
         assert!(!text.contains(K1), "{text}");
         let second = keys.rotate(&dir, store).unwrap();
@@ -368,7 +388,8 @@ mod tests {
         assert_eq!(only_new.load(&dir).unwrap().unwrap().id(), second.id());
         // The old KEK alone no longer opens them; a wrapped key moved to another store does not unwrap.
         assert!(DataKeys::new(provider(K1)).load(&dir).is_err());
-        let mut value: Value = serde_json::from_str(&fs::read_to_string(dir.join(FILE)).unwrap()).unwrap();
+        let mut value: Value =
+            serde_json::from_str(&fs::read_to_string(dir.join(FILE)).unwrap()).unwrap();
         value["store_id"] = json!("ffffffffffffffffffffffffffffffff");
         fs::write(dir.join(FILE), value.to_string()).unwrap();
         assert!(only_new.load(&dir).is_err());

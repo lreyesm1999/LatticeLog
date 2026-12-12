@@ -34,7 +34,9 @@ pub fn register(id: [u8; 8], key: [u8; 32]) {
 }
 
 fn key(id: &[u8]) -> io::Result<[u8; 32]> {
-    let id: [u8; 8] = id.try_into().map_err(|_| invalid("sealed data too short"))?;
+    let id: [u8; 8] = id
+        .try_into()
+        .map_err(|_| invalid("sealed data too short"))?;
     keys()
         .read()
         .expect("data keys")
@@ -175,7 +177,12 @@ pub(super) fn seal(key: &[u8; 32], aad: &[u8], data: &[u8], out: &mut Vec<u8>) -
 }
 
 #[cfg(feature = "encryption")]
-pub(super) fn open(key: &[u8; 32], aad: &[u8], sealed: &[u8], plain: &mut Vec<u8>) -> io::Result<()> {
+pub(super) fn open(
+    key: &[u8; 32],
+    aad: &[u8],
+    sealed: &[u8],
+    plain: &mut Vec<u8>,
+) -> io::Result<()> {
     use chacha20poly1305::{AeadInOut, KeyInit, XChaCha20Poly1305};
     let (nonce, rest) = sealed.split_at(NONCE);
     let (ciphertext, tag) = rest.split_at(rest.len() - TAG);
@@ -185,7 +192,9 @@ pub(super) fn open(key: &[u8; 32], aad: &[u8], sealed: &[u8], plain: &mut Vec<u8
     plain.extend_from_slice(ciphertext);
     XChaCha20Poly1305::new(&(*key).into())
         .decrypt_inout_detached(&nonce.into(), aad, plain.as_mut_slice().into(), &tag.into())
-        .map_err(|_| invalid("encrypted data failed authentication (changed, truncated or wrong key)"))
+        .map_err(|_| {
+            invalid("encrypted data failed authentication (changed, truncated or wrong key)")
+        })
 }
 
 #[cfg(not(feature = "encryption"))]
@@ -219,7 +228,10 @@ mod tests {
         let sealer = Sealer::new([7; 8], [9; 32]);
         let sealed = sealer.seal_frame(&fields(), b"0123456789").unwrap();
         assert_eq!(sealed.len(), 10 + crate::ENCRYPTION_OVERHEAD);
-        assert!(!sealed.windows(10).any(|w| w == b"0123456789"), "no plaintext in the frame");
+        assert!(
+            !sealed.windows(10).any(|w| w == b"0123456789"),
+            "no plaintext in the frame"
+        );
         let mut plain = Vec::new();
         open_frame(&fields(), &sealed, &mut plain).unwrap();
         assert_eq!(plain, b"0123456789");
@@ -229,7 +241,10 @@ mod tests {
         for at in 0..sealed.len() {
             let mut changed = sealed.clone();
             changed[at] ^= 1;
-            assert!(open_frame(&fields(), &changed, &mut plain).is_err(), "byte {at}");
+            assert!(
+                open_frame(&fields(), &changed, &mut plain).is_err(),
+                "byte {at}"
+            );
         }
         let mut other = fields();
         other[10] = 1;

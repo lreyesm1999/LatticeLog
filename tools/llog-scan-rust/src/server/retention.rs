@@ -92,7 +92,10 @@ impl<'a> Classes<'a> {
                     return Err(format!("rule {}: where is required", i + 1));
                 }
                 if rule.keep && rule.max_age.is_some() {
-                    return Err(format!("rule {}: keep and max_age exclude each other", i + 1));
+                    return Err(format!(
+                        "rule {}: keep and max_age exclude each other",
+                        i + 1
+                    ));
                 }
                 if rule.name.chars().count() > 64 {
                     return Err(format!("rule {}: name is limited to 64 characters", i + 1));
@@ -113,9 +116,17 @@ impl<'a> Classes<'a> {
                     },
                 });
             }
-            default_age = policy.max_age.as_deref().map(|text| age(text, "max_age")).transpose()?;
+            default_age = policy
+                .max_age
+                .as_deref()
+                .map(|text| age(text, "max_age"))
+                .transpose()?;
         }
-        Ok(Self { holds, rules, default_age })
+        Ok(Self {
+            holds,
+            rules,
+            default_age,
+        })
     }
 
     pub fn label(&self, class: usize) -> &str {
@@ -132,7 +143,12 @@ impl<'a> Classes<'a> {
             .min()
     }
 
-    pub fn held(&self, block: &wire::Block<'_>, row: &wire::Row<'_>, segment: &Segment) -> io::Result<bool> {
+    pub fn held(
+        &self,
+        block: &wire::Block<'_>,
+        row: &wire::Row<'_>,
+        segment: &Segment,
+    ) -> io::Result<bool> {
         for hold in &self.holds {
             if hold.matches(block, row, &segment.schemas, &segment.contexts)? {
                 return Ok(true);
@@ -153,7 +169,10 @@ impl<'a> Classes<'a> {
         }
         let mut class = (self.rules.len(), self.default_age);
         for (i, rule) in self.rules.iter().enumerate() {
-            if rule.predicate.matches(block, row, &segment.schemas, &segment.contexts)? {
+            if rule
+                .predicate
+                .matches(block, row, &segment.schemas, &segment.contexts)?
+            {
                 if rule.keep {
                     return Ok(Fate::Kept);
                 }
@@ -191,7 +210,9 @@ fn judge(classes: &Classes<'_>, segment: &Segment, now: i64) -> io::Result<Judge
                     judged.expired += 1;
                     *judged.by_class.entry(class).or_default() += 1;
                 }
-                Fate::Lives(Some(at)) => judged.next = Some(judged.next.map_or(at, |next| next.min(at))),
+                Fate::Lives(Some(at)) => {
+                    judged.next = Some(judged.next.map_or(at, |next| next.min(at)))
+                }
                 Fate::Lives(None) => {}
             }
         }
@@ -205,7 +226,12 @@ enum Action {
     /// Every record goes.
     Remove { reason: String, records: u64 },
     /// Expired records go (`unprotected`: every record that is not held or kept, for `max_mb`).
-    Rewrite { unprotected: bool, records: u64, kept: u64, reason: String },
+    Rewrite {
+        unprotected: bool,
+        records: u64,
+        kept: u64,
+        reason: String,
+    },
 }
 
 struct Planned<'s> {
@@ -242,10 +268,15 @@ fn load_state(dir: &Path, hash: &str) -> HashMap<u64, i64> {
 }
 
 fn save_state(dir: &Path, hash: &str, next: &BTreeMap<u64, i64>) -> io::Result<()> {
-    let next: serde_json::Map<String, Value> =
-        next.iter().map(|(id, at)| (id.to_string(), json!(at.to_string()))).collect();
+    let next: serde_json::Map<String, Value> = next
+        .iter()
+        .map(|(id, at)| (id.to_string(), json!(at.to_string())))
+        .collect();
     let staging = dir.join(format!("{STATE_FILE}.tmp"));
-    fs::write(&staging, serde_json::to_vec(&json!({"policy": hash, "next": next}))?)?;
+    fs::write(
+        &staging,
+        serde_json::to_vec(&json!({"policy": hash, "next": next}))?,
+    )?;
     fs::rename(staging, dir.join(STATE_FILE))
 }
 
@@ -268,7 +299,9 @@ pub fn apply(
     now: i64,
 ) -> ApiResult<Value> {
     let classes = Classes::compile(Some(policy), holds).map_err(ApiError::invalid)?;
-    let max_bytes = policy.max_mb.map(|n| n.clamp(1, i32::MAX as u64) * 1024 * 1024);
+    let max_bytes = policy
+        .max_mb
+        .map(|n| n.clamp(1, i32::MAX as u64) * 1024 * 1024);
     let dir = server.store_path(ns);
     let hash = policy_hash(policy, holds);
     let cached = load_state(&dir, &hash);
@@ -278,7 +311,9 @@ pub fn apply(
     for segment in &snapshot.segments {
         let bytes = match &segment.remote {
             Some(remote) => remote.bytes,
-            None => fs::metadata(&segment.path).map_err(ApiError::storage)?.len(),
+            None => fs::metadata(&segment.path)
+                .map_err(ApiError::storage)?
+                .len(),
         };
         total_bytes += bytes;
         sizes.insert(segment.id, bytes);
@@ -297,7 +332,12 @@ pub fn apply(
             skipped += 1;
             continue;
         }
-        let oldest = segment.blocks.iter().filter(|b| b.kind == 3).map(|b| b.min).min();
+        let oldest = segment
+            .blocks
+            .iter()
+            .filter(|b| b.kind == 3)
+            .map(|b| b.min)
+            .min();
         let Some(oldest) = oldest else { continue };
         match shortest {
             None => continue,
@@ -308,9 +348,8 @@ pub fn apply(
             }
             Some(_) => {}
         }
-        let result = judge(&classes, segment, now).map_err(|error| {
-            ApiError::new(StatusCode::CONFLICT, "retention_refused", error)
-        })?;
+        let result = judge(&classes, segment, now)
+            .map_err(|error| ApiError::new(StatusCode::CONFLICT, "retention_refused", error))?;
         evaluated += 1;
         if result.expired == 0 {
             next_state.insert(segment.id, result.next.unwrap_or(i64::MAX));
@@ -318,7 +357,10 @@ pub fn apply(
             plan.push(Planned {
                 segment,
                 bytes,
-                action: Action::Remove { reason: reasons(&classes, &result.by_class), records: result.total },
+                action: Action::Remove {
+                    reason: reasons(&classes, &result.by_class),
+                    records: result.total,
+                },
                 by_class: result.by_class.clone(),
             });
         } else {
@@ -342,7 +384,9 @@ pub fn apply(
         for planned in &plan {
             remaining -= match planned.action {
                 Action::Remove { .. } => planned.bytes,
-                Action::Rewrite { records, kept, .. } => planned.bytes * records / (records + kept).max(1),
+                Action::Rewrite { records, kept, .. } => {
+                    planned.bytes * records / (records + kept).max(1)
+                }
             };
         }
         let reason = format!("max_bytes {cap}");
@@ -351,18 +395,22 @@ pub fn apply(
                 break;
             }
             let bytes = sizes[&segment.id];
-            let position = plan.iter().position(|planned| planned.segment.id == segment.id);
+            let position = plan
+                .iter()
+                .position(|planned| planned.segment.id == segment.id);
             if position.is_some_and(|at| matches!(plan[at].action, Action::Remove { .. })) {
                 continue;
             }
-            if !judged.contains_key(&segment.id) {
-                let result = judge(&classes, segment, now).map_err(|error| {
-                    ApiError::new(StatusCode::CONFLICT, "retention_refused", error)
-                })?;
-                evaluated += 1;
-                judged.insert(segment.id, result);
-            }
-            let result = &judged[&segment.id];
+            let result = match judged.entry(segment.id) {
+                std::collections::hash_map::Entry::Occupied(known) => known.into_mut(),
+                std::collections::hash_map::Entry::Vacant(slot) => {
+                    evaluated += 1;
+                    slot.insert(judge(&classes, segment, now).map_err(|error| {
+                        ApiError::new(StatusCode::CONFLICT, "retention_refused", error)
+                    })?)
+                }
+            };
+            let result = &*result;
             if result.protected == result.total {
                 continue;
             }
@@ -371,7 +419,10 @@ pub fn apply(
                 Action::Remove { .. } => bytes,
             });
             let action = if result.protected == 0 {
-                Action::Remove { reason: reason.clone(), records: result.total }
+                Action::Remove {
+                    reason: reason.clone(),
+                    records: result.total,
+                }
             } else {
                 Action::Rewrite {
                     unprotected: true,
@@ -386,7 +437,12 @@ pub fn apply(
             };
             remaining = remaining.saturating_sub(after.saturating_sub(before));
             next_state.remove(&segment.id);
-            let entry = Planned { segment, bytes, action, by_class: result.by_class.clone() };
+            let entry = Planned {
+                segment,
+                bytes,
+                action,
+                by_class: result.by_class.clone(),
+            };
             match position {
                 Some(at) => plan[at] = entry,
                 None => plan.push(entry),
@@ -396,10 +452,16 @@ pub fn apply(
     let protected: u64 = judged.values().map(|result| result.protected).sum();
     let mut by_rule: BTreeMap<String, u64> = BTreeMap::new();
     for planned in &plan {
-        if let Action::Rewrite { unprotected: true, records, .. } | Action::Remove { records, .. } = planned.action
+        if let Action::Rewrite {
+            unprotected: true,
+            records,
+            ..
+        }
+        | Action::Remove { records, .. } = planned.action
             && planned.by_class.values().sum::<u64>() < records
         {
-            *by_rule.entry("max_mb".into()).or_default() += records - planned.by_class.values().sum::<u64>();
+            *by_rule.entry("max_mb".into()).or_default() +=
+                records - planned.by_class.values().sum::<u64>();
         }
         for (class, count) in &planned.by_class {
             *by_rule.entry(classes.label(*class).to_owned()).or_default() += count;
@@ -408,7 +470,11 @@ pub fn apply(
     let mut archived = None;
     if policy.archive && !dry_run && !plan.is_empty() {
         let archive = server.archive_dir.clone().ok_or_else(|| {
-            ApiError::new(StatusCode::CONFLICT, "archive_not_configured", "start the server with an archive directory")
+            ApiError::new(
+                StatusCode::CONFLICT,
+                "archive_not_configured",
+                "start the server with an archive directory",
+            )
         })?;
         let segments: Vec<_> = plan.iter().map(|planned| planned.segment.clone()).collect();
         archived = Some(
@@ -430,7 +496,10 @@ pub fn apply(
     let mut whole = Vec::new();
     for planned in &plan {
         // Segments not archived are left for the next run (archive before deletion).
-        if archived.as_ref().is_some_and(|ids| !ids.contains(&planned.segment.id)) {
+        if archived
+            .as_ref()
+            .is_some_and(|ids| !ids.contains(&planned.segment.id))
+        {
             continue;
         }
         let blocks = planned.segment.blocks.iter().filter(|b| b.kind == 3);
@@ -451,17 +520,27 @@ pub fn apply(
                 whole.push((planned.segment, detail.clone()));
                 deleted.push(detail);
             }
-            Action::Rewrite { unprotected, records, kept, reason } => {
+            Action::Rewrite {
+                unprotected,
+                records,
+                kept,
+                reason,
+            } => {
                 let mut detail = detail;
                 detail["reason"] = json!(reason);
                 detail["records_removed"] = json!(records);
                 detail["records_kept"] = json!(kept);
                 if !dry_run {
                     let unprotected = *unprotected;
-                    let leave_out = |block: &wire::Block<'_>, row: &wire::Row<'_>, source: &Segment| {
-                        let fate = classes.fate(block, row, source, now)?;
-                        Ok(if unprotected { !fate.protected() } else { matches!(fate, Fate::Expired(_)) })
-                    };
+                    let leave_out =
+                        |block: &wire::Block<'_>, row: &wire::Row<'_>, source: &Segment| {
+                            let fate = classes.fate(block, row, source, now)?;
+                            Ok(if unprotected {
+                                !fate.protected()
+                            } else {
+                                matches!(fate, Fate::Expired(_))
+                            })
+                        };
                     let outcome = super::ops::rewrite(
                         namespace,
                         vec![planned.segment.clone()],
@@ -475,11 +554,15 @@ pub fn apply(
                     detail["output_segment_id"] = outcome["output"].clone();
                     // What the rewrite kept expires no sooner than the earliest live record judged here; records kept
                     // for max_mb are all protected.
-                    if let Some(output) = outcome["output"].as_str().and_then(|id| id.parse().ok()) {
+                    if let Some(output) = outcome["output"].as_str().and_then(|id| id.parse().ok())
+                    {
                         let next = if unprotected {
                             i64::MAX
                         } else {
-                            judged.get(&planned.segment.id).and_then(|result| result.next).unwrap_or(i64::MAX)
+                            judged
+                                .get(&planned.segment.id)
+                                .and_then(|result| result.next)
+                                .unwrap_or(i64::MAX)
                         };
                         next_state.insert(output, next);
                     }
@@ -498,14 +581,22 @@ pub fn apply(
     if !dry_run {
         let mut writer = namespace.writer.lock().expect("writer lock");
         writer.delete_segments(&whole).map_err(ApiError::storage)?;
-        for detail in deleted.iter().map(|d| ("segment_removed", d)).chain(rewritten.iter().map(|d| ("segment_rewritten", d))) {
+        for detail in deleted
+            .iter()
+            .map(|d| ("segment_removed", d))
+            .chain(rewritten.iter().map(|d| ("segment_rewritten", d)))
+        {
             let mut entry = detail.1.clone();
             entry["op"] = json!(detail.0);
             writer.note_retention(entry).map_err(ApiError::storage)?;
         }
         drop(writer);
-        let live: std::collections::HashSet<u64> =
-            namespace.snapshot().segments.iter().map(|segment| segment.id).collect();
+        let live: std::collections::HashSet<u64> = namespace
+            .snapshot()
+            .segments
+            .iter()
+            .map(|segment| segment.id)
+            .collect();
         next_state.retain(|id, _| live.contains(id));
         save_state(&dir, &hash, &next_state).map_err(ApiError::storage)?;
     }

@@ -59,7 +59,11 @@ pub fn stage_rewrite(
         .iter()
         .fold(0, |required, input| required | input.required)
         & !ENCRYPTED
-        | if rewrite.sealer.is_some() { ENCRYPTED } else { 0 };
+        | if rewrite.sealer.is_some() {
+            ENCRYPTED
+        } else {
+            0
+        };
     file.write_all(&header(rewrite.output, created, required))?;
     let segment = Segment {
         id: rewrite.output,

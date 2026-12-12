@@ -40,7 +40,14 @@ pub(super) fn frame(
     payload: &[u8],
     sealer: Option<&Sealer>,
 ) -> Result<Vec<u8>> {
-    frame_with_level(kind, codec, count, payload, Compression::new(HOT_LEVEL), sealer)
+    frame_with_level(
+        kind,
+        codec,
+        count,
+        payload,
+        Compression::new(HOT_LEVEL),
+        sealer,
+    )
 }
 
 /// A frame: compressed when that saves space, then sealed with `sealer` when given (format §3.7).

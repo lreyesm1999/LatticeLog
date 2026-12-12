@@ -4,6 +4,10 @@
 "use strict";
 
 I18N.add({
+  "Each frame of a segment and each block index is sealed with its namespace's data key (XChaCha20-Poly1305).": "Cada frame de un segmento y cada índice de bloques se sella con la clave de datos de su namespace (XChaCha20-Poly1305).",
+  "Segments and indexes are stored unencrypted.": "Los segmentos y los índices se guardan sin cifrar.",
+  "Encrypt live data": "Cifrar los datos vivos",
+  "Start the server with --encrypt-data and a key provider, then migrate existing segments with latticelog-server admin keys migrate.": "Inicia el servidor con --encrypt-data y un proveedor de claves, y migra los segmentos existentes con latticelog-server admin keys migrate.",
   "* reaches every namespace, including ones created later, and with admin it can manage the whole server. Prefer listing namespaces.": "* alcanza todos los namespaces, también los que se creen después, y con admin puede gestionar todo el servidor. Mejor enumera los namespaces.",
   "0 to 3650. The purge-trash job removes namespaces older than this.": "De 0 a 3650. El job de vaciado de la papelera elimina los namespaces más antiguos que esto.",
   "1 to 8. More runs jobs sooner but competes with ingestion for disk.": "De 1 a 8. Más ejecuta los jobs antes, pero compite con la ingesta por el disco.",
@@ -104,7 +108,6 @@ I18N.add({
   "Empty: any producer name. Listed: records must carry one of these producer names.": "Vacío: cualquier nombre de productor. Con lista: los registros deben llevar uno de esos nombres.",
   "Empty: no size limit.": "Vacío: sin límite de tamaño.",
   "Encrypt backups and archives": "Cifra los backups y archivos",
-  "Encrypt the disk of the data directory": "Cifra el disco del directorio de datos",
   "Encrypted with key {id}": "Cifrado con la clave {id}",
   "Encryption": "Cifrado",
   "Encryption in transit (TLS)": "Cifrado en tránsito (TLS)",
@@ -140,7 +143,6 @@ I18N.add({
   "Last use is tracked in memory since {when}": "El último uso se registra en memoria desde {when}",
   "Last used": "Último uso",
   "Listen address": "Dirección de escucha",
-  "Live data is not encrypted by LatticeLog.": "LatticeLog no cifra los datos vivos.",
   "Local": "Local",
   "Lowercase letters, digits, dot, dash and underscore; up to three parts separated by /": "Minúsculas, dígitos, punto, guion y guion bajo; hasta tres partes separadas por /",
   "Managed tokens are stored as SHA-256 hashes; the secret is shown only when it is issued or rotated.": "Los tokens gestionados se guardan como hash SHA-256; el secreto solo se muestra al emitirlo o rotarlo.",
@@ -232,7 +234,6 @@ I18N.add({
   "Scope": "Scope",
   "Searches and reads records": "Busca y lee registros",
   "Segments already in the previous backup are shared, not copied again.": "Los segmentos que ya están en el backup anterior se comparten, no se vuelven a copiar.",
-  "Segments and indexes in the data directory are stored unencrypted: protect them with disk encryption and file permissions.": "Los segmentos e índices del directorio de datos se guardan sin cifrar: protégelos con cifrado de disco y permisos de archivo.",
   "Sends records to one namespace; nothing else": "Envía registros a un namespace; nada más",
   "Serve over HTTPS": "Sirve por HTTPS",
   "Set only at startup": "Solo se fijan al iniciar",
@@ -1078,8 +1079,9 @@ function securityControls(o, settings, audit, tokens) {
     add("encryption", tx("Backup and archive encryption"), "warn", tx("Off"), tx("Backups and archives are written unencrypted"),
       { title: tx("Encrypt backups and archives"), text: tx("Create a key with latticelog-server keygen and start with --encryption-key-file.") });
   }
-  add("live", tx("Encryption of live data"), "info", ui.health("unimplemented", tx("Not encrypted")), tx("Live data is not encrypted by LatticeLog."),
-    { title: tx("Encrypt the disk of the data directory"), text: tx("Segments and indexes in the data directory are stored unencrypted: protect them with disk encryption and file permissions.") });
+  if (f.encryption_at_rest) add("live", tx("Encryption of live data"), "ok", tx("On"), tx("Each frame of a segment and each block index is sealed with its namespace's data key (XChaCha20-Poly1305)."));
+  else add("live", tx("Encryption of live data"), "info", tx("Off"), tx("Segments and indexes are stored unencrypted."),
+    { title: tx("Encrypt live data"), text: tx("Start the server with --encrypt-data and a key provider, then migrate existing segments with latticelog-server admin keys migrate.") });
   if (f.remote_backups) add("remote", tx("Copy off this machine"), "ok", tx("On"), o?.storage?.remote?.target ? h("span", { class: "mono", text: o.storage.remote.target }) : tx("S3-compatible storage"));
   else if (!f.backups) add("remote", tx("Copy off this machine"), "off", tx("Off"), tx("No backups are configured either"));
   else {

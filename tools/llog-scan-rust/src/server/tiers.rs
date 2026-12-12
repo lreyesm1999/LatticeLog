@@ -43,9 +43,12 @@ fn crash_point(phase: &str) {
     }
 }
 
+/// A download's outcome, shared with the readers that waited for it.
+type Fetched = Result<Arc<Vec<u8>>, (io::ErrorKind, String)>;
+
 #[derive(Default)]
 struct Flight {
-    result: Mutex<Option<Result<Arc<Vec<u8>>, (io::ErrorKind, String)>>>,
+    result: Mutex<Option<Fetched>>,
     done: Condvar,
 }
 
@@ -122,7 +125,10 @@ impl BlockCache {
             return;
         }
         let staging = self.dir.join(format!("{key}.partial"));
-        if fs::write(&staging, data).and_then(|()| fs::rename(&staging, self.dir.join(key))).is_err() {
+        if fs::write(&staging, data)
+            .and_then(|()| fs::rename(&staging, self.dir.join(key)))
+            .is_err()
+        {
             let _ = fs::remove_file(&staging);
             return;
         }
@@ -186,7 +192,10 @@ impl BlockCache {
         self.misses.fetch_add(1, Ordering::Relaxed);
         let result = download().and_then(|data| {
             if data.len() as u64 != length {
-                return Err(io::Error::new(io::ErrorKind::InvalidData, "short ranged read"));
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "short ranged read",
+                ));
             }
             Ok(Arc::new(data))
         });
@@ -233,7 +242,10 @@ fn archived(error: io::Error, remote: &Remote) -> io::Error {
     if error.to_string().contains("InvalidObjectState") {
         io::Error::new(
             io::ErrorKind::Unsupported,
-            format!("{} is in an archival storage class: recall the segment ({error})", remote.object),
+            format!(
+                "{} is in an archival storage class: recall the segment ({error})",
+                remote.object
+            ),
         )
     } else {
         error
@@ -242,7 +254,10 @@ fn archived(error: io::Error, remote: &Remote) -> io::Error {
 
 impl tier::ObjectReader for Tiers {
     fn range(&self, remote: &Remote, offset: u64, length: u64) -> io::Result<Arc<Vec<u8>>> {
-        let key = format!("{}-{offset}-{length}", &remote.sha256[..32.min(remote.sha256.len())]);
+        let key = format!(
+            "{}-{offset}-{length}",
+            &remote.sha256[..32.min(remote.sha256.len())]
+        );
         self.cache.get(&key, length, || {
             self.target
                 .s3
@@ -261,7 +276,10 @@ impl tier::ObjectReader for Tiers {
         if bytes != remote.bytes || sha256 != remote.sha256 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                format!("{}: the downloaded object differs from the segment it stands for", remote.object),
+                format!(
+                    "{}: the downloaded object differs from the segment it stands for",
+                    remote.object
+                ),
             ));
         }
         file.sync_all()
@@ -272,18 +290,31 @@ impl tier::ObjectReader for Tiers {
             Some(bytes) if bytes == remote.bytes => Ok(()),
             Some(bytes) => Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                format!("{}: {bytes} bytes, the segment has {}", remote.object, remote.bytes),
+                format!(
+                    "{}: {bytes} bytes, the segment has {}",
+                    remote.object, remote.bytes
+                ),
             )),
-            None => Err(io::Error::new(io::ErrorKind::NotFound, format!("{} is missing", remote.object))),
+            None => Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("{} is missing", remote.object),
+            )),
         }
     }
 }
 
 fn segments_prefix(target: &remote::Target, ns: &str) -> String {
-    target.s3.key(&format!("{}/segments/", ns.replace('/', "~")))
+    target
+        .s3
+        .key(&format!("{}/segments/", ns.replace('/', "~")))
 }
 
-fn object_key(target: &remote::Target, ns: &str, store_id: &str, segment: &store::Segment) -> String {
+fn object_key(
+    target: &remote::Target,
+    ns: &str,
+    store_id: &str,
+    segment: &store::Segment,
+) -> String {
     format!(
         "{}{store_id}/seg-{:010}-{:08x}.llog",
         segments_prefix(target, ns),
@@ -311,14 +342,18 @@ pub fn check_policy(policy: &control::Tiering) -> ApiResult<()> {
     if let Some(cold) = &policy.cold_after
         && age(cold)? < warm
     {
-        return Err(ApiError::invalid("cold_after must not be shorter than warm_after"));
+        return Err(ApiError::invalid(
+            "cold_after must not be shorter than warm_after",
+        ));
     }
     if !policy
         .cold_storage_class
         .bytes()
         .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
     {
-        return Err(ApiError::invalid("cold_storage_class is an S3 storage class such as GLACIER"));
+        return Err(ApiError::invalid(
+            "cold_storage_class is an S3 storage class such as GLACIER",
+        ));
     }
     Ok(())
 }
@@ -341,7 +376,13 @@ pub fn run(server: &Server, ns: &str, dry_run: bool) -> ApiResult<Value> {
         .namespaces
         .get(ns)
         .and_then(|config| config.tiering.clone())
-        .ok_or_else(|| ApiError::new(StatusCode::CONFLICT, "no_tiering", "the namespace has no tiering policy"))?;
+        .ok_or_else(|| {
+            ApiError::new(
+                StatusCode::CONFLICT,
+                "no_tiering",
+                "the namespace has no tiering policy",
+            )
+        })?;
     let warm_after = age(&policy.warm_after)?;
     let cold_after = policy.cold_after.as_deref().map(age).transpose()?;
     let namespace = server.open(ns, false)?;
@@ -350,7 +391,9 @@ pub fn run(server: &Server, ns: &str, dry_run: bool) -> ApiResult<Value> {
     let (mut warmed, mut cooled, mut skipped) = (Vec::new(), Vec::new(), Vec::new());
     let mut uploaded_bytes = 0u64;
     for segment in namespace.snapshot().segments.iter() {
-        let Some(newest) = segment.newest_time() else { continue };
+        let Some(newest) = segment.newest_time() else {
+            continue;
+        };
         let old = |after: i64| newest <= now.saturating_sub(after);
         match &segment.remote {
             None if segment.sealed && old(warm_after) => {
@@ -363,7 +406,9 @@ pub fn run(server: &Server, ns: &str, dry_run: bool) -> ApiResult<Value> {
                         uploaded_bytes += bytes;
                         warmed.push(json!({"segment": segment.id, "records": segment.records(), "bytes": bytes}));
                     }
-                    Err(error) => skipped.push(json!({"segment": segment.id, "error": error.to_string()})),
+                    Err(error) => {
+                        skipped.push(json!({"segment": segment.id, "error": error.to_string()}))
+                    }
                 }
             }
             Some(remote) if !remote.cold() && cold_after.is_some_and(old) => {
@@ -378,16 +423,30 @@ pub fn run(server: &Server, ns: &str, dry_run: bool) -> ApiResult<Value> {
                     .target
                     .s3
                     .set_storage_class(&remote.object, &next.storage_class)
-                    .and_then(|()| namespace.writer.lock().expect("writer lock").retier(segment.id, next));
+                    .and_then(|()| {
+                        namespace
+                            .writer
+                            .lock()
+                            .expect("writer lock")
+                            .retier(segment.id, next)
+                    });
                 match result {
-                    Ok(()) => cooled.push(json!({"segment": segment.id, "storage_class": policy.cold_storage_class})),
-                    Err(error) => skipped.push(json!({"segment": segment.id, "error": error.to_string()})),
+                    Ok(()) => cooled.push(
+                        json!({"segment": segment.id, "storage_class": policy.cold_storage_class}),
+                    ),
+                    Err(error) => {
+                        skipped.push(json!({"segment": segment.id, "error": error.to_string()}))
+                    }
                 }
             }
             _ => {}
         }
     }
-    let swept = if dry_run { json!(null) } else { sweep(tiers, server, ns)? };
+    let swept = if dry_run {
+        json!(null)
+    } else {
+        sweep(tiers, server, ns)?
+    };
     Ok(json!({
         "namespace": ns, "dry_run": dry_run, "moved_to_warm": warmed, "moved_to_cold": cooled,
         "uploaded_bytes": uploaded_bytes, "skipped": skipped, "sweep": swept,
@@ -406,10 +465,12 @@ fn move_out(
     let key = object_key(&tiers.target, ns, &namespace.store_id, segment);
     // An earlier, interrupted run may have uploaded it already (same key: same segment and footer).
     if tiers.target.s3.head(&key)? != Some(bytes) {
-        tiers
-            .target
-            .s3
-            .put_file_with(&key, &segment.path, &sha256, &[("x-amz-meta-sha256", sha256.as_str())])?;
+        tiers.target.s3.put_file_with(
+            &key,
+            &segment.path,
+            &sha256,
+            &[("x-amz-meta-sha256", sha256.as_str())],
+        )?;
     }
     crash_point("uploaded");
     match tiers.target.s3.head(&key)? {
@@ -431,7 +492,11 @@ fn move_out(
     };
     let stub = tier::write_stub(segment, &remote)?;
     crash_point("stubbed");
-    let swapped = namespace.writer.lock().expect("writer lock").tier_swap(segment.id, &stub);
+    let swapped = namespace
+        .writer
+        .lock()
+        .expect("writer lock")
+        .tier_swap(segment.id, &stub);
     if let Err(error) = swapped {
         let _ = fs::remove_file(&stub);
         return Err(error);
@@ -460,8 +525,15 @@ fn sweep(tiers: &Tiers, server: &Server, ns: &str) -> ApiResult<Value> {
         if referenced.contains(&object.key) {
             continue;
         }
-        if object.modified.is_some_and(|modified| now - modified >= tiers.target.sweep_grace) {
-            tiers.target.s3.delete(&object.key).map_err(remote::remote_error)?;
+        if object
+            .modified
+            .is_some_and(|modified| now - modified >= tiers.target.sweep_grace)
+        {
+            tiers
+                .target
+                .s3
+                .delete(&object.key)
+                .map_err(remote::remote_error)?;
             deleted += 1;
         } else {
             kept += 1;
@@ -481,7 +553,13 @@ pub fn recall(server: &Server, ns: &str, id: u64) -> ApiResult<Value> {
         .iter()
         .find(|segment| segment.id == id && segment.remote.is_some())
         .cloned()
-        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "not_remote", "no segment with that id is in object storage"))?;
+        .ok_or_else(|| {
+            ApiError::new(
+                StatusCode::NOT_FOUND,
+                "not_remote",
+                "no segment with that id is in object storage",
+            )
+        })?;
     let remote = segment.remote.clone().expect("remote segment");
     if remote.cold() {
         // Back to the standard class first; a provider whose archival class needs a restore request refuses this
@@ -502,7 +580,11 @@ pub fn recall(server: &Server, ns: &str, id: u64) -> ApiResult<Value> {
         return Err(remote::remote_error(error));
     }
     crash_point("recalled");
-    let swapped = namespace.writer.lock().expect("writer lock").recall_swap(id);
+    let swapped = namespace
+        .writer
+        .lock()
+        .expect("writer lock")
+        .recall_swap(id);
     if let Err(error) = swapped {
         let _ = fs::remove_file(&segment.path);
         return Err(ApiError::storage(error));
@@ -519,7 +601,9 @@ pub fn describe(server: &Server, ns: &str) -> ApiResult<Value> {
         let tier = tier_name(segment);
         let bytes = match &segment.remote {
             Some(remote) => remote.bytes,
-            None => fs::metadata(&segment.path).map(|meta| meta.len()).unwrap_or(0),
+            None => fs::metadata(&segment.path)
+                .map(|meta| meta.len())
+                .unwrap_or(0),
         };
         let total = totals.entry(tier).or_default();
         total.0 += 1;
@@ -532,7 +616,12 @@ pub fn describe(server: &Server, ns: &str) -> ApiResult<Value> {
             "storage_class": segment.remote.as_ref().map(|remote| remote.storage_class.clone()),
         }));
     }
-    let config = server.control.read().namespaces.get(ns).and_then(|config| config.tiering.clone());
+    let config = server
+        .control
+        .read()
+        .namespaces
+        .get(ns)
+        .and_then(|config| config.tiering.clone());
     Ok(json!({
         "namespace": ns,
         "configured": server.tiers.is_some(),
@@ -578,10 +667,16 @@ pub async fn run_now(
     spawn_blocking(move || {
         let result = run(&server, &ns, dry_run)?;
         if !dry_run {
-            server.audit.action(&token, "tiers.run", &ns, Some(&ns), json!({
-                "warm": result["moved_to_warm"].as_array().map_or(0, Vec::len),
-                "cold": result["moved_to_cold"].as_array().map_or(0, Vec::len),
-            }));
+            server.audit.action(
+                &token,
+                "tiers.run",
+                &ns,
+                Some(&ns),
+                json!({
+                    "warm": result["moved_to_warm"].as_array().map_or(0, Vec::len),
+                    "cold": result["moved_to_cold"].as_array().map_or(0, Vec::len),
+                }),
+            );
         }
         Ok(Json(result))
     })
@@ -604,7 +699,13 @@ pub async fn recall_now(
         .ok_or_else(|| ApiError::invalid("segment=<id> is required"))?;
     spawn_blocking(move || {
         let result = recall(&server, &ns, id)?;
-        server.audit.action(&token, "tiers.recall", &ns, Some(&ns), json!({"segment": id}));
+        server.audit.action(
+            &token,
+            "tiers.recall",
+            &ns,
+            Some(&ns),
+            json!({"segment": id}),
+        );
         Ok(Json(result))
     })
     .await
@@ -618,7 +719,8 @@ mod tests {
 
     #[test]
     fn concurrent_reads_of_a_block_download_it_once_and_the_cache_stays_bounded() {
-        let dir = std::env::temp_dir().join(format!("latticelog-tier-cache-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("latticelog-tier-cache-{}", std::process::id()));
         let cache = Arc::new(BlockCache::new(dir.clone(), 3000).unwrap());
         let downloads = Arc::new(AtomicUsize::new(0));
         let threads: Vec<_> = (0..8)
@@ -638,8 +740,15 @@ mod tests {
         for thread in threads {
             assert_eq!(*thread.join().unwrap(), vec![7; 1000]);
         }
-        assert_eq!(downloads.load(Ordering::SeqCst), 1, "one download for eight readers");
-        assert_eq!(cache.hits.load(Ordering::SeqCst) + cache.joined.load(Ordering::SeqCst), 7);
+        assert_eq!(
+            downloads.load(Ordering::SeqCst),
+            1,
+            "one download for eight readers"
+        );
+        assert_eq!(
+            cache.hits.load(Ordering::SeqCst) + cache.joined.load(Ordering::SeqCst),
+            7
+        );
         // A failed download is reported to every waiter and not cached.
         let failed = cache.get("block-b", 10, || Err(io::Error::other("unreachable")));
         assert!(failed.is_err());
