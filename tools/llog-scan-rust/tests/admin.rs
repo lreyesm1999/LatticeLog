@@ -4323,13 +4323,29 @@ fn segments_move_to_object_storage_stay_queryable_and_survive_interruptions() {
     );
     server.kill();
     let server = start(&[]);
-    assert_eq!(server.orders(ns, "TRUE"), without_five, "after a crash during a recall");
+    assert_eq!(
+        server.orders(ns, "TRUE"),
+        without_five,
+        "after a crash during a recall"
+    );
     let tiers = server.ok("GET", &format!("/v1/admin/tiers?ns={ns}"), None);
-    assert_eq!(tiers["totals"]["cold"]["segments"].as_u64().unwrap_or(0), 0, "{tiers}");
+    assert_eq!(
+        tiers["totals"]["cold"]["segments"].as_u64().unwrap_or(0),
+        0,
+        "{tiers}"
+    );
     // The recalled segment is local and its stub is gone; the one warm segment (the erasure's output, moved by the
     // run above) keeps its stub.
-    assert!(store.join(format!("segments/seg-{other:010}.llog")).is_file());
-    assert!(!store.join(format!("segments/seg-{other:010}.remote")).exists());
+    assert!(
+        store
+            .join(format!("segments/seg-{other:010}.llog"))
+            .is_file()
+    );
+    assert!(
+        !store
+            .join(format!("segments/seg-{other:010}.remote"))
+            .exists()
+    );
     assert_eq!(segment_files(&store).1, 1, "{tiers}");
     let all_read = server.ok("GET", &format!("/v1/search?ns={ns}&limit=100"), None);
     assert_eq!(
@@ -4848,4 +4864,285 @@ fn data_keys_wrapped_by_openbao_transit_survive_restarts_rotation_and_revocation
         &format!("sys/policies/acl/{mount}"),
         Value::Null,
     );
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Benchmarks of the second round (reports/live-encryption-and-tiers.md). Ignored by default:
+//   cargo test --release --features server-pilot,encryption --test admin bench_ -- --ignored --nocapture --test-threads 1
+
+/// A batch of `count` records with varied text (users, amounts, paths, statuses), `days` old, spread over an hour.
+#[cfg(feature = "encryption")]
+fn bench_batch(server: &Server, ns: &str, first: u64, count: u64, days: u64) -> u16 {
+    let time = days_ago(days);
+    let mut body =
+        String::from("{\"type\":\"header\",\"format\":\"latticelog.jsonl\",\"version\":1}\n");
+    for seq in first..first + count {
+        let hash = seq.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let severity = [9, 9, 9, 13, 17][(hash % 5) as usize];
+        let service = ["checkout", "search", "auth", "catalog"][(hash >> 8) as usize % 4];
+        body += &format!(
+            "{{\"type\":\"record\",\"seq\":\"{seq}\",\"time\":\"{time}\",\"severity_number\":{severity},\
+             \"service\":\"{service}\",\"trace_id\":\"{hash:016x}{seq:016x}\",\"event\":\"http.request\",\"body\":\"order {seq} user u{:06x} amount {}.{:02} \
+             path /api/v1/items/{} status {} took {}ms\"}}\n",
+            hash & 0xFF_FFFF,
+            (hash >> 24) % 1000,
+            (hash >> 34) % 100,
+            (hash >> 40) % 50_000,
+            [200, 200, 200, 404, 500][(hash >> 50) as usize % 5],
+            (hash >> 56) % 900,
+        );
+    }
+    let mut out = b"LLIB\x01\x01\x00\x00".to_vec();
+    out.extend([7u8; 16]);
+    out.extend(first.to_le_bytes());
+    out.extend((first + count - 1).to_le_bytes());
+    out.extend((count as u32).to_le_bytes());
+    out.extend(crc32fast::hash(body.as_bytes()).to_le_bytes());
+    out.extend(body.as_bytes());
+    server
+        .request(
+            "POST",
+            "/v1/ingest",
+            ROOT,
+            "application/vnd.latticelog.batch",
+            &out,
+            &[("LatticeLog-Namespace", ns), ("LatticeLog-Ack", "fsync")],
+        )
+        .0
+}
+
+#[cfg(feature = "encryption")]
+fn dir_bytes(dir: &Path) -> u64 {
+    fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| {
+            let meta = entry.metadata().unwrap();
+            if meta.is_dir() {
+                dir_bytes(&entry.path())
+            } else {
+                meta.len()
+            }
+        })
+        .sum()
+}
+
+#[cfg(feature = "encryption")]
+fn median(mut values: Vec<f64>) -> f64 {
+    values.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    values[values.len() / 2]
+}
+
+/// Server-side milliseconds and statistics of a query.
+#[cfg(feature = "encryption")]
+fn timed_query(server: &Server, ns: &str, filter: &str) -> (f64, Value) {
+    let answer = server.ok(
+        "GET",
+        &format!("/v1/search?ns={ns}&limit=10&where={filter}"),
+        None,
+    );
+    (
+        answer["stats"]["elapsed_ms"].as_f64().unwrap(),
+        answer["stats"].clone(),
+    )
+}
+
+/// A filter no record matches and no summary can prune: every block is read and every record decoded.
+#[cfg(feature = "encryption")]
+const FULL_SCAN: &str = "body%20CONTAINS%20%27user%20uzzzzzz%27";
+/// One record by its trace ID (record 123457): every other block is skipped by the block index.
+#[cfg(feature = "encryption")]
+const SELECTIVE: &str = "trace_id%20%3D%20%279f4529c38f890b55000000000001e241%27";
+
+#[cfg(feature = "encryption")]
+#[test]
+#[ignore = "benchmark"]
+fn bench_live_encryption_overhead() {
+    use std::ffi::OsStr;
+    const BATCHES: u64 = 400;
+    const PER_BATCH: u64 = 500;
+    const TRIALS: usize = 5;
+    #[derive(Default)]
+    struct Row {
+        ingest: Vec<f64>,
+        full: Vec<f64>,
+        selective: Vec<f64>,
+        read: Vec<f64>,
+        bytes: u64,
+    }
+    let mut rows = [Row::default(), Row::default()];
+    for trial in 0..TRIALS {
+        for (index, encrypt) in [(0, false), (1, true)] {
+            let dir = Dir::new(&format!("bench-enc-{trial}-{index}"));
+            let key = dir.0.join("kek.key");
+            assert!(server_command(&[OsStr::new("keygen"), key.as_os_str()]).0);
+            let mut options = vec![OsStr::new("--encryption-key-file"), key.as_os_str()];
+            if encrypt {
+                options.push(OsStr::new("--encrypt-data"));
+            }
+            let server = Server::start_with(&dir.0, &options);
+            let started = Instant::now();
+            for batch in 0..BATCHES {
+                assert_eq!(
+                    bench_batch(&server, "bench", 1 + batch * PER_BATCH, PER_BATCH, 1),
+                    200
+                );
+            }
+            let ingest = started.elapsed().as_secs_f64();
+            server.stop();
+            let server = Server::start_with(&dir.0, &options);
+            // One query to load what a first query loads, then the measured ones.
+            timed_query(&server, "bench", FULL_SCAN);
+            let full: Vec<f64> = (0..5)
+                .map(|_| timed_query(&server, "bench", FULL_SCAN).0)
+                .collect();
+            let selective: Vec<f64> = (0..5)
+                .map(|_| timed_query(&server, "bench", SELECTIVE).0)
+                .collect();
+            let (_, stats) = timed_query(&server, "bench", FULL_SCAN);
+            let found = server.ok(
+                "GET",
+                &format!("/v1/search?ns=bench&limit=10&where={SELECTIVE}"),
+                None,
+            );
+            assert_eq!(
+                found["events"].as_array().map(Vec::len),
+                Some(1),
+                "{}",
+                found["stats"]
+            );
+            assert_eq!(
+                stats["records_decoded"].as_u64(),
+                Some(BATCHES * PER_BATCH),
+                "{stats}"
+            );
+            server.stop();
+            let row = &mut rows[index];
+            row.ingest.push(ingest);
+            row.full.push(median(full));
+            row.selective.push(median(selective));
+            row.read
+                .push(stats["bytes_read"].as_f64().unwrap_or_default());
+            row.bytes = dir_bytes(&dir.0.join("data/ns/bench/segments"));
+        }
+    }
+    let records = BATCHES * PER_BATCH;
+    println!(
+        "\n| live data | ingest s ({records} records, fsync, one producer) | full scan ms | selective ms | bytes read by a full scan | segments bytes | trials |"
+    );
+    println!("|---|---|---|---|---|---|---|");
+    for (label, row) in ["plain", "encrypted"].into_iter().zip(rows) {
+        println!(
+            "| {label} | {:.2} | {:.1} | {:.2} | {:.0} | {} | {TRIALS} |",
+            median(row.ingest),
+            median(row.full),
+            median(row.selective),
+            median(row.read),
+            row.bytes
+        );
+    }
+}
+
+#[cfg(feature = "encryption")]
+#[test]
+#[ignore = "benchmark"]
+fn bench_remote_segment_reads() {
+    use std::ffi::OsStr;
+    let Some(lab) = S3Lab::from_env("bench-tiers") else {
+        return;
+    };
+    let target = lab.target();
+    let (ok, checked, error) = lab.command(&[
+        OsStr::new("remote"),
+        OsStr::new("check"),
+        OsStr::new("--create-bucket"),
+        OsStr::new("--remote-backup"),
+        OsStr::new(&target),
+    ]);
+    assert!(ok && checked["ok"] == true, "{checked} {error}");
+    const BATCHES: u64 = 400;
+    const PER_BATCH: u64 = 500;
+    let dir = Dir::new("bench-tiers");
+    let options = [OsStr::new("--tier-storage"), OsStr::new(&target)];
+    let env = lab.env(&lab.secret_key);
+    // Four sealed segments: a restart seals the active one.
+    for part in 0..4 {
+        let server = Server::start_env(&dir.0, &options, &env);
+        for batch in part * BATCHES / 4..(part + 1) * BATCHES / 4 {
+            assert_eq!(
+                bench_batch(&server, "bench", 1 + batch * PER_BATCH, PER_BATCH, 30),
+                200
+            );
+        }
+        server.stop();
+    }
+    let server = Server::start_env(&dir.0, &options, &env);
+    timed_query(&server, "bench", FULL_SCAN);
+    let local_full = median(
+        (0..5)
+            .map(|_| timed_query(&server, "bench", FULL_SCAN).0)
+            .collect(),
+    );
+    let local_selective = median(
+        (0..5)
+            .map(|_| timed_query(&server, "bench", SELECTIVE).0)
+            .collect(),
+    );
+    server.ok(
+        "PATCH",
+        "/v1/admin/namespace?ns=bench",
+        Some(json!({"tiering": {"warm_after": "7d"}})),
+    );
+    let started = Instant::now();
+    let moved = server.ok("POST", "/v1/admin/tiers/run?ns=bench", None);
+    let move_seconds = started.elapsed().as_secs_f64();
+    let moved_segments = moved["moved_to_warm"].as_array().unwrap().len();
+    server.stop();
+
+    // Each restart empties the block cache: a first query fetches every block it reads.
+    let mut cold_full = Vec::new();
+    let mut cold_selective = Vec::new();
+    let mut requests = 0;
+    let mut fetched = 0.0;
+    for _ in 0..3 {
+        let server = Server::start_env(&dir.0, &options, &env);
+        let (ms, stats) = timed_query(&server, "bench", FULL_SCAN);
+        cold_full.push(ms);
+        fetched = stats["remote_bytes_read"].as_f64().unwrap_or_default();
+        requests = server.ok("GET", "/v1/admin/tiers?ns=bench", None)["cache"]["misses"]
+            .as_u64()
+            .unwrap();
+        server.stop();
+        let server = Server::start_env(&dir.0, &options, &env);
+        cold_selective.push(timed_query(&server, "bench", SELECTIVE).0);
+        server.stop();
+    }
+    let server = Server::start_env(&dir.0, &options, &env);
+    timed_query(&server, "bench", FULL_SCAN);
+    let warm_full = median(
+        (0..5)
+            .map(|_| timed_query(&server, "bench", FULL_SCAN).0)
+            .collect(),
+    );
+    let warm_selective = median(
+        (0..5)
+            .map(|_| timed_query(&server, "bench", SELECTIVE).0)
+            .collect(),
+    );
+    server.stop();
+    let records = BATCHES * PER_BATCH;
+    println!("\nmoved {moved_segments} segments ({records} records) in {move_seconds:.2} s");
+    println!(
+        "full scan, first query after a restart: {requests} ranged GETs, {fetched:.0} bytes fetched"
+    );
+    println!("\n| segments | full scan ms | selective ms |");
+    println!("|---|---|---|");
+    println!("| local | {local_full:.1} | {local_selective:.2} |");
+    println!(
+        "| warm, cache empty (3 restarts) | {:.1} | {:.2} |",
+        median(cold_full),
+        median(cold_selective)
+    );
+    println!("| warm, blocks cached | {warm_full:.1} | {warm_selective:.2} |");
 }

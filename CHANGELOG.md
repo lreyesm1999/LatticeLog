@@ -16,16 +16,19 @@
   - `GET /v1/admin/security`; `POST /v1/admin/keys/rotate|rewrap|migrate`;
   - backups carry the wrapped data keys.
   - Format 0.5 (`specs/llog-format-v0.md`). Vault Transit is tested end to end against OpenBao in CI. AWS KMS has
-    unit tests only. The overhead is not yet measured.
+    unit tests only. Measured cost (`reports/live-encryption-and-tiers.md`, tmpfs, 2 CPUs): about +2 % on
+    ingestion, +7 % on a full scan, +0.5 % on disk.
 - **Storage tiers** (`--tier-storage s3://bucket/prefix`, policy `tiering: {warm_after, cold_after,
   cold_storage_class}`):
   - sealed segments move to object storage and stay queryable through HTTP Range reads;
   - a bounded disk cache (`--tier-cache-mb`) shares a single download among concurrent readers;
   - cold segments move to an archival storage class; queries skip them with `partial_results` until a recall;
   - rewrites, retention, backups and verification work on remote segments;
-  - each step of the move was interrupted on purpose in a test;
+  - each step of the move, and a recall, was interrupted on purpose in a test;
   - `GET /v1/admin/tiers`, `POST /v1/admin/tiers/run|recall`, job kind `tiering`, `admin tiers`.
-  - Tested against SeaweedFS only.
+  - Tested against SeaweedFS only. Measured (`reports/live-encryption-and-tiers.md`): a full scan with an empty
+    cache is about 6× slower than local (one request per block, fetched one after another); with the blocks cached
+    it costs the same as local.
 - **Automatic failover through a witness**: `--witness-server` runs a witness that grants one lease. A primary with
   `--witness <url>` (`LATTICELOG_WITNESS_TOKEN`, `--lease-ttl`) stops writing (`503 lease_lost`) when it cannot renew.
   A replica with `--auto-failover` takes over with the next epoch once the lease ran out, and the old primary is
