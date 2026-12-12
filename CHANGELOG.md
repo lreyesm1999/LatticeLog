@@ -3,8 +3,8 @@
 ## 0.3.0-alpha.4 — 2026-12-12
 
 Enterprise second round: retention by record class, encryption of live data, storage tiers on S3 and automatic
-failover through a witness; guided server installation and first run; acknowledged and silenced alerts,
-producers and resource use in the administration. Everything is optional: a server started as before behaves as before. Segments of
+failover through a witness; guided server installation and first run; acknowledged and silenced alerts, producers and
+resource use in the administration. Everything is optional: a server started as before behaves as before. Segments of
 an encrypted store are format 0.5 and earlier versions refuse them.
 
 ### Enterprise, second round (ADR-0015, ADR-0016, ADR-0017)
