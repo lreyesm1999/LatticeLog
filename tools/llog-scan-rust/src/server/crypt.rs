@@ -68,7 +68,7 @@ impl Keyring {
         Self::parse(&fs::read_to_string(path)?)
     }
 
-    fn parse(text: &str) -> io::Result<Self> {
+    pub(super) fn parse(text: &str) -> io::Result<Self> {
         use base64::Engine;
         let mut keys = Vec::new();
         for (number, line) in text.lines().enumerate() {
@@ -94,6 +94,11 @@ impl Keyring {
         Ok(Self { keys })
     }
 
+    /// Fails when this build cannot encrypt (cargo feature `encryption`).
+    pub fn available() -> io::Result<()> {
+        imp::available()
+    }
+
     /// Hex ID of the key that encrypts (not secret: derived from the key with a one-way hash).
     pub fn active_id(&self) -> String {
         super::hex(&self.keys[0].0)
@@ -101,6 +106,19 @@ impl Keyring {
 
     pub fn ids(&self) -> Vec<String> {
         self.keys.iter().map(|(id, _)| super::hex(id)).collect()
+    }
+
+    /// The key that encrypts, with its ID (key-encryption key of live data, `datakeys`).
+    pub(super) fn active_key(&self) -> ([u8; 8], [u8; 32]) {
+        self.keys[0]
+    }
+
+    /// A key by its hex ID.
+    pub(super) fn key(&self, id: &str) -> Option<[u8; 32]> {
+        self.keys
+            .iter()
+            .find(|(key, _)| super::hex(key) == id)
+            .map(|(_, key)| *key)
     }
 
     pub fn has(&self, id: &str) -> bool {

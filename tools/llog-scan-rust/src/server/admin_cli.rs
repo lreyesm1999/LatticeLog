@@ -542,7 +542,23 @@ fn api_error(error: super::ApiError) -> io::Error {
     ))
 }
 
+/// The backup keyring of an offline command, and the key provider that opens the data keys of encrypted live data
+/// (`LATTICELOG_KMS`, then `LATTICELOG_KEY_COMMAND`, then the key file), installed for this process.
 fn keyring(key_file: Option<&Path>) -> io::Result<Option<super::crypt::Keyring>> {
+    use super::datakeys::{DataKeys, KeyProvider, KeyringProvider};
+    let text = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
+    let provider: Option<std::sync::Arc<dyn KeyProvider>> = match (text("LATTICELOG_KMS"), text("LATTICELOG_KEY_COMMAND"), key_file) {
+        (Some(uri), _, _) => Some(super::kms::provider(&uri)?),
+        (None, Some(command), _) => Some(std::sync::Arc::new(KeyringProvider::command(&command)?)),
+        (None, None, Some(path)) => Some(std::sync::Arc::new(KeyringProvider::file(
+            std::sync::Arc::new(super::crypt::Keyring::load(path)?),
+            path,
+        ))),
+        (None, None, None) => None,
+    };
+    if let Some(provider) = provider {
+        super::datakeys::install(std::sync::Arc::new(DataKeys::new(provider)));
+    }
     key_file.map(super::crypt::Keyring::load).transpose()
 }
 

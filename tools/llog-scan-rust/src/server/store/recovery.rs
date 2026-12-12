@@ -319,8 +319,9 @@ fn scan(
         let mut file = OpenOptions::new().read(true).write(true).open(path)?;
         file.set_len(segment.length)?;
         file.seek(SeekFrom::Start(segment.length))?;
-        append_footer(&mut file, &mut segment, &link_keys)?;
-        if let Err(error) = block_index.write(&segment) {
+        let sealer = super::super::frames::sealer_for_segment(path)?;
+        append_footer(&mut file, &mut segment, &link_keys, sealer.as_ref())?;
+        if let Err(error) = block_index.write(&segment, sealer.as_ref()) {
             eprintln!("block index of segment {id}: {error}");
         }
     } else {

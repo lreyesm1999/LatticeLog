@@ -4,11 +4,21 @@ use super::*;
 /// Required feature bit 0 (format 0.4): context entries may be compact contexts `ingest`.
 pub(super) const COMPACT_INGEST: u32 = 1;
 
-/// A segment header. Writers set format_minor 4 when they set a required feature of 0.4, else 3.
+/// Required feature bit 1 (format 0.5): frames may be encrypted.
+pub(super) const ENCRYPTED: u32 = crate::ENCRYPTED_FRAMES;
+
+/// A segment header. Writers set format_minor 5 with encrypted frames, 4 when they set another required feature of
+/// 0.4, else 3.
 pub(super) fn header(id: u64, created: i64, required: u32) -> [u8; 40] {
     let mut header = [0; 40];
     header[..8].copy_from_slice(b"LLOG\r\n\x1a\n");
-    header[10] = if required == 0 { 3 } else { 4 };
+    header[10] = if required & ENCRYPTED != 0 {
+        5
+    } else if required == 0 {
+        3
+    } else {
+        4
+    };
     header[12..16].copy_from_slice(&required.to_le_bytes());
     header[16] = 3;
     header[20..28].copy_from_slice(&id.to_le_bytes());
@@ -23,16 +33,24 @@ pub(super) fn header(id: u64, created: i64, required: u32) -> [u8; 40] {
 /// 15 %. Compaction rewrites blocks at its policy's level.
 pub(super) const HOT_LEVEL: u32 = 2;
 
-pub(super) fn frame(kind: u8, codec: u8, count: u32, payload: &[u8]) -> Result<Vec<u8>> {
-    frame_with_level(kind, codec, count, payload, Compression::new(HOT_LEVEL))
+pub(super) fn frame(
+    kind: u8,
+    codec: u8,
+    count: u32,
+    payload: &[u8],
+    sealer: Option<&Sealer>,
+) -> Result<Vec<u8>> {
+    frame_with_level(kind, codec, count, payload, Compression::new(HOT_LEVEL), sealer)
 }
 
+/// A frame: compressed when that saves space, then sealed with `sealer` when given (format §3.7).
 pub(super) fn frame_with_level(
     kind: u8,
     codec: u8,
     count: u32,
     payload: &[u8],
     level: Compression,
+    sealer: Option<&Sealer>,
 ) -> Result<Vec<u8>> {
     if payload.len() > MAX_PAYLOAD {
         return Err(invalid("frame is too large"));
@@ -43,8 +61,20 @@ pub(super) fn frame_with_level(
         None
     };
     let data = compressed.as_deref().unwrap_or(payload);
+    let compression = u8::from(compressed.is_some());
+    let sealed;
+    let data = match sealer {
+        Some(sealer) => {
+            let mut fields = [kind, codec, compression, 0, 0, 0, 0, 0, 0, 0, 0];
+            fields[3..7].copy_from_slice(&(payload.len() as u32).to_le_bytes());
+            fields[7..11].copy_from_slice(&count.to_le_bytes());
+            sealed = sealer.seal_frame(&fields, data)?;
+            &sealed[..]
+        }
+        None => data,
+    };
     let mut out = Vec::with_capacity(24 + data.len());
-    out.extend([kind, codec, u8::from(compressed.is_some()), 0]);
+    out.extend([kind, codec, compression, u8::from(sealer.is_some())]);
     out.extend((data.len() as u32).to_le_bytes());
     out.extend((payload.len() as u32).to_le_bytes());
     out.extend(count.to_le_bytes());
@@ -67,8 +97,9 @@ pub(super) fn append_footer(
     file: &mut File,
     segment: &mut Segment,
     keys: &HashSet<u64>,
+    sealer: Option<&Sealer>,
 ) -> Result<()> {
-    let footer = frame(15, 0, 0, &footer(segment, keys))?;
+    let footer = frame(15, 0, 0, &footer(segment, keys), sealer)?;
     segment.footer_crc = crate::le32(&footer[16..20]);
     let mut out = Vec::with_capacity(footer.len() + 20);
     out.extend_from_slice(&footer);

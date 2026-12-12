@@ -17,7 +17,8 @@ const VERSION: &str = match option_env!("LATTICELOG_VERSION") {
     None => env!("CARGO_PKG_VERSION"),
 };
 
-const USAGE: &str = "usage: latticelog-server [serve] --data <path> [--config <server.toml>] [--tokens <path>] [--listen <url>]\n         [--tls self-signed|pem|pfx|off] [--tls-name <dns-or-ip>]... [--tls-cert <pem> --tls-key <pem>] [--cert <pfx>] [--backup-dir <path>] [--archive-dir <path>] [--encryption-key-file <path>] [--remote-backup s3://bucket/prefix] [--metrics-anonymous] [--replicate-to <url> [--replicated-ack-timeout 10s] | --replica] [--allow-insecure-http] [--max-readers 8]\n       latticelog-server init | setup-code | doctor | status | healthcheck | config validate | install | uninstall\n                         | start | stop | restart | logs      (latticelog-server init --help)\n       latticelog-server hash-token <secret>\n       latticelog-server admin <command> ...   (latticelog-server admin help)\n       latticelog-server verify-backup <backup-dir> [--key-file <path>]\n       latticelog-server restore --backup <backup-dir> --data <data-dir> --ns <namespace> [--key-file <path>] [--allow-plaintext]\n       latticelog-server restore --remote-backup s3://bucket/prefix --backup <name> [--from <namespace>] --data <data-dir> --ns <namespace> [--key-file <path>] [--allow-plaintext]\n       latticelog-server keygen <key-file> [--rotate]\n       latticelog-server ha rejoin --data <data-dir>   (server stopped: a replaced primary becomes an empty replica)\n       latticelog-server decrypt --key-file <path> <encrypted-file> <output-file>\n       latticelog-server remote check [--create-bucket] | list <namespace>   [--remote-backup s3://bucket/prefix]\n(environment: LATTICELOG_DATA, LATTICELOG_CONFIG, LATTICELOG_LISTEN, LATTICELOG_TLS, LATTICELOG_TLS_NAMES,\n LATTICELOG_TLS_CERT, LATTICELOG_TLS_KEY, LATTICELOG_CERT, LATTICELOG_CERT_PASSWORD; LATTICELOG_ENCRYPTION_KEY_FILE; LATTICELOG_REMOTE_BACKUP, LATTICELOG_S3_ENDPOINT, LATTICELOG_S3_REGION,\n LATTICELOG_S3_PATH_STYLE, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN;\n each secret also as NAME_FILE)";
+const USAGE: &str = "usage: latticelog-server [serve] --data <path> [--config <server.toml>] [--tokens <path>] [--listen <url>]\n         [--tls self-signed|pem|pfx|off] [--tls-name <dns-or-ip>]... [--tls-cert <pem> --tls-key <pem>] [--cert <pfx>] [--backup-dir <path>] [--archive-dir <path>] [--encryption-key-file <path>] [--encrypt-data [--key-command <cmd> | --kms vault-transit://mount/key | aws-kms://key]] [--remote-backup s3://bucket/prefix] [--metrics-anonymous] [--replicate-to <url> [--replicated-ack-timeout 10s] | --replica] [--allow-insecure-http] [--max-readers 8]\n       latticelog-server init | setup-code | doctor | status | healthcheck | config validate | install | uninstall\n                         | start | stop | restart | logs      (latticelog-server init --help)\n       latticelog-server hash-token <secret>\n       latticelog-server admin <command> ...   (latticelog-server admin help)\n       latticelog-server verify-backup <backup-dir> [--key-file <path>]\n       latticelog-server restore --backup <backup-dir> --data <data-dir> --ns <namespace> [--key-file <path>] [--allow-plaintext]\n       latticelog-server restore --remote-backup s3://bucket/prefix --backup <name> [--from <namespace>] --data <data-dir> --ns <namespace> [--key-file <path>] [--allow-plaintext]\n       latticelog-server keygen <key-file> [--rotate]\n       latticelog-server ha rejoin --data <data-dir>   (server stopped: a replaced primary becomes an empty replica)\n       latticelog-server decrypt --key-file <path> <encrypted-file> <output-file>\n       latticelog-server remote check [--create-bucket] | list <namespace>   [--remote-backup s3://bucket/prefix]\n(environment: LATTICELOG_DATA, LATTICELOG_CONFIG, LATTICELOG_LISTEN, LATTICELOG_TLS, LATTICELOG_TLS_NAMES,\n LATTICELOG_TLS_CERT, LATTICELOG_TLS_KEY, LATTICELOG_CERT, LATTICELOG_CERT_PASSWORD; LATTICELOG_ENCRYPTION_KEY_FILE, LATTICELOG_ENCRYPT_DATA, LATTICELOG_KEY_COMMAND, LATTICELOG_KMS,
+ VAULT_ADDR, VAULT_TOKEN, VAULT_NAMESPACE, LATTICELOG_KMS_REGION, LATTICELOG_KMS_ENDPOINT; LATTICELOG_REMOTE_BACKUP, LATTICELOG_S3_ENDPOINT, LATTICELOG_S3_REGION,\n LATTICELOG_S3_PATH_STYLE, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN;\n each secret also as NAME_FILE)";
 
 fn main() -> io::Result<()> {
     secrets_from_files()?;
@@ -166,6 +167,9 @@ fn main() -> io::Result<()> {
     let mut archive = env_path("LATTICELOG_ARCHIVE_DIR");
     let mut encryption_key = key_file_env();
     let mut remote_backup = env_text("LATTICELOG_REMOTE_BACKUP");
+    let mut encrypt_data = env::var("LATTICELOG_ENCRYPT_DATA").as_deref() == Ok("1");
+    let mut key_command = env_text("LATTICELOG_KEY_COMMAND");
+    let mut kms = env_text("LATTICELOG_KMS");
     let mut replica = env::var("LATTICELOG_REPLICATE_TO").ok();
     let mut readers = None;
     let mut options = RunOptions {
@@ -195,6 +199,9 @@ fn main() -> io::Result<()> {
             Some("--encryption-key-file") => {
                 encryption_key = Some(PathBuf::from(args.next().ok_or_else(input)?))
             }
+            Some("--encrypt-data") => encrypt_data = true,
+            Some("--key-command") => key_command = Some(string_arg(&mut args)?),
+            Some("--kms") => kms = Some(string_arg(&mut args)?),
             Some("--replicate-to") => replica = Some(string_arg(&mut args)?),
             Some("--replica") => options.replica = true,
             Some("--replicated-ack-timeout") => {
@@ -226,6 +233,9 @@ fn main() -> io::Result<()> {
     options.archive_dir = archive.or(file.archive_dir.clone().map(at));
     options.encryption_key_file = encryption_key.or(file.encryption_key_file.clone().map(at));
     options.remote_backup = remote_backup.or(file.remote_backup.clone());
+    options.encrypt_data = encrypt_data || file.encrypt_data.unwrap_or(false);
+    options.key_command = key_command.or(file.key_command.clone());
+    options.kms = kms.or(file.kms.clone());
     options.metrics_anonymous |= file.metrics_anonymous.unwrap_or(false);
     options.allow_insecure_http |= file.allow_insecure_http.unwrap_or(false);
     options.readers = readers.or(file.max_readers).unwrap_or(options.readers);

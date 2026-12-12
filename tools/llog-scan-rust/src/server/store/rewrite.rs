@@ -6,6 +6,8 @@ pub struct Rewrite {
     pub(super) output: u64,
     pub(super) inputs: Vec<Arc<Segment>>,
     pub(super) path: PathBuf,
+    /// Seals the output when live data is encrypted: a rewrite moves its records to the active data key.
+    pub(super) sealer: Option<Arc<Sealer>>,
 }
 
 impl Rewrite {
@@ -55,7 +57,9 @@ pub fn stage_rewrite(
     let required = rewrite
         .inputs
         .iter()
-        .fold(0, |required, input| required | input.required);
+        .fold(0, |required, input| required | input.required)
+        & !ENCRYPTED
+        | if rewrite.sealer.is_some() { ENCRYPTED } else { 0 };
     file.write_all(&header(rewrite.output, created, required))?;
     let segment = Segment {
         id: rewrite.output,
@@ -75,6 +79,7 @@ pub fn stage_rewrite(
         live: None,
     };
     let mut output = Output {
+        sealer: rewrite.sealer.clone(),
         segment,
         file,
         compression,
@@ -123,7 +128,7 @@ pub fn stage_rewrite(
         index,
         ..
     } = output;
-    append_footer(&mut file, &mut segment, &keys)?;
+    append_footer(&mut file, &mut segment, &keys, rewrite.sealer.as_deref())?;
     let output_bytes = file.metadata()?.len();
     drop(file);
     fs::rename(staging, &rewrite.path)?;
@@ -147,7 +152,7 @@ pub fn stage_rewrite(
     if actual.finalize() != expected.finalize() {
         return Err(invalid("rewritten records differ from their source"));
     }
-    if let Err(error) = index.write(&segment) {
+    if let Err(error) = index.write(&segment, rewrite.sealer.as_deref()) {
         eprintln!("block index of segment {}: {error}", segment.id);
     }
     segment.compacted = true;
@@ -177,6 +182,7 @@ struct Moved {
 
 /// The segment being written. Records are gathered across the blocks and segments they come from.
 struct Output {
+    sealer: Option<Arc<Sealer>>,
     segment: Segment,
     file: File,
     compression: Compression,
@@ -328,7 +334,14 @@ impl Output {
         (kind, codec, count): (u8, u8, u32),
         payload: &[u8],
     ) -> Result<Entry> {
-        let data = frame_with_level(kind, codec, count, payload, self.compression)?;
+        let data = frame_with_level(
+            kind,
+            codec,
+            count,
+            payload,
+            self.compression,
+            self.sealer.as_deref(),
+        )?;
         self.file.write_all(&data)?;
         Ok(Entry::new(
             self.segment.length,

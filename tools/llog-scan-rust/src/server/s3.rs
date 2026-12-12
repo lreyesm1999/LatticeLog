@@ -51,7 +51,7 @@ pub struct Object {
     pub modified: Option<i64>,
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
+pub(super) fn sha256_hex(bytes: &[u8]) -> String {
     super::hex(&Sha256::digest(bytes))
 }
 
@@ -80,6 +80,21 @@ fn encode(text: &str, keep_slash: bool) -> String {
 ///
 /// `headers` must hold every header to sign, `host` and `x-amz-date` included; `path` is the decoded path.
 pub fn authorization(
+    credentials: &Credentials,
+    region: &str,
+    method: &str,
+    path: &str,
+    query: &[(&str, &str)],
+    headers: &[(&str, &str)],
+    payload_sha256: &str,
+) -> String {
+    authorization_for("s3", credentials, region, method, path, query, headers, payload_sha256)
+}
+
+/// [`authorization`] for another AWS service (`kms`).
+#[allow(clippy::too_many_arguments)] // the parts of a canonical request
+pub fn authorization_for(
+    service: &str,
     credentials: &Credentials,
     region: &str,
     method: &str,
@@ -127,14 +142,14 @@ pub fn authorization(
         "{method}\n{}\n{canonical_query}\n{header_block}\n{signed_headers}\n{payload_sha256}",
         encode(path, true)
     );
-    let scope = format!("{date}/{region}/s3/aws4_request");
+    let scope = format!("{date}/{region}/{service}/aws4_request");
     let to_sign = format!(
         "AWS4-HMAC-SHA256\n{amz_date}\n{scope}\n{}",
         sha256_hex(canonical.as_bytes())
     );
     let key = hmac(format!("AWS4{}", credentials.secret_key).as_bytes(), date);
     let key = hmac(&key, region);
-    let key = hmac(&key, "s3");
+    let key = hmac(&key, service);
     let key = hmac(&key, "aws4_request");
     let signature = super::hex(&hmac(&key, &to_sign));
     format!(
@@ -143,7 +158,7 @@ pub fn authorization(
     )
 }
 
-fn amz_date(now: SystemTime) -> String {
+pub(super) fn amz_date(now: SystemTime) -> String {
     let seconds = now
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64);

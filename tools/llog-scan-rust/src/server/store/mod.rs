@@ -1,5 +1,6 @@
 use super::{
     contextual::Placement,
+    frames::Sealer,
     hex,
     log::Log,
     now_nanos, time_text,
@@ -801,6 +802,8 @@ struct Active {
     context_writer: wire::ContextWriter,
     directory_synced: bool,
     dirty: bool,
+    /// Seals the frames it writes (encrypted live data).
+    sealer: Option<Arc<Sealer>>,
 }
 
 /// What an append to the active segment had added in memory when it started.
@@ -902,6 +905,7 @@ impl Active {
             // The process that wrote the blocks may have died before synchronizing them.
             directory_synced: false,
             dirty: true,
+            sealer: None,
         })
     }
 
@@ -952,6 +956,8 @@ pub struct Store {
     duplicates: u64,
     records_stored: u64,
     flushes: u64,
+    /// Seals new frames when live data is encrypted (`datakeys`).
+    sealer: Option<Arc<Sealer>>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -1014,7 +1020,7 @@ fn append_block(
     } else {
         let mut bytes = Vec::new();
         write_schemas(&mut bytes, seg.schemas.iter().skip(schema_start));
-        frame(1, 0, schema_count, &bytes)?
+        frame(1, 0, schema_count, &bytes, active.sealer.as_deref())?
     };
     let catalog = &mut seg.contexts;
     let catalog_start = catalog.len();
@@ -1058,7 +1064,7 @@ fn append_block(
     let ctx = if new_contexts == 0 {
         Vec::new()
     } else {
-        frame(2, 0, new_contexts as u32, &ctx_bytes)?
+        frame(2, 0, new_contexts as u32, &ctx_bytes, active.sealer.as_deref())?
     };
     let context_offset = seg.length + schema_frame.len() as u64;
     let ctx_entry = Entry::new(context_offset, ctx.len() as u64, 2, new_contexts as u32);
@@ -1076,7 +1082,7 @@ fn append_block(
                 first: Some(first),
             },
         )?;
-        let data = frame(3, codec, rows.len() as u32, &records)?;
+        let data = frame(3, codec, rows.len() as u32, &records, active.sealer.as_deref())?;
         let mut entry = Entry::new(offset, data.len() as u64, 3, rows.len() as u32);
         entry.records(rows, first, &schemas, catalog, &remap);
         active
@@ -1250,7 +1256,33 @@ impl Store {
             duplicates: 0,
             records_stored: 0,
             flushes: 0,
+            sealer: None,
         })
+    }
+
+    /// Encrypts what is written from now on with `sealer`, or stops encrypting. An open segment whose header says
+    /// otherwise is sealed first, so a segment is either encrypted or not.
+    pub fn set_sealer(&mut self, sealer: Option<Arc<Sealer>>) -> Result<()> {
+        let encrypted = self
+            .active
+            .as_ref()
+            .map(|active| active.segment.required & ENCRYPTED != 0);
+        // A new data key (rotation) also starts a new segment, so each segment is under one key.
+        let rotated = self.active.as_ref().is_some_and(|active| {
+            matches!((&active.sealer, &sealer), (Some(old), Some(new)) if old.id() != new.id())
+        });
+        if rotated || encrypted.is_some_and(|encrypted| encrypted != sealer.is_some()) {
+            self.finish()?;
+        }
+        if let Some(active) = &mut self.active {
+            active.sealer = sealer.clone();
+        }
+        self.sealer = sealer;
+        Ok(())
+    }
+
+    pub fn encrypted(&self) -> bool {
+        self.sealer.is_some()
     }
 
     pub fn append(
@@ -1366,7 +1398,7 @@ impl Store {
                 COMPACT_INGEST
             } else {
                 0
-            };
+            } | if self.sealer.is_some() { ENCRYPTED } else { 0 };
             File::create(&staged)?.write_all(&header(id, created, required))?;
             fs::rename(staged, &path)?;
             let mut file = OpenOptions::new().read(true).write(true).open(&path)?;
@@ -1395,9 +1427,10 @@ impl Store {
                 context_refs: HashMap::new(),
                 link_keys: HashSet::new(),
                 index,
-                context_writer: wire::ContextWriter::new(required != 0),
+                context_writer: wire::ContextWriter::new(required & COMPACT_INGEST != 0),
                 directory_synced: false,
                 dirty: false,
+                sealer: self.sealer.clone(),
             });
             self.next_id = id
                 .checked_add(1)
@@ -1534,7 +1567,7 @@ impl Store {
         if let Some(mut active) = self.active.take() {
             let result = (|| {
                 let segment = Arc::make_mut(&mut active.segment);
-                append_footer(&mut active.file, segment, &active.link_keys)?;
+                append_footer(&mut active.file, segment, &active.link_keys, active.sealer.as_deref())?;
                 // Sealed snapshots read the index file; they no longer keep the writer's index in memory.
                 segment.live = None;
                 append_manifest(&self.dir, &active.segment, active.file.metadata()?.len())
@@ -1545,7 +1578,11 @@ impl Store {
             }
             publish(&self.catalog, &active.segment, self.last);
             // Both files only save work later: without them queries read more blocks and the next open more records.
-            if let Err(error) = active.index.builder().write(&active.segment) {
+            if let Err(error) = active
+                .index
+                .builder()
+                .write(&active.segment, active.sealer.as_deref())
+            {
                 eprintln!("block index of segment {}: {error}", active.segment.id);
             }
             if !self.cursors.is_empty()
@@ -1577,6 +1614,7 @@ impl Store {
             output,
             inputs,
             path,
+            sealer: self.sealer.clone(),
         };
         append_history(
             &self.dir,
@@ -2020,6 +2058,11 @@ fn load_store_id(dir: &Path) -> Result<String> {
     fs::rename(temporary, path)?;
     sync_dir(dir)?;
     Ok(id)
+}
+
+/// The store identifier in `<dir>/STORE.json`.
+pub fn store_id(dir: &Path) -> Result<String> {
+    read_store_id(&dir.join("STORE.json"))
 }
 
 fn read_store_id(path: &Path) -> Result<String> {

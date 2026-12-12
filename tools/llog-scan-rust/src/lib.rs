@@ -11,6 +11,7 @@ use records::Catalog;
 use std::fs::File;
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
+use std::sync::OnceLock;
 
 type Result<T> = io::Result<T>;
 const MAX_PAYLOAD: usize = 64 * 1024 * 1024;
@@ -44,8 +45,23 @@ impl Filter {
 /// Reuse a scanner per worker to retain the compressed and decompressed block buffers across runs.
 pub struct Scanner {
     stored: Vec<u8>,
+    opened: Vec<u8>,
     decoded: Vec<u8>,
     inflater: Decompress,
+}
+
+/// Bytes an encrypted frame adds to its payload (format §3.7): key ID (8), nonce (24) and tag (16).
+pub const ENCRYPTION_OVERHEAD: usize = 48;
+
+/// Opens the payload of an encrypted frame into `plain`. `fields` are the frame's kind, codec, compression flag,
+/// decoded length and record count (11 bytes), which the payload's authentication covers.
+pub type FrameOpener = fn(fields: &[u8; 11], stored: &[u8], plain: &mut Vec<u8>) -> Result<()>;
+
+static FRAME_OPENER: OnceLock<FrameOpener> = OnceLock::new();
+
+/// Lets every [`Scanner`] of this process read encrypted frames (the server installs it when it has data keys).
+pub fn install_frame_opener(opener: FrameOpener) {
+    let _ = FRAME_OPENER.set(opener);
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -60,6 +76,7 @@ impl Default for Scanner {
     fn default() -> Self {
         Self {
             stored: Vec::new(),
+            opened: Vec::new(),
             decoded: Vec::new(),
             inflater: Decompress::new(false),
         }
@@ -177,17 +194,32 @@ impl Scanner {
         if crc32fast::hash(&self.stored) != frame.crc {
             return Err(invalid("frame payload checksum mismatch"));
         }
+        let data: &[u8] = if frame.encrypted {
+            let opener = FRAME_OPENER.get().ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "the segment is encrypted and this program has no data key for it",
+                )
+            })?;
+            opener(&frame.fields(), &self.stored, &mut self.opened)?;
+            &self.opened
+        } else {
+            &self.stored
+        };
         if frame.compression == 0 {
-            return Ok(&self.stored);
+            if data.len() != frame.decoded {
+                return Err(invalid("frame payload length mismatch"));
+            }
+            return Ok(data);
         }
         self.decoded.resize(frame.decoded + 1, 0);
         self.inflater.reset(false);
         let status = self
             .inflater
-            .decompress(&self.stored, &mut self.decoded, FlushDecompress::Finish)
+            .decompress(data, &mut self.decoded, FlushDecompress::Finish)
             .map_err(|_| invalid("invalid raw deflate stream"))?;
         if status != Status::StreamEnd
-            || self.inflater.total_in() != frame.stored as u64
+            || self.inflater.total_in() != data.len() as u64
             || self.inflater.total_out() != frame.decoded as u64
         {
             return Err(invalid("deflate size mismatch"));
@@ -196,8 +228,12 @@ impl Scanner {
     }
 }
 
-/// Required features this reader knows (format §2.1): bit 0, compact contexts `ingest` (format 0.4).
-pub const SUPPORTED_REQUIRED: u32 = 1;
+/// Required feature bit 1 (format 0.5): frames may be encrypted (§3.7).
+pub const ENCRYPTED_FRAMES: u32 = 2;
+
+/// Required features this reader knows (format §2.1): bit 0, compact contexts `ingest` (format 0.4); bit 1, encrypted
+/// frames (format 0.5), which need a data key at run time.
+pub const SUPPORTED_REQUIRED: u32 = 1 | ENCRYPTED_FRAMES;
 
 fn open_segment(path: &Path) -> Result<(BufReader<File>, u64, u64)> {
     let mut file = File::open(path)?;
@@ -238,6 +274,8 @@ struct Frame {
     kind: u8,
     codec: u8,
     compression: u8,
+    /// The payload is sealed with a data key (format §3.7).
+    encrypted: bool,
     stored: usize,
     decoded: usize,
     records: u32,
@@ -255,24 +293,39 @@ impl Frame {
             kind: bytes[0],
             codec: bytes[1],
             compression: bytes[2],
+            encrypted: bytes[3] == 1,
             stored: le32(&bytes[4..8]) as usize,
             decoded: le32(&bytes[8..12]) as usize,
             records: le32(&bytes[12..16]),
             crc: le32(&bytes[16..20]),
         };
+        let overhead = if frame.encrypted { ENCRYPTION_OVERHEAD } else { 0 };
         if !matches!(frame.kind, 1..=3 | 15)
             || frame.codec > 2
             || frame.compression > 1
-            || bytes[3] != 0
-            || frame.stored > MAX_PAYLOAD
+            || bytes[3] > 1
+            || frame.stored > MAX_PAYLOAD + overhead
+            || frame.stored < overhead
             || frame.decoded > MAX_PAYLOAD
             || frame.records > 1_000_000
-            || (frame.compression == 0 && frame.stored != frame.decoded)
-            || (frame.compression == 1 && frame.decoded as u64 > frame.stored as u64 * 1100 + 64)
+            || (frame.compression == 0 && frame.stored != frame.decoded + overhead)
+            || (frame.compression == 1
+                && frame.decoded as u64 > (frame.stored - overhead) as u64 * 1100 + 64)
         {
             return Err(invalid("invalid frame fields or size"));
         }
         Ok(frame)
+    }
+
+    /// Kind, codec, compression, decoded length and record count: what an encrypted payload authenticates.
+    fn fields(&self) -> [u8; 11] {
+        let mut fields = [0; 11];
+        fields[0] = self.kind;
+        fields[1] = self.codec;
+        fields[2] = self.compression;
+        fields[3..7].copy_from_slice(&(self.decoded as u32).to_le_bytes());
+        fields[7..11].copy_from_slice(&self.records.to_le_bytes());
+        fields
     }
 }
 

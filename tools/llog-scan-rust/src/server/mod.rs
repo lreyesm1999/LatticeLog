@@ -12,13 +12,17 @@ mod control;
 #[cfg(test)]
 mod crash_tests;
 mod crypt;
+mod datakeys;
 mod evidence;
 mod exchange;
 mod formats;
+mod frames;
 #[cfg(feature = "fuzzing")]
 pub mod fuzz;
 mod ha;
 mod insight;
+mod kms;
+mod security;
 pub mod local;
 mod local_index;
 mod log;
@@ -182,6 +186,10 @@ struct Server {
     keys: Option<Arc<crypt::Keyring>>,
     /// Copies backups and archives to S3-compatible storage when set (`--remote-backup`).
     remote: Option<Arc<remote::Target>>,
+    /// Unwraps the data keys of encrypted namespaces, and makes them (`datakeys`).
+    data_keys: Option<Arc<datakeys::DataKeys>>,
+    /// New segments are encrypted (`--encrypt-data`).
+    encrypt_data: bool,
     replication: replica::Statuses,
     /// Role and epoch of this server between a primary and a replica (`ha`).
     ha: ha::Ha,
@@ -391,10 +399,41 @@ impl Server {
                 "the namespace was deleted; recover it first",
             ));
         }
-        let store =
-            Arc::new(Namespace::open(ns, &path, self.storage_options).map_err(ApiError::storage)?);
+        let store = Arc::new(self.open_namespace(ns, &path)?);
         stores.insert(ns.into(), store.clone());
         Ok(store)
+    }
+
+    /// Opens a namespace's store with its data keys: they are unwrapped before any segment is read, and with
+    /// `--encrypt-data` a store without one gets its first.
+    fn open_namespace(&self, ns: &str, path: &Path) -> ApiResult<Namespace> {
+        let unavailable = |message: String| {
+            ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "keys_unavailable", message)
+        };
+        if path.join(datakeys::FILE).is_file() {
+            let Some(keys) = &self.data_keys else {
+                return Err(unavailable(format!(
+                    "{ns} is encrypted: start the server with its key provider"
+                )));
+            };
+            keys.load(path).map_err(|error| unavailable(error.to_string()))?;
+        }
+        let namespace =
+            Namespace::open(ns, path, self.storage_options).map_err(ApiError::storage)?;
+        let sealer = match (&self.data_keys, self.encrypt_data) {
+            (Some(keys), true) => Some(
+                keys.ensure(path, &namespace.store_id)
+                    .map_err(|error| unavailable(error.to_string()))?,
+            ),
+            _ => None,
+        };
+        namespace
+            .writer
+            .lock()
+            .expect("writer lock")
+            .set_sealer(sealer)
+            .map_err(ApiError::storage)?;
+        Ok(namespace)
     }
 
     fn list(&self, token: &auth::Token) -> io::Result<BTreeSet<String>> {
@@ -501,6 +540,12 @@ pub struct RunOptions {
     pub archive_dir: Option<PathBuf>,
     /// Key file that encrypts backups and retention archives (`crypt`).
     pub encryption_key_file: Option<PathBuf>,
+    /// Encrypt live segments with per-namespace data keys (`datakeys`, `frames`).
+    pub encrypt_data: bool,
+    /// Command that prints key-encryption keys (operating system secret stores).
+    pub key_command: Option<String>,
+    /// Key management service for the key-encryption key (`kms`).
+    pub kms: Option<String>,
     /// `s3://bucket/prefix` for remote copies of backups and archives; endpoint and credentials from the environment.
     pub remote_backup: Option<String>,
     pub replica_target: Option<(String, String)>,
@@ -524,6 +569,9 @@ impl Default for RunOptions {
             backup_dir: None,
             archive_dir: None,
             encryption_key_file: None,
+            encrypt_data: false,
+            key_command: None,
+            kms: None,
             remote_backup: None,
             replica_target: None,
             replica: false,
@@ -665,7 +713,7 @@ fn serve(
     ha: ha::Ha,
 ) -> io::Result<()> {
     let readers = options.readers;
-    let keys = match &options.encryption_key_file {
+    let mut keys = match &options.encryption_key_file {
         Some(path) => Some(Arc::new(crypt::Keyring::load(path).map_err(|error| {
             io::Error::new(
                 error.kind(),
@@ -674,6 +722,32 @@ fn serve(
         })?)),
         None => None,
     };
+    let provider: Option<Arc<dyn datakeys::KeyProvider>> = match (&options.kms, &options.key_command, &keys) {
+        (Some(uri), _, _) => Some(kms::provider(uri)?),
+        (None, Some(command), _) => {
+            let provider = datakeys::KeyringProvider::command(command)?;
+            // The same keys encrypt backups and archives when no key file is given.
+            keys = keys.or_else(|| Some(provider.keyring()));
+            Some(Arc::new(provider))
+        }
+        (None, None, Some(keyring)) => Some(Arc::new(datakeys::KeyringProvider::file(
+            keyring.clone(),
+            options.encryption_key_file.as_deref().unwrap_or(Path::new("")),
+        ))),
+        (None, None, None) => None,
+    };
+    if options.encrypt_data {
+        crypt::Keyring::available()?;
+        if provider.is_none() {
+            return Err(crate::invalid(
+                "--encrypt-data needs a key provider: --encryption-key-file, --key-command or --kms",
+            ));
+        }
+    }
+    let data_keys = provider.map(|provider| Arc::new(datakeys::DataKeys::new(provider)));
+    if let Some(keys) = &data_keys {
+        datakeys::install(keys.clone());
+    }
     let remote = match &options.remote_backup {
         Some(target) => {
             if options.backup_dir.is_none() {
@@ -706,6 +780,8 @@ fn serve(
         archive_dir: options.archive_dir,
         keys,
         remote,
+        data_keys,
+        encrypt_data: options.encrypt_data,
         replication: replica::Statuses::default(),
         ha,
         replicated_ack_timeout: options.replicated_ack_timeout,
@@ -761,6 +837,10 @@ fn serve(
             .route("/v1/admin/retention/history", get(ops::retention_history))
             .route("/v1/admin/compact", post(ops::compact))
             .route("/v1/admin/erase", post(ops::erase))
+            .route("/v1/admin/security", get(security::status))
+            .route("/v1/admin/keys/rotate", post(security::rotate))
+            .route("/v1/admin/keys/rewrap", post(security::rewrap))
+            .route("/v1/admin/keys/migrate", post(security::migrate))
             .route("/v1/whoami", get(admin::whoami))
             .route("/v1/admin/overview", get(admin::overview))
             .route("/v1/admin/alerts/history", get(admin::alert_history))

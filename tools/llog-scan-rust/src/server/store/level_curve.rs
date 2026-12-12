@@ -49,7 +49,7 @@ fn level_curve() {
                 stored = 0;
                 for (kind, data) in &blocks {
                     let frame =
-                        frame_with_level(*kind, 0, 1, data, Compression::new(level)).unwrap();
+                        frame_with_level(*kind, 0, 1, data, Compression::new(level), None).unwrap();
                     stored += frame.len();
                 }
                 best = best.min(started.elapsed().as_secs_f64());
