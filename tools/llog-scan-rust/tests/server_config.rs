@@ -407,11 +407,15 @@ fn the_console_validates_writes_atomically_audits_and_keeps_secrets_out_of_the_f
 
     // The secrets are in the store only: nowhere else in the data folder (configuration, audit, logs).
     let store = data.join("secrets");
-    for secret in [ACCESS_KEY, SECRET_KEY, REPLICA_TOKEN] {
+    for (name, secret) in [
+        ("access key", ACCESS_KEY),
+        ("secret key", SECRET_KEY),
+        ("replica token", REPLICA_TOKEN),
+    ] {
         assert_eq!(
             files_containing(&dir.0, &store, secret),
             Vec::<PathBuf>::new(),
-            "{secret} outside the store"
+            "the {name} is outside the store"
         );
     }
     #[cfg(unix)]
