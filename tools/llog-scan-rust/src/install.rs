@@ -781,13 +781,23 @@ pub fn register(
         writeln!(output, "Removing the previous registration ({existing})")?;
         reg.apply(&reg.uninstall_plan(existing)?)?;
     }
-    writeln!(output, "Registering: {plan}")?;
-    reg.apply(&plan)?;
-    writeln!(
-        output,
-        "Service registered ({}, starts at logon, runs as {}, 127.0.0.1 only).",
-        plan.method, reg.user_id
-    )?;
+    if reg.is_current(&plan) {
+        // Registering again (schtasks /Create /F right after replacing the executable) is what antivirus behaviour
+        // rules read as persistence; when nothing would change, leave the registration alone.
+        writeln!(
+            output,
+            "Service already registered ({}, starts at logon, runs as {}, 127.0.0.1 only).",
+            plan.method, reg.user_id
+        )?;
+    } else {
+        writeln!(output, "Registering: {plan}")?;
+        reg.apply(&plan)?;
+        writeln!(
+            output,
+            "Service registered ({}, starts at logon, runs as {}, 127.0.0.1 only).",
+            plan.method, reg.user_id
+        )?;
+    }
     if !start {
         return Ok(());
     }

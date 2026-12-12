@@ -409,13 +409,7 @@ impl Registration {
             if let Some(dir) = path.parent() {
                 fs::create_dir_all(dir)?;
             }
-            if *utf16 {
-                let mut bytes = vec![0xFF, 0xFE];
-                bytes.extend(content.encode_utf16().flat_map(u16::to_le_bytes));
-                fs::write(path, bytes)?;
-            } else {
-                fs::write(path, content)?;
-            }
+            fs::write(path, file_bytes(content, *utf16))?;
         }
         for (file, args, may_fail) in &plan.commands {
             let (code, output) = (self.runner)(file, args);
@@ -452,6 +446,12 @@ impl Registration {
             "macos" => self.launchd_plist_path().is_file().then_some("launchd"),
             _ => self.systemd_unit_path().is_file().then_some("systemd"),
         }
+    }
+
+    /// True when the plan's method is the one registered and every file the plan writes is already on disk with the
+    /// same content: applying it again would change nothing. A plan that writes no file (run-key) is never current.
+    pub fn is_current(&self, plan: &Plan) -> bool {
+        self.detect() == Some(plan.method.as_str()) && files_match(plan)
     }
 
     /// Starts the registered service through its manager (outside the caller's process tree). False when the method
@@ -756,6 +756,26 @@ pub fn set_gui_subsystem(pe: &mut [u8]) -> bool {
     }
 }
 
+/// The bytes `apply` writes for a file: UTF-8, or UTF-16 LE with a byte-order mark (Task Scheduler XML).
+fn file_bytes(content: &str, utf16: bool) -> Vec<u8> {
+    if utf16 {
+        let mut bytes = vec![0xFF, 0xFE];
+        bytes.extend(content.encode_utf16().flat_map(u16::to_le_bytes));
+        bytes
+    } else {
+        content.as_bytes().to_vec()
+    }
+}
+
+/// Every file the plan writes exists with exactly the bytes it would write (false for a plan without files).
+fn files_match(plan: &Plan) -> bool {
+    !plan.write.is_empty()
+        && plan
+            .write
+            .iter()
+            .all(|(path, content, utf16)| fs::read(path).is_ok_and(|bytes| bytes == file_bytes(content, *utf16)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -887,5 +907,21 @@ mod tests {
         pe[subsystem] = 9;
         assert!(!set_gui_subsystem(&mut pe));
         assert!(!set_gui_subsystem(&mut b"not a pe file".to_vec()));
+    }
+
+    #[test]
+    fn a_plan_whose_files_are_already_written_is_current() {
+        let dir = std::env::temp_dir().join(format!("llog-reg-current-{}", std::process::id()));
+        let task = dir.join("task.xml");
+        let mut plan = Plan::new("task", "test".into());
+        plan.write.push((task.clone(), "<Task>é</Task>".into(), true));
+        assert!(!files_match(&plan), "nothing written yet");
+        let reg = Registration::with(recorder(0).0, "windows", r"C:\x\latticelog.exe", None);
+        reg.apply(&plan).unwrap();
+        assert!(files_match(&plan), "same content, UTF-16 with its byte-order mark");
+        plan.write[0].1 = "<Task>other</Task>".into();
+        assert!(!files_match(&plan), "changed content");
+        assert!(!files_match(&Plan::new("run-key", "test".into())), "a plan without files is never current");
+        let _ = fs::remove_dir_all(&dir);
     }
 }
