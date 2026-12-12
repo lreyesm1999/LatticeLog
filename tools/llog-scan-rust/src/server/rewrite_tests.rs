@@ -323,7 +323,10 @@ fn erased_records_leave_no_trace_and_the_rest_is_unchanged() {
     let plan = store
         .reserve_rewrite(snapshot_before.segments.clone())
         .unwrap();
-    let stage = stage_rewrite(&plan, Some(&predicate), Compression::default()).unwrap();
+    let erase = |block: &super::wire::Block<'_>, row: &super::wire::Row<'_>, source: &Segment| {
+        predicate.matches(block, row, &source.schemas, &source.contexts)
+    };
+    let stage = stage_rewrite(&plan, Some(&erase), Compression::default()).unwrap();
     store.commit_rewrite(&plan, stage).unwrap();
     drop(snapshot_before);
     let after = snapshot(&store);

@@ -3535,3 +3535,1614 @@ fn alerts_are_acknowledged_silenced_and_kept_in_a_history() {
     assert_eq!(page["entries"].as_array().unwrap().len(), 1);
     assert!(page["next_before"].is_string());
 }
+
+/// `days` days before now, as RFC 3339 (UTC).
+fn days_ago(days: u64) -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        - days * 86_400;
+    let (day, rest) = ((secs / 86_400) as i64, secs % 86_400);
+    // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
+    let z = day + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        rest / 3600,
+        rest / 60 % 60,
+        rest % 60
+    )
+}
+
+/// Sends records of the given (time, severity number, service) from `producer`, numbered from `first`.
+fn send_records(
+    server: &Server,
+    token: &str,
+    ns: &str,
+    producer: u8,
+    first: u64,
+    records: &[(String, u8, &str)],
+) -> (u16, String) {
+    let mut body =
+        String::from("{\"type\":\"header\",\"format\":\"latticelog.jsonl\",\"version\":1}\n");
+    for (i, (time, severity, service)) in records.iter().enumerate() {
+        let seq = first + i as u64;
+        body += &format!(
+            "{{\"type\":\"record\",\"seq\":\"{seq}\",\"time\":\"{time}\",\"severity_number\":{severity},\
+             \"service\":\"{service}\",\"event\":\"order.placed\",\"body\":\"order {seq} end\"}}\n"
+        );
+    }
+    let count = records.len() as u64;
+    let mut out = b"LLIB\x01\x01\x00\x00".to_vec();
+    out.extend([producer; 16]);
+    out.extend(first.to_le_bytes());
+    out.extend((first + count - 1).to_le_bytes());
+    out.extend((count as u32).to_le_bytes());
+    out.extend(crc32fast::hash(body.as_bytes()).to_le_bytes());
+    out.extend(body.as_bytes());
+    server.request(
+        "POST",
+        "/v1/ingest",
+        token,
+        "application/vnd.latticelog.batch",
+        &out,
+        &[("LatticeLog-Namespace", ns), ("LatticeLog-Ack", "fsync")],
+    )
+}
+
+impl Server {
+    /// The producer sequence numbers (`order N end`) of the records a filter finds, ascending.
+    fn orders(&self, ns: &str, filter: &str) -> Vec<u64> {
+        let path = format!(
+            "/v1/search?ns={ns}&limit=10000&where={}",
+            filter
+                .replace(' ', "%20")
+                .replace('\'', "%27")
+                .replace('=', "%3D")
+                .replace('<', "%3C")
+                .replace('>', "%3E")
+        );
+        let found = self.ok("GET", &path, None);
+        let mut orders: Vec<u64> = found["events"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{found}"))
+            .iter()
+            .map(|event| {
+                event["body"]
+                    .as_str()
+                    .unwrap()
+                    .split(' ')
+                    .nth(1)
+                    .unwrap()
+                    .parse()
+                    .unwrap()
+            })
+            .collect();
+        orders.sort_unstable();
+        orders
+    }
+}
+
+#[test]
+fn retention_by_record_class_rewrites_segments_and_respects_holds() {
+    let dir = Dir::new("classes");
+    let server = Server::start(&dir.0);
+    let ns = "acme/web/prod";
+    // Orders 1-10 debug (10 days old), 11-20 info (10 days), 21-30 warn (100 days), 31-40 error (100 days),
+    // 41-50 fatal (400 days), 51-60 fatal (100 days).
+    let mut records = Vec::new();
+    for (severity, days) in [(5, 10), (9, 10), (13, 100), (17, 100), (21, 400), (21, 100)] {
+        for _ in 0..10 {
+            records.push((days_ago(days), severity, "checkout"));
+        }
+    }
+    assert_eq!(send_records(&server, ROOT, ns, 1, 1, &records).0, 200);
+    server.stop();
+    let server = Server::start(&dir.0);
+    let before: Vec<Value> = server.ok(
+        "GET",
+        &format!("/v1/search?ns={ns}&limit=100&where=body%20CONTAINS%20%27order%2015%20%27"),
+        None,
+    )["events"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(before.len(), 1);
+
+    // A rule's filter must parse; keep and max_age exclude each other.
+    let (status, error) = server.call(
+        "PATCH",
+        &format!("/v1/admin/namespace?ns={ns}"),
+        ROOT,
+        Some(json!({"retention": {"rules": [{"where": "level <=", "max_age": "7d"}]}})),
+    );
+    assert_eq!(status, 400, "{error}");
+    let (status, _) = server.call(
+        "PATCH",
+        &format!("/v1/admin/namespace?ns={ns}"),
+        ROOT,
+        Some(json!({"retention": {"rules": [{"where": "level >= ERROR", "max_age": "7d", "keep": true}]}})),
+    );
+    assert_eq!(status, 400);
+
+    // The example of the brief: debug 7 days, info 30, warning 90, error 180, critical 365.
+    server.ok(
+        "PATCH",
+        &format!("/v1/admin/namespace?ns={ns}"),
+        Some(json!({"retention": {"archive": true, "rules": [
+            {"where": "level < INFO", "max_age": "7d", "name": "debug"},
+            {"where": "level < WARN", "max_age": "30d", "name": "info"},
+            {"where": "level < ERROR", "max_age": "90d", "name": "warning"},
+            {"where": "level < FATAL", "max_age": "180d", "name": "error"},
+            {"where": "TRUE", "max_age": "365d", "name": "critical"},
+        ]}})),
+    );
+    // A namespace administrator may place a hold on records but not lift it.
+    let held = server.call(
+        "PATCH",
+        &format!("/v1/admin/namespace?ns={ns}"),
+        TEAM,
+        Some(json!({"add_hold": {"where": "body STARTSWITH 'order 3 '", "reason": "case 42"}})),
+    );
+    assert_eq!(held.0, 200, "{}", held.1);
+    let hold_id = held.1["holds"][0]["id"].as_str().unwrap().to_owned();
+    assert_eq!(held.1["holds"][0]["by"], "team");
+    let lifted = server.call(
+        "PATCH",
+        &format!("/v1/admin/namespace?ns={ns}"),
+        TEAM,
+        Some(json!({"remove_hold": hold_id})),
+    );
+    assert_eq!(lifted.0, 403, "{}", lifted.1);
+    // Erasing a held record is refused; so is deleting the namespace.
+    let (status, error) = server.call(
+        "POST",
+        &format!("/v1/admin/erase?ns={ns}&where=body%20STARTSWITH%20%27order%203%20%27"),
+        ROOT,
+        None,
+    );
+    assert_eq!(
+        (status, error["error"].as_str()),
+        (409, Some("records_held")),
+        "{error}"
+    );
+    let (status, _) = server.call(
+        "POST",
+        &format!("/v1/admin/namespace/delete?ns={ns}&confirm={ns}"),
+        ROOT,
+        None,
+    );
+    assert_eq!(status, 409);
+    // The active segment is never touched: order 61 is debug and 10 days old too. (The refused erasure above sealed
+    // the segment that was active then.)
+    assert_eq!(
+        send_records(&server, ROOT, ns, 1, 61, &[(days_ago(10), 5, "checkout")]).0,
+        200
+    );
+
+    let preview = server.ok(
+        "POST",
+        &format!("/v1/admin/retention?ns={ns}&dry_run=true"),
+        None,
+    );
+    // Debug 1-10 except the held order 3 (9), warning 21-30 (10), critical 41-50 (10).
+    assert_eq!(preview["records"], 29, "{preview}");
+    assert_eq!(
+        preview["by_rule"],
+        json!({"debug": 9, "warning": 10, "critical": 10}),
+        "{preview}"
+    );
+    assert_eq!(preview["protected_records"], 1, "{preview}");
+    assert_eq!(
+        server.orders(ns, "TRUE").len(),
+        61,
+        "a dry run removes nothing"
+    );
+
+    let job = server.ok(
+        "POST",
+        "/v1/admin/jobs",
+        Some(json!({"kind": "retention", "namespace": ns, "every": "1d"})),
+    );
+    let run = server.run_job(job["id"].as_str().unwrap());
+    assert_eq!(run["state"], "succeeded", "{run}");
+    let result = &run["result"]["namespaces"][0];
+    assert_eq!(result["records"], 29, "{run}");
+    assert_eq!(result["rewritten"].as_array().unwrap().len(), 1, "{run}");
+    let mut expected: Vec<u64> = vec![3];
+    expected.extend(11..=20);
+    expected.extend(31..=40);
+    expected.extend(51..=61);
+    assert_eq!(server.orders(ns, "TRUE"), expected);
+    // Records kept by a rewrite keep their reference.
+    let after = server.ok(
+        "GET",
+        &format!("/v1/search?ns={ns}&limit=100&where=body%20CONTAINS%20%27order%2015%20%27"),
+        None,
+    );
+    assert_eq!(after["events"][0]["ref"], before[0]["ref"], "{after}");
+    let reference = before[0]["ref"]
+        .as_str()
+        .unwrap()
+        .replace('/', "%2F")
+        .replace(':', "%3A");
+    let (status, event) = server.call(
+        "GET",
+        &format!("/v1/events/{reference}?ns={ns}"),
+        ROOT,
+        None,
+    );
+    assert_eq!(status, 200, "{event}");
+    // The original segment, with every record, was archived before the rewrite.
+    let log = fs::read_to_string(
+        dir.0
+            .join("archive")
+            .join(ns.replace('/', "~"))
+            .join("ARCHIVE.jsonl"),
+    )
+    .unwrap();
+    assert_eq!(log.lines().count(), 1, "{log}");
+
+    // History of what was removed, and a second run that reads nothing again.
+    let history = server.ok("GET", &format!("/v1/admin/retention/history?ns={ns}"), None);
+    assert_eq!(
+        history["entries"][0]["op"], "segment_rewritten",
+        "{history}"
+    );
+    assert_eq!(history["entries"][0]["records_removed"], 29, "{history}");
+    let again = server.ok("POST", &format!("/v1/admin/retention?ns={ns}"), None);
+    assert_eq!(again["records"], 0, "{again}");
+    assert_eq!(again["segments_evaluated"], 0, "{again}");
+    assert_eq!(again["segments_skipped"], 1, "{again}");
+
+    // Lifting the hold (any-namespace administrator) lets the next run remove order 3.
+    server.ok(
+        "PATCH",
+        &format!("/v1/admin/namespace?ns={ns}"),
+        Some(json!({"remove_hold": hold_id})),
+    );
+    let last = server.ok("POST", &format!("/v1/admin/retention?ns={ns}"), None);
+    assert_eq!(last["records"], 1, "{last}");
+    assert!(!server.orders(ns, "TRUE").contains(&3));
+    let restarted = {
+        server.stop();
+        Server::start(&dir.0)
+    };
+    assert_eq!(
+        restarted.orders(ns, "TRUE").len(),
+        31,
+        "the rewrite survives a restart"
+    );
+}
+
+#[test]
+fn a_size_cap_never_removes_records_a_rule_keeps() {
+    let dir = Dir::new("classes-cap");
+    let mut server = Server::start(&dir.0);
+    // Four sealed segments of about 400 KiB each, with five errors each.
+    for segment in 0..4u64 {
+        let first = 1 + segment * 3995;
+        let sent = server.ingest(ROOT, "capped", 1, first, 3995);
+        assert_eq!(sent.0, 200, "{}", sent.1);
+        let errors: Vec<(String, u8, &str)> =
+            (0..5).map(|_| (days_ago(1), 17, "checkout")).collect();
+        assert_eq!(
+            send_records(&server, ROOT, "capped", 2, 1 + segment * 5, &errors).0,
+            200
+        );
+        server.stop();
+        server = Server::start(&dir.0);
+    }
+    let size = |server: &Server| {
+        server.ok("GET", "/v1/admin/namespace?ns=capped", None)["usage"]["bytes"]
+            .as_u64()
+            .unwrap()
+    };
+    let before = size(&server);
+    assert!(before > 1024 * 1024, "{before}");
+    server.ok(
+        "PATCH",
+        "/v1/admin/namespace?ns=capped",
+        Some(json!({"retention": {"max_mb": 1, "rules": [{"where": "level >= ERROR", "keep": true}]}})),
+    );
+    let result = server.ok("POST", "/v1/admin/retention?ns=capped", None);
+    assert!(result["records"].as_u64().unwrap() > 0, "{result}");
+    assert!(size(&server) <= 1024 * 1024 + 64 * 1024, "{result}");
+    assert_eq!(
+        server.orders("capped", "level >= ERROR").len(),
+        20,
+        "{result}"
+    );
+}
+
+/// Every file under `dir` (recursively) that contains `needle`.
+#[cfg(feature = "encryption")]
+fn files_containing(dir: &Path, needle: &[u8]) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            found.extend(files_containing(&path, needle));
+        } else if fs::read(&path)
+            .is_ok_and(|data| data.windows(needle.len()).any(|window| window == needle))
+        {
+            found.push(path);
+        }
+    }
+    found
+}
+
+#[cfg(feature = "encryption")]
+fn security(server: &Server, ns: &str) -> Value {
+    let status = server.ok("GET", "/v1/admin/security", None);
+    status["namespaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["namespace"] == ns)
+        .unwrap_or_else(|| panic!("{status}"))
+        .clone()
+}
+
+#[cfg(feature = "encryption")]
+#[test]
+fn live_data_is_encrypted_rotated_migrated_and_restored() {
+    use std::ffi::OsStr;
+    let dir = Dir::new("live-encryption");
+    let key = dir.0.join("kek.key");
+    let (ok, created, _) = server_command(&[OsStr::new("keygen"), key.as_os_str()]);
+    assert!(ok, "{created}");
+    let with_key = [OsStr::new("--encryption-key-file"), key.as_os_str()];
+    let encrypting = [with_key[0], with_key[1], OsStr::new("--encrypt-data")];
+    let store = dir.0.join("data/ns/shop");
+    let marker = b"order.placed";
+
+    // Records written by a server that does not encrypt stay plaintext: the migration below has work to do.
+    let server = Server::start_with(&dir.0, &with_key);
+    assert_eq!(server.ingest(ROOT, "shop", 1, 1, 100).0, 200);
+    server.stop();
+    assert!(
+        !files_containing(&store, marker).is_empty(),
+        "plaintext segments to start from"
+    );
+
+    let server = Server::start_with(&dir.0, &encrypting);
+    assert_eq!(server.ingest(ROOT, "shop", 1, 101, 100).0, 200);
+    let status = security(&server, "shop");
+    assert_eq!(status["encrypted"], true, "{status}");
+    let first_key = status["data_keys"]["active"].as_str().unwrap().to_owned();
+    assert_eq!(status["segments"]["plaintext"], 1, "{status}");
+    assert!(
+        !fs::read_to_string(store.join("KEYS.json"))
+            .unwrap()
+            .contains("\"key\"")
+    );
+    let reference = server.ok(
+        "GET",
+        "/v1/search?ns=shop&limit=1&where=body%20CONTAINS%20%27order%20150%20%27",
+        None,
+    )["events"][0]["ref"]
+        .clone();
+
+    // Migration rewrites the plaintext segment under the data key, keeping sequence numbers.
+    let dry = server.ok("POST", "/v1/admin/keys/migrate?ns=shop&dry_run=true", None);
+    assert_eq!(dry["segments_pending"], 1, "{dry}");
+    let migrated = server.ok("POST", "/v1/admin/keys/migrate?ns=shop", None);
+    assert_eq!(migrated["segments_rewritten"], 1, "{migrated}");
+    server.stop();
+    assert_eq!(
+        files_containing(&store, marker),
+        Vec::<PathBuf>::new(),
+        "no record text is left in the clear"
+    );
+
+    // A restart reads everything back; the event reference still resolves.
+    let server = Server::start_with(&dir.0, &encrypting);
+    assert_eq!(server.orders("shop", "TRUE").len(), 200);
+    let (status, event) = server.call(
+        "GET",
+        &format!(
+            "/v1/events/{}?ns=shop",
+            reference
+                .as_str()
+                .unwrap()
+                .replace('/', "%2F")
+                .replace(':', "%3A")
+        ),
+        ROOT,
+        None,
+    );
+    assert_eq!(status, 200, "{event}");
+
+    // Rotation: new segments use the new key, old ones keep opening; migration moves them over.
+    let rotated = server.ok("POST", "/v1/admin/keys/rotate?ns=shop", None);
+    let second_key = rotated["active"].as_str().unwrap().to_owned();
+    assert_ne!(second_key, first_key);
+    assert_eq!(server.ingest(ROOT, "shop", 1, 201, 50).0, 200);
+    assert_eq!(server.orders("shop", "TRUE").len(), 250);
+    let status = security(&server, "shop");
+    assert!(
+        status["segments"]["to_migrate"].as_u64().unwrap() > 0,
+        "{status}"
+    );
+    server.ok("POST", "/v1/admin/keys/migrate?ns=shop", None);
+    let status = security(&server, "shop");
+    assert_eq!(status["segments"]["to_migrate"], 0, "{status}");
+    assert_eq!(server.orders("shop", "TRUE").len(), 250);
+
+    // Rewrapping under a rotated key-encryption key changes KEYS.json, not the records.
+    let (ok, rotated_kek, _) = server_command(&[
+        OsStr::new("keygen"),
+        key.as_os_str(),
+        OsStr::new("--rotate"),
+    ]);
+    assert!(ok, "{rotated_kek}");
+    server.stop();
+    let server = Server::start_with(&dir.0, &encrypting);
+    let rewrapped = server.ok("POST", "/v1/admin/keys/rewrap", None);
+    assert_eq!(rewrapped["rewrapped"]["shop"], 2, "{rewrapped}");
+    assert_eq!(server.orders("shop", "TRUE").len(), 250);
+
+    // Backups carry the wrapped data keys; restores read the encrypted segments.
+    let job = server.ok(
+        "POST",
+        "/v1/admin/jobs",
+        Some(json!({"kind": "backup", "namespace": "shop"})),
+    );
+    let run = server.run_job(job["id"].as_str().unwrap());
+    assert_eq!(run["state"], "succeeded", "{run}");
+    let name = run["result"]["namespaces"][0]["backup"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let backup = dir.0.join("backups/shop").join(&name);
+    assert!(backup.join("KEYS.json").is_file());
+    let restored = server.ok(
+        "POST",
+        &format!(
+            "/v1/admin/namespace/restore?ns=shop-copy&from=shop&backup={name}&confirm=shop-copy"
+        ),
+        None,
+    );
+    assert_eq!(restored["records"], 250, "{restored}");
+    assert_eq!(server.orders("shop-copy", "TRUE").len(), 250);
+    server.stop();
+    let (ok, offline, _) = server_command(&[
+        OsStr::new("verify-backup"),
+        backup.as_os_str(),
+        OsStr::new("--key-file"),
+        key.as_os_str(),
+    ]);
+    assert!(ok && offline["records"] == 250, "{offline}");
+    let (ok, offline, _) = server_command(&[OsStr::new("verify-backup"), backup.as_os_str()]);
+    assert!(
+        !ok,
+        "without the key the segments cannot be read: {offline}"
+    );
+
+    // Without the key provider an encrypted namespace is unavailable, with a clear error, not empty.
+    let server = Server::start(&dir.0);
+    let (status, refused) = server.call("GET", "/v1/search?ns=shop&limit=1", ROOT, None);
+    assert_eq!(status, 503, "{refused}");
+    assert_eq!(refused["error"], "keys_unavailable", "{refused}");
+    server.stop();
+    // The same with a different key-encryption key.
+    let other = dir.0.join("other.key");
+    assert!(server_command(&[OsStr::new("keygen"), other.as_os_str()]).0);
+    let server = Server::start_with(
+        &dir.0,
+        &[OsStr::new("--encryption-key-file"), other.as_os_str()],
+    );
+    let (status, refused) = server.call("GET", "/v1/search?ns=shop&limit=1", ROOT, None);
+    assert_eq!(status, 503, "{refused}");
+    server.stop();
+
+    // A reader without data keys (the local CLI) reports the segments as encrypted instead of reading garbage.
+    let output = Command::new(env!("CARGO_BIN_EXE_latticelog"))
+        .args([OsStr::new("verify"), store.as_os_str()])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(!output.status.success(), "{text}");
+    assert!(text.contains("encrypted"), "{text}");
+
+    // Turning encryption off and migrating writes plaintext again.
+    let server = Server::start_with(&dir.0, &with_key);
+    let back = server.ok("POST", "/v1/admin/keys/migrate?ns=shop", None);
+    assert_eq!(back["target"], "plaintext", "{back}");
+    assert_eq!(security(&server, "shop")["segments"]["by_key"], json!({}));
+    assert_eq!(server.orders("shop", "TRUE").len(), 250);
+    server.stop();
+}
+
+/// The segment files (`.llog`) and stubs (`.remote`) of a namespace's store.
+fn segment_files(store: &Path) -> (usize, usize) {
+    let (mut local, mut stubs) = (0, 0);
+    for entry in fs::read_dir(store.join("segments")).unwrap() {
+        let name = entry.unwrap().file_name().to_string_lossy().into_owned();
+        local += usize::from(name.ends_with(".llog"));
+        stubs += usize::from(name.ends_with(".remote"));
+    }
+    (local, stubs)
+}
+
+#[test]
+fn segments_move_to_object_storage_stay_queryable_and_survive_interruptions() {
+    use std::ffi::OsStr;
+    let Some(lab) = S3Lab::from_env("tiers") else {
+        return;
+    };
+    let target = lab.target();
+    let (ok, checked, error) = lab.command(&[
+        OsStr::new("remote"),
+        OsStr::new("check"),
+        OsStr::new("--create-bucket"),
+        OsStr::new("--remote-backup"),
+        OsStr::new(&target),
+    ]);
+    assert!(ok && checked["ok"] == true, "{checked} {error}");
+    let dir = Dir::new("tiers");
+    let options = [OsStr::new("--tier-storage"), OsStr::new(&target)];
+    let env = lab.env(&lab.secret_key);
+    let start = |extra: &[(&str, String)]| {
+        let mut all = env.clone();
+        all.extend(extra.iter().cloned());
+        Server::start_env(&dir.0, &options, &all)
+    };
+    let ns = "tiered";
+    let store = dir.0.join("data/ns/tiered");
+    // Three sealed segments of month-old records, and recent ones.
+    let mut server = start(&[]);
+    for batch in 0..3u64 {
+        let records: Vec<_> = (0..10).map(|_| (days_ago(30), 9, "checkout")).collect();
+        assert_eq!(
+            send_records(&server, ROOT, ns, 1, 1 + batch * 10, &records).0,
+            200
+        );
+        server.stop();
+        server = start(&[]);
+    }
+    let recent: Vec<_> = (0..10).map(|_| (days_ago(1), 9, "checkout")).collect();
+    assert_eq!(send_records(&server, ROOT, ns, 1, 31, &recent).0, 200);
+    let all: Vec<u64> = (1..=40).collect();
+    assert_eq!(server.orders(ns, "TRUE"), all);
+    let reference = server.ok(
+        "GET",
+        &format!("/v1/search?ns={ns}&limit=1&where=body%20CONTAINS%20%27order%2015%20%27"),
+        None,
+    )["events"][0]["ref"]
+        .as_str()
+        .unwrap()
+        .replace('/', "%2F")
+        .replace(':', "%3A");
+
+    // A policy is needed, and checked.
+    let (status, refused) =
+        server.call("POST", &format!("/v1/admin/tiers/run?ns={ns}"), ROOT, None);
+    assert_eq!(
+        (status, refused["error"].as_str()),
+        (409, Some("no_tiering")),
+        "{refused}"
+    );
+    let (status, _) = server.call(
+        "PATCH",
+        &format!("/v1/admin/namespace?ns={ns}"),
+        ROOT,
+        Some(json!({"tiering": {"warm_after": "7d", "cold_after": "1d"}})),
+    );
+    assert_eq!(status, 400, "cold before warm is refused");
+    server.ok(
+        "PATCH",
+        &format!("/v1/admin/namespace?ns={ns}"),
+        Some(json!({"tiering": {"warm_after": "7d"}})),
+    );
+    let dry = server.ok(
+        "POST",
+        &format!("/v1/admin/tiers/run?ns={ns}&dry_run=true"),
+        None,
+    );
+    assert_eq!(dry["moved_to_warm"].as_array().unwrap().len(), 3, "{dry}");
+    server.stop();
+
+    // A crash after each step of the move leaves every segment local and readable; the next run completes.
+    for phase in ["uploaded", "stubbed", "swapped"] {
+        let server = start(&[("LATTICELOG_TIER_CRASH", phase.to_owned())]);
+        let answer = http(
+            &server.address,
+            "POST",
+            &format!("/v1/admin/tiers/run?ns={ns}"),
+            ROOT,
+            "application/json",
+            b"",
+            &[],
+        );
+        assert!(
+            answer.is_none_or(|(status, _)| status != 200),
+            "{phase}: the server should have stopped"
+        );
+        server.kill();
+        let server = start(&[]);
+        assert_eq!(server.orders(ns, "TRUE"), all, "after a crash at {phase}");
+        let tiers = server.ok("GET", &format!("/v1/admin/tiers?ns={ns}"), None);
+        assert_eq!(tiers["totals"]["hot"]["segments"], 4, "{phase}: {tiers}");
+        assert_eq!(
+            segment_files(&store).1,
+            0,
+            "{phase}: no stub is left behind"
+        );
+        server.stop();
+    }
+
+    // The move itself: segments leave local disk and stay queryable through ranged reads.
+    let server = start(&[]);
+    let moved = server.ok("POST", &format!("/v1/admin/tiers/run?ns={ns}"), None);
+    assert_eq!(
+        moved["moved_to_warm"].as_array().unwrap().len(),
+        3,
+        "{moved}"
+    );
+    assert_eq!(
+        segment_files(&store),
+        (1, 3),
+        "one local segment, three stubs"
+    );
+    let found = server.ok("GET", &format!("/v1/search?ns={ns}&limit=100"), None);
+    assert_eq!(found["events"].as_array().unwrap().len(), 40, "{found}");
+    assert_eq!(
+        found["stats"]["remote_segments_read"], 3,
+        "{}",
+        found["stats"]
+    );
+    assert!(found["stats"]["remote_bytes_read"].as_u64().unwrap() > 0);
+    // Pruning still works from the local footer: a query on recent records reads nothing remote.
+    let narrow = server.ok(
+        "GET",
+        &format!("/v1/search?ns={ns}&limit=100&since={}", days_ago(3)),
+        None,
+    );
+    assert_eq!(
+        narrow["stats"]["remote_segments_read"], 0,
+        "{}",
+        narrow["stats"]
+    );
+    // The second read of the same blocks comes from the cache.
+    server.ok("GET", &format!("/v1/search?ns={ns}&limit=100"), None);
+    let tiers = server.ok("GET", &format!("/v1/admin/tiers?ns={ns}"), None);
+    assert!(tiers["cache"]["hits"].as_u64().unwrap() >= 3, "{tiers}");
+    assert_eq!(tiers["totals"]["warm"]["segments"], 3, "{tiers}");
+    assert_eq!(tiers["totals"]["warm"]["records"], 30, "{tiers}");
+    let (status, event) = server.call(
+        "GET",
+        &format!("/v1/events/{reference}?ns={ns}"),
+        ROOT,
+        None,
+    );
+    assert_eq!(status, 200, "{event}");
+    server.stop();
+
+    // After a restart the remote segments open from their stubs.
+    let server = start(&[]);
+    assert_eq!(server.orders(ns, "TRUE"), all);
+    // A rewrite (erasure) reads a remote segment by ranges and writes its output locally.
+    let erased = server.ok(
+        "POST",
+        &format!("/v1/admin/erase?ns={ns}&where=body%20STARTSWITH%20%27order%205%20%27"),
+        None,
+    );
+    assert_eq!(erased["records"], 1, "{erased}");
+    let without_five: Vec<u64> = all.iter().copied().filter(|order| *order != 5).collect();
+    assert_eq!(server.orders(ns, "TRUE"), without_five);
+    // Backups copy remote segments in full; the restored copy is local and complete.
+    let job = server.ok(
+        "POST",
+        "/v1/admin/jobs",
+        Some(json!({"kind": "backup", "namespace": ns})),
+    );
+    let run = server.run_job(job["id"].as_str().unwrap());
+    assert_eq!(run["state"], "succeeded", "{run}");
+    let name = run["result"]["namespaces"][0]["backup"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    server.ok(
+        "POST",
+        &format!("/v1/admin/namespace/restore?ns=copy&from={ns}&backup={name}&confirm=copy"),
+        None,
+    );
+    assert_eq!(server.orders("copy", "TRUE"), without_five);
+    assert_eq!(segment_files(&dir.0.join("data/ns/copy")).1, 0);
+    // Verification checks remote objects without downloading them.
+    let verified = server.ok("POST", &format!("/v1/admin/verify?ns={ns}"), None);
+    assert_eq!(verified["ok"], true, "{verified}");
+
+    // Cold: an archival storage class; queries skip those segments and say so; a recall brings one back.
+    server.ok("PATCH", &format!("/v1/admin/namespace?ns={ns}"),
+        Some(json!({"tiering": {"warm_after": "7d", "cold_after": "20d", "cold_storage_class": "STANDARD_IA"}})));
+    thread::sleep(Duration::from_millis(1500)); // past the sweep grace of the erased segment's object
+    let cooled = server.ok("POST", &format!("/v1/admin/tiers/run?ns={ns}"), None);
+    let cold = cooled["moved_to_cold"].as_array().unwrap();
+    assert_eq!(
+        cold.len(),
+        2,
+        "two remote segments are left after the erasure moved one back: {cooled}"
+    );
+    assert!(
+        cooled["sweep"]["deleted"].as_u64().unwrap() >= 1,
+        "the erased segment's object is swept: {cooled}"
+    );
+    let partial = server.ok("GET", &format!("/v1/search?ns={ns}&limit=100"), None);
+    assert_eq!(
+        partial["coverage"]["partial_results"], true,
+        "{}",
+        partial["coverage"]
+    );
+    assert_eq!(
+        partial["stats"]["cold_segments_skipped"], 2,
+        "{}",
+        partial["stats"]
+    );
+    let segment = cold[0]["segment"].as_u64().unwrap();
+    let recalled = server.ok(
+        "POST",
+        &format!("/v1/admin/tiers/recall?ns={ns}&segment={segment}"),
+        None,
+    );
+    assert_eq!(recalled["tier"], "hot", "{recalled}");
+    let after = server.ok("GET", &format!("/v1/search?ns={ns}&limit=100"), None);
+    assert_eq!(
+        after["stats"]["cold_segments_skipped"], 1,
+        "{}",
+        after["stats"]
+    );
+    server.stop();
+
+    // A crash during a recall, after the download was renamed into place and before the catalog swap: at the
+    // restart the local file wins, the stub goes, and nothing is lost or counted twice.
+    let other = cold[1]["segment"].as_u64().unwrap();
+    let server = start(&[("LATTICELOG_TIER_CRASH", "recalled".to_owned())]);
+    let answer = http(
+        &server.address,
+        "POST",
+        &format!("/v1/admin/tiers/recall?ns={ns}&segment={other}"),
+        ROOT,
+        "application/json",
+        b"",
+        &[],
+    );
+    assert!(
+        answer.as_ref().is_none_or(|(status, _)| *status != 200),
+        "recalled: the server should have stopped"
+    );
+    server.kill();
+    let server = start(&[]);
+    assert_eq!(
+        server.orders(ns, "TRUE"),
+        without_five,
+        "after a crash during a recall"
+    );
+    let tiers = server.ok("GET", &format!("/v1/admin/tiers?ns={ns}"), None);
+    assert_eq!(
+        tiers["totals"]["cold"]["segments"].as_u64().unwrap_or(0),
+        0,
+        "{tiers}"
+    );
+    // The recalled segment is local and its stub is gone; the one warm segment (the erasure's output, moved by the
+    // run above) keeps its stub.
+    assert!(
+        store
+            .join(format!("segments/seg-{other:010}.llog"))
+            .is_file()
+    );
+    assert!(
+        !store
+            .join(format!("segments/seg-{other:010}.remote"))
+            .exists()
+    );
+    assert_eq!(segment_files(&store).1, 1, "{tiers}");
+    let all_read = server.ok("GET", &format!("/v1/search?ns={ns}&limit=100"), None);
+    assert_eq!(
+        (
+            all_read["stats"]["cold_segments_skipped"].as_u64(),
+            all_read["events"].as_array().map(Vec::len)
+        ),
+        (Some(0), Some(39)),
+        "{}",
+        all_read["stats"]
+    );
+    server.stop();
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Automatic failover with a witness (ADR-0017, 2026-12-11).
+
+/// A TCP proxy the test can cut (a network partition) and point at a new address (a restarted server).
+struct Proxy {
+    address: String,
+    target: std::sync::Arc<std::sync::Mutex<String>>,
+    open: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    streams: std::sync::Arc<std::sync::Mutex<Vec<TcpStream>>>,
+}
+
+impl Proxy {
+    fn to(target: &str) -> Self {
+        use std::sync::{Arc, Mutex, atomic::AtomicBool};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let target = Arc::new(Mutex::new(target.to_owned()));
+        let open = Arc::new(AtomicBool::new(true));
+        let streams: Arc<Mutex<Vec<TcpStream>>> = Arc::default();
+        let (to, gate, all) = (target.clone(), open.clone(), streams.clone());
+        thread::spawn(move || {
+            for client in listener.incoming() {
+                let Ok(client) = client else { continue };
+                if !gate.load(std::sync::atomic::Ordering::Acquire) {
+                    continue; // dropped: the connection is reset
+                }
+                let destination = to.lock().unwrap().clone();
+                let Ok(server) = TcpStream::connect(&destination) else {
+                    continue;
+                };
+                {
+                    let mut all = all.lock().unwrap();
+                    all.push(client.try_clone().unwrap());
+                    all.push(server.try_clone().unwrap());
+                }
+                for (mut from, mut into) in [
+                    (client.try_clone().unwrap(), server.try_clone().unwrap()),
+                    (server, client),
+                ] {
+                    thread::spawn(move || {
+                        let _ = std::io::copy(&mut from, &mut into);
+                        let _ = into.shutdown(std::net::Shutdown::Both);
+                    });
+                }
+            }
+        });
+        Self {
+            address,
+            target,
+            open,
+            streams,
+        }
+    }
+
+    fn url(&self) -> String {
+        format!("http://{}", self.address)
+    }
+
+    /// Cuts every connection through the proxy and refuses new ones.
+    fn cut(&self) {
+        self.open.store(false, std::sync::atomic::Ordering::Release);
+        for stream in self.streams.lock().unwrap().drain(..) {
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+        }
+    }
+
+    fn heal(&self, target: Option<&str>) {
+        if let Some(target) = target {
+            *self.target.lock().unwrap() = target.to_owned();
+        }
+        self.open.store(true, std::sync::atomic::Ordering::Release);
+    }
+}
+
+const LEASE: &str = "1s";
+
+fn start_witness(root: &Path) -> Server {
+    Server::start_with(root, &[std::ffi::OsStr::new("--witness-server")])
+}
+
+fn start_auto_replica(root: &Path, witness: &str) -> Server {
+    use std::ffi::OsStr;
+    Server::start_env(
+        root,
+        &[
+            OsStr::new("--replica"),
+            OsStr::new("--auto-failover"),
+            OsStr::new("--witness"),
+            OsStr::new(witness),
+            OsStr::new("--lease-ttl"),
+            OsStr::new(LEASE),
+        ],
+        &[("LATTICELOG_WITNESS_TOKEN", REPLICATOR.into())],
+    )
+}
+
+fn start_leased_primary(root: &Path, replica: &str, witness: &str) -> Server {
+    use std::ffi::OsStr;
+    Server::start_env(
+        root,
+        &[
+            OsStr::new("--replicate-to"),
+            OsStr::new(replica),
+            OsStr::new("--replicated-ack-timeout"),
+            OsStr::new("5s"),
+            OsStr::new("--witness"),
+            OsStr::new(witness),
+            OsStr::new("--lease-ttl"),
+            OsStr::new(LEASE),
+        ],
+        &[
+            ("LATTICELOG_REPLICA_TOKEN", REPLICATOR.into()),
+            ("LATTICELOG_WITNESS_TOKEN", REPLICATOR.into()),
+        ],
+    )
+}
+
+fn holds_lease(server: &Server) -> bool {
+    role(server)["lease"]["held"] == true
+}
+
+#[test]
+fn a_replica_takes_over_automatically_when_the_primary_dies_and_the_old_primary_is_fenced() {
+    let (w_dir, p_dir, r_dir) = (
+        Dir::new("fo-witness"),
+        Dir::new("fo-primary"),
+        Dir::new("fo-replica"),
+    );
+    let witness = start_witness(&w_dir.0);
+    let w_url = format!("http://{}", witness.address);
+    let replica = start_auto_replica(&r_dir.0, &w_url);
+    let r_url = format!("http://{}", replica.address);
+    let primary = start_leased_primary(&p_dir.0, &r_url, &w_url);
+    eventually("the primary holds its lease", || holds_lease(&primary));
+    let (status, text) = primary.ingest_ack(ROOT, "shop", 1, 1, 50, "replicated");
+    assert_eq!(status, 200, "{text}");
+
+    // While the primary renews, the replica stays a replica, and a manual promotion is refused too.
+    thread::sleep(Duration::from_secs(3));
+    assert_eq!(role(&replica)["role"], "replica");
+    let (status, refused) =
+        replica.call("POST", "/v1/admin/ha/promote?confirm=promote", ROOT, None);
+    assert_eq!(
+        (status, refused["error"].as_str()),
+        (409, Some("lease_held")),
+        "{refused}"
+    );
+    let state = witness.ok("GET", "/v1/admin/ha", None);
+    assert_eq!(state["witness"]["epoch"], 1, "{state}");
+    assert_eq!(
+        state["witness"]["holder"],
+        role(&primary)["node"],
+        "{state}"
+    );
+
+    // The primary dies: once its lease ran out at the witness, the replica is promoted with the next epoch.
+    let killed = Instant::now();
+    primary.kill();
+    eventually("the replica is promoted", || {
+        role(&replica)["role"] == "primary"
+    });
+    let took = killed.elapsed();
+    assert!(
+        took >= Duration::from_millis(600),
+        "not before the lease ran out: {took:?}"
+    );
+    let promoted = role(&replica);
+    assert_eq!(
+        (promoted["epoch"].as_u64(), promoted["promoted_by"].as_str()),
+        (Some(2), Some("automatic")),
+        "{promoted}"
+    );
+    eventually("the new primary holds its lease", || holds_lease(&replica));
+    assert_eq!(
+        replica.records("shop"),
+        50,
+        "replicated records survive the failover"
+    );
+    let (status, text) = replica.ingest(ROOT, "shop", 2, 1, 10);
+    assert_eq!(status, 200, "the new primary accepts producers: {text}");
+    let audit = replica.ok("GET", "/v1/admin/audit?action=ha.failover", None);
+    assert!(audit.to_string().contains("ha.failover"), "{audit}");
+
+    // The old primary comes back with the same command line: it is refused by the witness and fences itself.
+    let old = start_leased_primary(&p_dir.0, &r_url, &w_url);
+    eventually("the old primary is fenced", || {
+        role(&old)["role"] == "fenced"
+    });
+    let (status, text) = old.ingest(ROOT, "shop", 3, 1, 5);
+    assert_eq!(
+        (status, body(&text)["error"].clone()),
+        (409, json!("fenced")),
+        "{text}"
+    );
+    old.stop();
+
+    // The promoted server restarts with its replica flags and stays the primary (the witness still names it).
+    replica.stop();
+    let again = start_auto_replica(&r_dir.0, &w_url);
+    assert_eq!(role(&again)["role"], "primary");
+    eventually("the restarted primary renews its lease", || {
+        holds_lease(&again)
+    });
+    let (status, text) = again.ingest(ROOT, "shop", 2, 11, 5);
+    assert_eq!(status, 200, "{text}");
+    again.stop();
+    witness.stop();
+}
+
+#[test]
+fn a_partitioned_primary_stops_writing_before_the_replica_takes_over() {
+    let (w_dir, p_dir, r_dir) = (
+        Dir::new("part-witness"),
+        Dir::new("part-primary"),
+        Dir::new("part-replica"),
+    );
+    let witness = start_witness(&w_dir.0);
+    let w_url = format!("http://{}", witness.address);
+    let replica = start_auto_replica(&r_dir.0, &w_url);
+    let r_url = format!("http://{}", replica.address);
+    // Only the primary's path to the witness goes through the proxy: an asymmetric partition.
+    let to_witness = Proxy::to(&witness.address);
+    let primary = start_leased_primary(&p_dir.0, &r_url, &to_witness.url());
+    eventually("the primary holds its lease", || holds_lease(&primary));
+
+    // Producers write to whichever server accepts, every 20 ms, before and after the cut.
+    let (mut p_next, mut r_next) = (1u64, 1u64);
+    let mut p_last_ok = None;
+    let mut r_first_ok = None;
+    let mut p_refusals = std::collections::BTreeSet::new();
+    let started = Instant::now();
+    let mut cut_at = None;
+    while started.elapsed() < Duration::from_secs(12)
+        && r_first_ok.is_none_or(|at: Instant| at.elapsed() < Duration::from_secs(1))
+    {
+        if cut_at.is_none() && started.elapsed() > Duration::from_millis(500) {
+            to_witness.cut();
+            cut_at = Some(Instant::now());
+        }
+        let (status, text) = primary.ingest(ROOT, "probe", 5, p_next, 1);
+        if status == 200 {
+            p_next += 1;
+            p_last_ok = Some(Instant::now());
+        } else if let Some(code) = body(&text)["error"].as_str() {
+            p_refusals.insert(code.to_owned());
+        }
+        let (status, _) = replica.ingest(ROOT, "probe", 6, r_next, 1);
+        if status == 200 {
+            r_next += 1;
+            r_first_ok.get_or_insert_with(Instant::now);
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    let cut_at = cut_at.unwrap();
+    let r_first_ok = r_first_ok.expect("the replica took over");
+    let p_last_ok = p_last_ok.expect("the primary wrote before the cut");
+    assert!(
+        p_last_ok < r_first_ok,
+        "never two writers: the primary's last write precedes the replica's first"
+    );
+    assert!(
+        p_last_ok.duration_since(cut_at) < Duration::from_secs(1),
+        "the primary stopped within its lease"
+    );
+    assert!(p_refusals.contains("lease_lost"), "{p_refusals:?}");
+    // The old primary still reaches the replica: its next replication request is refused and fences it.
+    eventually("the partitioned primary is fenced", || {
+        role(&primary)["role"] == "fenced"
+    });
+    assert_eq!(role(&replica)["epoch"], 2);
+    primary.stop();
+    replica.stop();
+    witness.stop();
+}
+
+#[test]
+fn without_its_witness_a_primary_stops_writing_and_no_replica_is_promoted() {
+    let (w_dir, p_dir, r_dir) = (
+        Dir::new("wd-witness"),
+        Dir::new("wd-primary"),
+        Dir::new("wd-replica"),
+    );
+    let witness = start_witness(&w_dir.0);
+    let proxy = Proxy::to(&witness.address);
+    let replica = start_auto_replica(&r_dir.0, &proxy.url());
+    let r_url = format!("http://{}", replica.address);
+    let primary = start_leased_primary(&p_dir.0, &r_url, &proxy.url());
+    eventually("the primary holds its lease", || holds_lease(&primary));
+    assert_eq!(primary.ingest(ROOT, "shop", 1, 1, 10).0, 200);
+
+    // The witness stops: the primary refuses writes once its lease ends, and the replica cannot be promoted.
+    proxy.cut();
+    witness.kill();
+    eventually("the primary refuses writes", || {
+        let (status, text) = primary.ingest(ROOT, "shop", 1, 11, 1);
+        status == 503 && body(&text)["error"] == "lease_lost"
+    });
+    thread::sleep(Duration::from_secs(3));
+    assert_eq!(
+        role(&replica)["role"],
+        "replica",
+        "no promotion without the witness"
+    );
+    assert_eq!(role(&primary)["role"], "primary");
+    let (status, refused) =
+        replica.call("POST", "/v1/admin/ha/promote?confirm=promote", ROOT, None);
+    assert_eq!(
+        (status, refused["error"].as_str()),
+        (503, Some("witness_unavailable")),
+        "{refused}"
+    );
+
+    // The witness restarts from its file: it waits a lease time, then the same holder renews and writes resume.
+    let witness = start_witness(&w_dir.0);
+    proxy.heal(Some(&witness.address));
+    eventually("the primary renews its lease", || holds_lease(&primary));
+    let (status, text) = primary.ingest(ROOT, "shop", 1, 11, 5);
+    assert_eq!(status, 200, "{text}");
+    thread::sleep(Duration::from_secs(2));
+    assert_eq!(
+        role(&replica)["role"],
+        "replica",
+        "the restarted witness did not hand the lease to the replica"
+    );
+    assert_eq!(role(&primary)["epoch"], 1);
+    primary.stop();
+    replica.stop();
+    witness.stop();
+}
+
+#[cfg(feature = "encryption")]
+/// A request to the OpenBao (or Vault) lab with `token`; returns the status and the JSON answer.
+fn bao(address: &str, token: &str, method: &str, path: &str, body: Value) -> (u16, Value) {
+    let body = if body.is_null() {
+        String::new()
+    } else {
+        body.to_string()
+    };
+    let (status, text) = http(
+        address,
+        method,
+        &format!("/v1/{path}"),
+        token,
+        "application/json",
+        body.as_bytes(),
+        &[],
+    )
+    .expect("OpenBao answers");
+    (status, serde_json::from_str(&text).unwrap_or(Value::Null))
+}
+
+#[cfg(feature = "encryption")]
+#[test]
+fn data_keys_wrapped_by_openbao_transit_survive_restarts_rotation_and_revocation() {
+    use std::ffi::OsStr;
+    let var = |key: &str| std::env::var(key).ok().filter(|value| !value.is_empty());
+    let (Some(url), Some(root)) = (
+        var("LATTICELOG_TEST_VAULT"),
+        var("LATTICELOG_TEST_VAULT_TOKEN"),
+    ) else {
+        eprintln!("skipped: LATTICELOG_TEST_VAULT and LATTICELOG_TEST_VAULT_TOKEN are not set");
+        return;
+    };
+    let address = url
+        .trim_start_matches("http://")
+        .trim_end_matches('/')
+        .to_owned();
+    // A transit mount of this test's own, a key, and a token that may only use that key.
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let mount = format!("transit-{}-{nanos}", std::process::id());
+    let (status, answer) = bao(
+        &address,
+        &root,
+        "POST",
+        &format!("sys/mounts/{mount}"),
+        json!({"type": "transit"}),
+    );
+    assert!(status == 204 || status == 200, "{status} {answer}");
+    let (status, answer) = bao(
+        &address,
+        &root,
+        "POST",
+        &format!("{mount}/keys/latticelog"),
+        Value::Null,
+    );
+    assert!(status == 204 || status == 200, "{status} {answer}");
+    let policy = format!(
+        "path \"{mount}/keys/latticelog\" {{ capabilities = [\"read\"] }}\n\
+         path \"{mount}/encrypt/latticelog\" {{ capabilities = [\"update\"] }}\n\
+         path \"{mount}/decrypt/latticelog\" {{ capabilities = [\"update\"] }}\n"
+    );
+    let (status, answer) = bao(
+        &address,
+        &root,
+        "PUT",
+        &format!("sys/policies/acl/{mount}"),
+        json!({"policy": policy}),
+    );
+    assert!(status == 204 || status == 200, "{status} {answer}");
+    let (status, answer) = bao(
+        &address,
+        &root,
+        "POST",
+        "auth/token/create",
+        json!({"policies": [mount], "no_default_policy": true}),
+    );
+    assert_eq!(status, 200, "{answer}");
+    let token = answer["auth"]["client_token"].as_str().unwrap().to_owned();
+
+    let dir = Dir::new("openbao");
+    let kms = format!("vault-transit://{mount}/latticelog");
+    let options = [
+        OsStr::new("--encrypt-data"),
+        OsStr::new("--kms"),
+        OsStr::new(&kms),
+    ];
+    let env = [("VAULT_ADDR", url.clone()), ("VAULT_TOKEN", token.clone())];
+    let store = dir.0.join("data/ns/shop");
+    let marker = b"order.placed";
+
+    // Records are sealed under a data key that OpenBao wrapped; neither the data key nor the text is on disk.
+    let server = Server::start_env(&dir.0, &options, &env);
+    assert_eq!(server.ingest(ROOT, "shop", 1, 1, 100).0, 200);
+    let status = server.ok("GET", "/v1/admin/security", None);
+    assert_eq!(status["provider"]["kind"], "vault-transit", "{status}");
+    assert_eq!(status["provider"]["mount"], mount, "{status}");
+    assert!(
+        !status.to_string().contains(&token),
+        "the token is never shown"
+    );
+    server.stop();
+    let keys = fs::read_to_string(store.join("KEYS.json")).unwrap();
+    assert!(keys.contains("vault:v1:"), "{keys}");
+    assert!(keys.contains("vault:latticelog:v1"), "{keys}");
+    assert!(!keys.contains("\"key\""), "{keys}");
+    assert_eq!(
+        files_containing(&store, marker),
+        Vec::<PathBuf>::new(),
+        "no record text in the clear"
+    );
+
+    // A restart unwraps the data key through OpenBao and reads everything back.
+    let server = Server::start_env(&dir.0, &options, &env);
+    assert_eq!(server.orders("shop", "TRUE").len(), 100);
+
+    // The key is rotated in OpenBao; a rewrap moves every data key to the new version.
+    let (status, answer) = bao(
+        &address,
+        &root,
+        "POST",
+        &format!("{mount}/keys/latticelog/rotate"),
+        Value::Null,
+    );
+    assert!(status == 204 || status == 200, "{status} {answer}");
+    let rewrapped = server.ok("POST", "/v1/admin/keys/rewrap", None);
+    assert_eq!(rewrapped["kek"], "vault:latticelog:v2", "{rewrapped}");
+    assert_eq!(rewrapped["rewrapped"]["shop"], 1, "{rewrapped}");
+    assert_eq!(server.ingest(ROOT, "shop", 1, 101, 50).0, 200);
+    server.stop();
+    let keys = fs::read_to_string(store.join("KEYS.json")).unwrap();
+    assert!(
+        keys.contains("vault:v2:") && !keys.contains("vault:v1:"),
+        "{keys}"
+    );
+    let server = Server::start_env(&dir.0, &options, &env);
+    assert_eq!(server.orders("shop", "TRUE").len(), 150);
+    server.stop();
+
+    // Revoking the token in OpenBao cuts the server off its data: the namespace cannot be opened, and nothing leaks.
+    let (status, answer) = bao(
+        &address,
+        &root,
+        "POST",
+        "auth/token/revoke",
+        json!({"token": token}),
+    );
+    assert!(status == 204 || status == 200, "{status} {answer}");
+    let server = Server::start_env(&dir.0, &options, &env);
+    let (status, refused) = server.call("GET", "/v1/search?ns=shop&limit=1", ROOT, None);
+    assert_eq!(
+        (status, refused["error"].as_str()),
+        (503, Some("keys_unavailable")),
+        "{refused}"
+    );
+    assert!(!refused.to_string().contains(&token), "{refused}");
+    server.stop();
+
+    let _ = bao(
+        &address,
+        &root,
+        "DELETE",
+        &format!("sys/mounts/{mount}"),
+        Value::Null,
+    );
+    let _ = bao(
+        &address,
+        &root,
+        "DELETE",
+        &format!("sys/policies/acl/{mount}"),
+        Value::Null,
+    );
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Benchmarks of the second round (reports/live-encryption-and-tiers.md). Ignored by default:
+//   cargo test --release --features server-pilot,encryption --test admin bench_ -- --ignored --nocapture --test-threads 1
+
+/// A batch of `count` records with varied text (users, amounts, paths, statuses), `days` old, spread over an hour.
+#[cfg(feature = "encryption")]
+fn bench_batch(server: &Server, ns: &str, first: u64, count: u64, days: u64) -> u16 {
+    let time = days_ago(days);
+    let mut body =
+        String::from("{\"type\":\"header\",\"format\":\"latticelog.jsonl\",\"version\":1}\n");
+    for seq in first..first + count {
+        let hash = seq.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let severity = [9, 9, 9, 13, 17][(hash % 5) as usize];
+        let service = ["checkout", "search", "auth", "catalog"][(hash >> 8) as usize % 4];
+        body += &format!(
+            "{{\"type\":\"record\",\"seq\":\"{seq}\",\"time\":\"{time}\",\"severity_number\":{severity},\
+             \"service\":\"{service}\",\"trace_id\":\"{hash:016x}{seq:016x}\",\"event\":\"http.request\",\"body\":\"order {seq} user u{:06x} amount {}.{:02} \
+             path /api/v1/items/{} status {} took {}ms\"}}\n",
+            hash & 0xFF_FFFF,
+            (hash >> 24) % 1000,
+            (hash >> 34) % 100,
+            (hash >> 40) % 50_000,
+            [200, 200, 200, 404, 500][(hash >> 50) as usize % 5],
+            (hash >> 56) % 900,
+        );
+    }
+    let mut out = b"LLIB\x01\x01\x00\x00".to_vec();
+    out.extend([7u8; 16]);
+    out.extend(first.to_le_bytes());
+    out.extend((first + count - 1).to_le_bytes());
+    out.extend((count as u32).to_le_bytes());
+    out.extend(crc32fast::hash(body.as_bytes()).to_le_bytes());
+    out.extend(body.as_bytes());
+    server
+        .request(
+            "POST",
+            "/v1/ingest",
+            ROOT,
+            "application/vnd.latticelog.batch",
+            &out,
+            &[("LatticeLog-Namespace", ns), ("LatticeLog-Ack", "fsync")],
+        )
+        .0
+}
+
+#[cfg(feature = "encryption")]
+fn dir_bytes(dir: &Path) -> u64 {
+    fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| {
+            let meta = entry.metadata().unwrap();
+            if meta.is_dir() {
+                dir_bytes(&entry.path())
+            } else {
+                meta.len()
+            }
+        })
+        .sum()
+}
+
+#[cfg(feature = "encryption")]
+fn median(mut values: Vec<f64>) -> f64 {
+    values.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    values[values.len() / 2]
+}
+
+/// Server-side milliseconds and statistics of a query.
+#[cfg(feature = "encryption")]
+fn timed_query(server: &Server, ns: &str, filter: &str) -> (f64, Value) {
+    let answer = server.ok(
+        "GET",
+        &format!("/v1/search?ns={ns}&limit=10&where={filter}"),
+        None,
+    );
+    (
+        answer["stats"]["elapsed_ms"].as_f64().unwrap(),
+        answer["stats"].clone(),
+    )
+}
+
+/// A filter no record matches and no summary can prune: every block is read and every record decoded.
+#[cfg(feature = "encryption")]
+const FULL_SCAN: &str = "body%20CONTAINS%20%27user%20uzzzzzz%27";
+/// One record by its trace ID (record 123457): every other block is skipped by the block index.
+#[cfg(feature = "encryption")]
+const SELECTIVE: &str = "trace_id%20%3D%20%279f4529c38f890b55000000000001e241%27";
+
+#[cfg(feature = "encryption")]
+#[test]
+#[ignore = "benchmark"]
+fn bench_live_encryption_overhead() {
+    use std::ffi::OsStr;
+    const BATCHES: u64 = 400;
+    const PER_BATCH: u64 = 500;
+    const TRIALS: usize = 5;
+    #[derive(Default)]
+    struct Row {
+        ingest: Vec<f64>,
+        full: Vec<f64>,
+        selective: Vec<f64>,
+        read: Vec<f64>,
+        bytes: u64,
+    }
+    let mut rows = [Row::default(), Row::default()];
+    for trial in 0..TRIALS {
+        for (index, encrypt) in [(0, false), (1, true)] {
+            let dir = Dir::new(&format!("bench-enc-{trial}-{index}"));
+            let key = dir.0.join("kek.key");
+            assert!(server_command(&[OsStr::new("keygen"), key.as_os_str()]).0);
+            let mut options = vec![OsStr::new("--encryption-key-file"), key.as_os_str()];
+            if encrypt {
+                options.push(OsStr::new("--encrypt-data"));
+            }
+            let server = Server::start_with(&dir.0, &options);
+            let started = Instant::now();
+            for batch in 0..BATCHES {
+                assert_eq!(
+                    bench_batch(&server, "bench", 1 + batch * PER_BATCH, PER_BATCH, 1),
+                    200
+                );
+            }
+            let ingest = started.elapsed().as_secs_f64();
+            server.stop();
+            let server = Server::start_with(&dir.0, &options);
+            // One query to load what a first query loads, then the measured ones.
+            timed_query(&server, "bench", FULL_SCAN);
+            let full: Vec<f64> = (0..5)
+                .map(|_| timed_query(&server, "bench", FULL_SCAN).0)
+                .collect();
+            let selective: Vec<f64> = (0..5)
+                .map(|_| timed_query(&server, "bench", SELECTIVE).0)
+                .collect();
+            let (_, stats) = timed_query(&server, "bench", FULL_SCAN);
+            let found = server.ok(
+                "GET",
+                &format!("/v1/search?ns=bench&limit=10&where={SELECTIVE}"),
+                None,
+            );
+            assert_eq!(
+                found["events"].as_array().map(Vec::len),
+                Some(1),
+                "{}",
+                found["stats"]
+            );
+            assert_eq!(
+                stats["records_decoded"].as_u64(),
+                Some(BATCHES * PER_BATCH),
+                "{stats}"
+            );
+            server.stop();
+            let row = &mut rows[index];
+            row.ingest.push(ingest);
+            row.full.push(median(full));
+            row.selective.push(median(selective));
+            row.read
+                .push(stats["bytes_read"].as_f64().unwrap_or_default());
+            row.bytes = dir_bytes(&dir.0.join("data/ns/bench/segments"));
+        }
+    }
+    let records = BATCHES * PER_BATCH;
+    println!(
+        "\n| live data | ingest s ({records} records, fsync, one producer) | full scan ms | selective ms | bytes read by a full scan | segments bytes | trials |"
+    );
+    println!("|---|---|---|---|---|---|---|");
+    for (label, row) in ["plain", "encrypted"].into_iter().zip(rows) {
+        println!(
+            "| {label} | {:.2} | {:.1} | {:.2} | {:.0} | {} | {TRIALS} |",
+            median(row.ingest),
+            median(row.full),
+            median(row.selective),
+            median(row.read),
+            row.bytes
+        );
+    }
+}
+
+#[cfg(feature = "encryption")]
+#[test]
+#[ignore = "benchmark"]
+fn bench_remote_segment_reads() {
+    use std::ffi::OsStr;
+    let Some(lab) = S3Lab::from_env("bench-tiers") else {
+        return;
+    };
+    let target = lab.target();
+    let (ok, checked, error) = lab.command(&[
+        OsStr::new("remote"),
+        OsStr::new("check"),
+        OsStr::new("--create-bucket"),
+        OsStr::new("--remote-backup"),
+        OsStr::new(&target),
+    ]);
+    assert!(ok && checked["ok"] == true, "{checked} {error}");
+    const BATCHES: u64 = 400;
+    const PER_BATCH: u64 = 500;
+    let dir = Dir::new("bench-tiers");
+    let options = [OsStr::new("--tier-storage"), OsStr::new(&target)];
+    let env = lab.env(&lab.secret_key);
+    // Four sealed segments: a restart seals the active one.
+    for part in 0..4 {
+        let server = Server::start_env(&dir.0, &options, &env);
+        for batch in part * BATCHES / 4..(part + 1) * BATCHES / 4 {
+            assert_eq!(
+                bench_batch(&server, "bench", 1 + batch * PER_BATCH, PER_BATCH, 30),
+                200
+            );
+        }
+        server.stop();
+    }
+    let server = Server::start_env(&dir.0, &options, &env);
+    timed_query(&server, "bench", FULL_SCAN);
+    let local_full = median(
+        (0..5)
+            .map(|_| timed_query(&server, "bench", FULL_SCAN).0)
+            .collect(),
+    );
+    let local_selective = median(
+        (0..5)
+            .map(|_| timed_query(&server, "bench", SELECTIVE).0)
+            .collect(),
+    );
+    server.ok(
+        "PATCH",
+        "/v1/admin/namespace?ns=bench",
+        Some(json!({"tiering": {"warm_after": "7d"}})),
+    );
+    let started = Instant::now();
+    let moved = server.ok("POST", "/v1/admin/tiers/run?ns=bench", None);
+    let move_seconds = started.elapsed().as_secs_f64();
+    let moved_segments = moved["moved_to_warm"].as_array().unwrap().len();
+    server.stop();
+
+    // Each restart empties the block cache: a first query fetches every block it reads.
+    let mut cold_full = Vec::new();
+    let mut cold_selective = Vec::new();
+    let mut requests = 0;
+    let mut fetched = 0.0;
+    for _ in 0..3 {
+        let server = Server::start_env(&dir.0, &options, &env);
+        let (ms, stats) = timed_query(&server, "bench", FULL_SCAN);
+        cold_full.push(ms);
+        fetched = stats["remote_bytes_read"].as_f64().unwrap_or_default();
+        requests = server.ok("GET", "/v1/admin/tiers?ns=bench", None)["cache"]["misses"]
+            .as_u64()
+            .unwrap();
+        server.stop();
+        let server = Server::start_env(&dir.0, &options, &env);
+        cold_selective.push(timed_query(&server, "bench", SELECTIVE).0);
+        server.stop();
+    }
+    let server = Server::start_env(&dir.0, &options, &env);
+    timed_query(&server, "bench", FULL_SCAN);
+    let warm_full = median(
+        (0..5)
+            .map(|_| timed_query(&server, "bench", FULL_SCAN).0)
+            .collect(),
+    );
+    let warm_selective = median(
+        (0..5)
+            .map(|_| timed_query(&server, "bench", SELECTIVE).0)
+            .collect(),
+    );
+    server.stop();
+    let records = BATCHES * PER_BATCH;
+    println!("\nmoved {moved_segments} segments ({records} records) in {move_seconds:.2} s");
+    println!(
+        "full scan, first query after a restart: {requests} ranged GETs, {fetched:.0} bytes fetched"
+    );
+    println!("\n| segments | full scan ms | selective ms |");
+    println!("|---|---|---|");
+    println!("| local | {local_full:.1} | {local_selective:.2} |");
+    println!(
+        "| warm, cache empty (3 restarts) | {:.1} | {:.2} |",
+        median(cold_full),
+        median(cold_selective)
+    );
+    println!("| warm, blocks cached | {warm_full:.1} | {warm_selective:.2} |");
+}

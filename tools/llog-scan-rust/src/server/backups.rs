@@ -188,9 +188,46 @@ pub fn verify(path: &Path, keys: Option<&crypt::Keyring>, work: &Path) -> std::i
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Value::Null,
         Err(error) => return Err(error),
     };
-    if manifest["encryption"].is_object() {
-        return verify_encrypted(path, &manifest, keys, work);
+    // Encrypted live data: the backup's wrapped data keys are checked and registered before its segments are read.
+    let early = data_key_issues(path, &manifest);
+    let mut result = if manifest["encryption"].is_object() {
+        verify_encrypted(path, &manifest, keys, work)?
+    } else {
+        verify_plain(path, &manifest)?
+    };
+    if !early.is_empty() {
+        result["ok"] = json!(false);
+        if let Some(issues) = result["issues"].as_array_mut() {
+            issues.splice(0..0, early);
+        }
     }
+    Ok(result)
+}
+
+/// Checks the backup's `KEYS.json` against its manifest and registers its data keys, so encrypted segments read.
+fn data_key_issues(path: &Path, manifest: &Value) -> Vec<Value> {
+    let file = path.join(super::datakeys::FILE);
+    let mut issues = Vec::new();
+    match (manifest["data_keys"].as_str(), file.is_file()) {
+        (None, false) => return issues,
+        (Some(_), false) => {
+            issues.push(json!({"file": super::datakeys::FILE, "message": "missing"}));
+            return issues;
+        }
+        (Some(expected), true) => match store::sha256_file(&file) {
+            Ok(actual) if actual == expected => {}
+            Ok(_) => issues.push(json!({"file": super::datakeys::FILE, "message": "SHA-256 differs from the manifest"})),
+            Err(error) => issues.push(json!({"file": super::datakeys::FILE, "message": error.to_string()})),
+        },
+        (None, true) => {}
+    }
+    if let Err(error) = super::datakeys::register_copy(path) {
+        issues.push(json!({"file": super::datakeys::FILE, "message": format!("data keys cannot be opened: {error}")}));
+    }
+    issues
+}
+
+fn verify_plain(path: &Path, manifest: &Value) -> std::io::Result<Value> {
     let mut issues = Vec::new();
     let segments = path.join("segments");
     if let Some(files) = manifest["segments"].as_array() {
@@ -634,7 +671,7 @@ fn archive_local(
         let target = dir.join("segments").join(name);
         if !target.exists() {
             let staging = dir.join(format!(".{}.partial", name.to_string_lossy()));
-            fs::copy(&segment.path, &staging)?;
+            fs::copy(&*segment.local_copy()?, &staging)?;
             sync_file(&staging)?;
             fs::rename(&staging, &target)?;
             store::sync_dir(&dir.join("segments"))?;
@@ -683,20 +720,21 @@ fn archive_encrypted(
             .expect("segment file name")
             .to_string_lossy()
             .into_owned();
-        let (_, records, issues) = store::verify_file(&segment.path);
+        let local = segment.local_copy()?;
+        let (_, records, issues) = store::verify_file(&local);
         if !issues.is_empty() || records != segment.records() {
             return Err(std::io::Error::other(format!(
                 "segment {name} did not verify before archiving"
             )));
         }
-        let plain = store::sha256_file(&segment.path)?;
+        let plain = store::sha256_file(&local)?;
         let target = dir
             .join("segments")
             .join(format!("{name}{}", crypt::SUFFIX));
         if !target.exists() {
             let staging = dir.join(format!(".{name}.partial"));
             let _ = fs::remove_file(&staging);
-            keys.encrypt_file(&segment.path, &staging)?;
+            keys.encrypt_file(&local, &staging)?;
             fs::rename(&staging, &target)?;
             store::sync_dir(&dir.join("segments"))?;
         }

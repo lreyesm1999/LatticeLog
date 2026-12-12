@@ -22,7 +22,7 @@ Revisado el código (`tools/llog-scan-rust/src/server`), no solo el README: `ROA
 | Compactación, verificación, borrado por privacidad | manuales por API | `ops.rs` |
 | Backups | manuales, copia completa verificada; restauración solo a mano con el servidor parado | `store/backup.rs`, runbook |
 | Tareas programadas | **ninguna** | — |
-| Réplica | asíncrona primario → réplica, failover manual, sin fencing (2026-12-08: epochs, fencing, promoción manual, plano de control replicado, ack `replicated` opcional) | `server/replica.rs`, `docs/operations/replication.md` |
+| Réplica | asíncrona primario → réplica, failover manual, sin fencing (2026-12-08: epochs, fencing, promoción manual, plano de control replicado, ack `replicated` opcional; 2026-12-11: failover automático con testigo) | `server/replica.rs`, `docs/operations/replication.md` |
 | Cifrado en reposo | **no existía** (2026-12-08: backups y archivos cifrados; datos vivos aún no) | threat model, P18 NOT PASSED |
 | Almacenamiento escalonado / S3 | **no existe** (2026-12-08: copias remotas de backups y archivos en S3; las consultas aún no leen de S3) | P20 NOT STARTED |
 | Consola | lectura (fuentes, búsqueda, resumen, almacenamiento); nada administrativo | `ui/` |
@@ -63,18 +63,19 @@ Estados: **hecho** (integrado, probado, documentado) · **parcial** (lo que falt
 | 6 | Archivado previo a la eliminación | hecho: solo se borran los segmentos archivados y verificados | `backups::archive_segments` |
 | 6 | Dry-run, historial de lo eliminado, conservación legal | hecho | `retention`, `MANIFEST.jsonl`, `legal_hold` |
 | 6 | Alertas por cuota / espacio libre mínimo | hecho (alertas; nunca se borra por falta de espacio) | `admin::overview` |
-| 6 | Retención por severidad / servicio / tipo / atributo | diseño: requiere separar segmentos por esos valores (ver ADR-0016) | — |
+| 6 | Retención por severidad / servicio / tipo / atributo (reglas `where` + `max_age`/`keep`), retenciones legales sobre registros | hecho (2026-12-11): un segmento con registros que conservar se reescribe sin los vencidos, con las mismas referencias; historial por regla | `retention.rs`, `tests/admin.rs` `retention_by_record_class_rewrites_segments_and_respects_holds` |
 | 7 | Backups completos e incrementales (enlaces duros a segmentos sellados) | hecho | `store/backup.rs` `copy_backup_reusing` |
 | 7 | Programación, conservación (`keep`), manifiesto con SHA-256, verificación automática | hecho | job `backup`, `verify_backups` |
 | 7 | Restauración por namespace (API y fuera de línea), prueba periódica de restauración | hecho | `namespace/restore`, `latticelog-server restore`, job `restore_test` |
 | 7 | Cifrado de backups y de archivos de retención (XChaCha20-Poly1305, STREAM; rotación de claves) | hecho (feature `encryption`) | `crypt.rs` (vectores de manipulación, truncado, rotación), `tests/admin.rs` (backup, verificación, restauración, archivo, rotación, manipulación con manifiesto reescrito) |
 | 7 | Destinos remotos / S3: copia de backups y archivos, deduplicación por SHA-256, conservación y barrido con periodo de gracia, verificación remota (tamaños o SHA-256 completo), restauración desde el remoto (API, consola, fuera de línea), recuperación de subidas fallidas | hecho (cliente SigV4 propio sobre `ureq`; probado solo contra SeaweedFS 4.57) | `s3.rs` (vectores AWS), `tests/admin.rs` contra SeaweedFS: objeto sobrescrito, objeto borrado, manifiesto remoto borrado, credenciales erróneas sin filtrar el secreto, `keep` y barrido, archivo, copia cifrada |
 | 7 | Subida multiparte, límite de ancho de banda, bloqueo de objetos (WORM), otros proveedores certificados | no empezado | ADR-0016 |
-| 8 | Almacenamiento escalonado, S3, catálogo remoto, caché, Range | diseño | ADR-0016 |
-| 9 | Cifrado en reposo de los datos vivos (segmentos, índices) | diseño; usar cifrado de disco | ADR-0015 |
-| 9 | Gestión de claves: fichero de claves, IDs, rotación | hecho (sin KMS/HSM) | ADR-0015 |
+| 8 | Niveles hot/warm/cold en S3: segmentos remotos consultables (stub local con cabecera y pie, lecturas por HTTP Range, caché en disco acotada con SingleFlight), clase de almacenamiento fría, recall, barrido; reescrituras, backups y verificación sobre segmentos remotos | hecho (2026-12-11; probado solo contra SeaweedFS; sin restore de Glacier ni multiparte; lectura remota con caché vacía ~6× más lenta en un escaneo completo, igual que local con bloques en caché: `reports/live-encryption-and-tiers.md`) | `tiers.rs`, `store/tier.rs`, `tests/admin.rs` `segments_move_to_object_storage_stay_queryable_and_survive_interruptions` (caída tras cada fase: subida, stub, intercambio, recall) |
+| 9 | Cifrado en reposo de los datos vivos: AEAD por frame (XChaCha20-Poly1305), claves de datos por namespace envueltas (envelope), índices sellados, rotación, re-envoltura, migración | hecho (2026-12-11, feature `encryption`; sobrecoste medido en `reports/live-encryption-and-tiers.md`: +2 % ingesta, +7 % escaneo completo, +0,5 % disco) | `frames.rs`, `datakeys.rs`, `security.rs`, `tests/admin.rs` `live_data_is_encrypted_rotated_migrated_and_restored` |
+| 9 | Gestión de claves: fichero de claves, comando (almacenes de secretos del SO), Vault Transit, AWS KMS | hecho; Vault Transit probado de extremo a extremo contra OpenBao 2.7.3 en CI (token limitado, reinicio, rotación y re-envoltura, revocación); AWS KMS solo con pruebas unitarias | `kms.rs`, ADR-0015 |
 | 10 | Una réplica: roles y epochs, fencing del primario antiguo, replicación del plano de control, promoción manual, `rejoin`, ack `replicated` opcional | hecho (binario open source; sin dependencias nuevas) | `ha.rs`; `tests/admin.rs`: primario matado durante la escritura con `replicated` (todo lo confirmado está en la réplica), primario antiguo que reaparece (fenced, también tras reiniciar), `rejoin` con `not_replicated`, replicación de vuelta; mutantes: réplica que acepta cualquier epoch, ack que no espera |
-| 10 | Failover automático (lease externo), varias réplicas y quórum, pruebas de partición con pérdida de paquetes | diseño | ADR-0017 |
+| 10 | Failover automático con testigo (`--witness-server`): lease con margen, autodegradación del primario, toma de control por la réplica, fencing, reinicio del testigo | hecho (2026-12-11) | `lease.rs`; `tests/admin.rs`: primario muerto, partición asimétrica (nunca dos escritores), testigo caído (nadie escribe, nadie se promueve) |
+| 10 | Varias réplicas y quórum, testigo replicado, pérdida de paquetes | diseño | ADR-0017 |
 | 11 | Consola: Infraestructura, Namespaces, Acceso, Retención, Backups, Operaciones, Almacenamiento, HA, Seguridad | hecho con datos reales; las secciones sin backend lo dicen ("not available") | `ui/admin.js` |
 | 12 | Rendimiento medido antes/después | parcial: ver §5 | — |
 
@@ -83,9 +84,9 @@ Estados: **hecho** (integrado, probado, documentado) · **parcial** (lo que falt
 - [ADR-0012](../decisions/ADR-0012.md) Plano de control en un fichero JSON con reemplazo atómico (sin base de datos).
 - [ADR-0013](../decisions/ADR-0013.md) Operations Engine dentro del servidor.
 - [ADR-0014](../decisions/ADR-0014.md) Backups incrementales por enlaces duros a segmentos sellados.
-- [ADR-0015](../decisions/ADR-0015.md) (aceptado para backups y archivos; propuesto para datos vivos) Cifrado en reposo.
-- [ADR-0016](../decisions/ADR-0016.md) (aceptado para copias remotas de backups y archivos; propuesto para niveles de almacenamiento) S3.
-- [ADR-0017](../decisions/ADR-0017.md) (aceptado para la base segura: epochs, fencing, promoción manual, plano de control, ack `replicated`; propuesto para la elección automática) Alta disponibilidad.
+- [ADR-0015](../decisions/ADR-0015.md) Cifrado en reposo (backups, archivos y datos vivos).
+- [ADR-0016](../decisions/ADR-0016.md) S3: copias remotas, niveles de almacenamiento, retención por clase de registro.
+- [ADR-0017](../decisions/ADR-0017.md) Alta disponibilidad: epochs, fencing, plano de control, ack `replicated`, failover automático con testigo (propuesto: varias réplicas y quórum).
 
 ## 4. Plan por fases
 

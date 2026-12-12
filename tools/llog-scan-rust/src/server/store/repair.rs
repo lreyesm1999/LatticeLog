@@ -22,7 +22,7 @@ pub struct SegmentRepair {
 /// The frame at the start of `rest`, when its header is valid, and whether its payload is complete and matches.
 fn frame_at(rest: &[u8]) -> Option<(Frame, usize, bool)> {
     let header = rest.get(..24)?;
-    if !(matches!(header[0], 1..=3 | 15) && header[1] <= 2 && header[2] <= 1 && header[3] == 0) {
+    if !(matches!(header[0], 1..=3 | 15) && header[1] <= 2 && header[2] <= 1 && header[3] <= 1) {
         return None;
     }
     let mut input = rest;

@@ -51,7 +51,7 @@ pub struct Object {
     pub modified: Option<i64>,
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
+pub(super) fn sha256_hex(bytes: &[u8]) -> String {
     super::hex(&Sha256::digest(bytes))
 }
 
@@ -80,6 +80,30 @@ fn encode(text: &str, keep_slash: bool) -> String {
 ///
 /// `headers` must hold every header to sign, `host` and `x-amz-date` included; `path` is the decoded path.
 pub fn authorization(
+    credentials: &Credentials,
+    region: &str,
+    method: &str,
+    path: &str,
+    query: &[(&str, &str)],
+    headers: &[(&str, &str)],
+    payload_sha256: &str,
+) -> String {
+    authorization_for(
+        "s3",
+        credentials,
+        region,
+        method,
+        path,
+        query,
+        headers,
+        payload_sha256,
+    )
+}
+
+/// [`authorization`] for another AWS service (`kms`).
+#[allow(clippy::too_many_arguments)] // the parts of a canonical request
+pub fn authorization_for(
+    service: &str,
     credentials: &Credentials,
     region: &str,
     method: &str,
@@ -127,14 +151,14 @@ pub fn authorization(
         "{method}\n{}\n{canonical_query}\n{header_block}\n{signed_headers}\n{payload_sha256}",
         encode(path, true)
     );
-    let scope = format!("{date}/{region}/s3/aws4_request");
+    let scope = format!("{date}/{region}/{service}/aws4_request");
     let to_sign = format!(
         "AWS4-HMAC-SHA256\n{amz_date}\n{scope}\n{}",
         sha256_hex(canonical.as_bytes())
     );
     let key = hmac(format!("AWS4{}", credentials.secret_key).as_bytes(), date);
     let key = hmac(&key, region);
-    let key = hmac(&key, "s3");
+    let key = hmac(&key, service);
     let key = hmac(&key, "aws4_request");
     let signature = super::hex(&hmac(&key, &to_sign));
     format!(
@@ -143,7 +167,7 @@ pub fn authorization(
     )
 }
 
-fn amz_date(now: SystemTime) -> String {
+pub(super) fn amz_date(now: SystemTime) -> String {
     let seconds = now
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64);
@@ -313,6 +337,7 @@ impl Remote {
         key: &str,
         query: &[(&str, &str)],
         payload: &Payload,
+        extra: &[(&str, &str)],
     ) -> io::Result<ureq::http::Response<ureq::Body>> {
         let (host, path) = self.location(key);
         let payload_sha256 = match payload {
@@ -329,6 +354,8 @@ impl Remote {
         if let Some(token) = &self.credentials.session_token {
             headers.push(("x-amz-security-token", token.as_str()));
         }
+        // Extra headers (Range, storage class, copy source) are signed too.
+        headers.extend(extra.iter().copied());
         let authorization = authorization(
             &self.credentials,
             &self.region,
@@ -360,6 +387,9 @@ impl Remote {
                 if let Some(token) = &self.credentials.session_token {
                     request = request.header("x-amz-security-token", token);
                 }
+                for (name, value) in extra {
+                    request = request.header(*name, *value);
+                }
                 request
             }};
         }
@@ -387,10 +417,23 @@ impl Remote {
         payload: &Payload,
         what: &str,
     ) -> io::Result<ureq::http::Response<ureq::Body>> {
+        self.request_with(method, key, query, payload, &[], what)
+    }
+
+    /// [`Self::request`] with extra headers.
+    fn request_with(
+        &self,
+        method: &str,
+        key: &str,
+        query: &[(&str, &str)],
+        payload: &Payload,
+        extra: &[(&str, &str)],
+        what: &str,
+    ) -> io::Result<ureq::http::Response<ureq::Body>> {
         let mut attempt = 0;
         loop {
             let result = self
-                .send(method, key, query, payload)
+                .send(method, key, query, payload, extra)
                 .and_then(|mut response| {
                     let status = response.status().as_u16();
                     if (200..300).contains(&status)
@@ -435,6 +478,85 @@ impl Remote {
             &[],
             &Payload::Bytes(bytes),
             &format!("upload of {key}"),
+        )
+        .map(drop)
+    }
+
+    /// Uploads a file with extra headers (a storage class, `x-amz-meta-*` metadata).
+    pub fn put_file_with(
+        &self,
+        key: &str,
+        path: &Path,
+        sha256: &str,
+        extra: &[(&str, &str)],
+    ) -> io::Result<()> {
+        self.request_with(
+            "PUT",
+            key,
+            &[],
+            &Payload::File(path, sha256),
+            extra,
+            &format!("upload of {key}"),
+        )
+        .map(drop)
+    }
+
+    /// `length` bytes of an object from `offset` (an HTTP Range request). Fails unless exactly that many arrive.
+    pub fn get_range(&self, key: &str, offset: u64, length: u64) -> io::Result<Vec<u8>> {
+        if length == 0 {
+            return Ok(Vec::new());
+        }
+        let range = format!("bytes={offset}-{}", offset + length - 1);
+        let mut response = self.request_with(
+            "GET",
+            key,
+            &[],
+            &Payload::Empty,
+            &[("range", range.as_str())],
+            &format!("ranged read of {key}"),
+        )?;
+        let status = response.status().as_u16();
+        let body = response
+            .body_mut()
+            .with_config()
+            .limit(length.saturating_add(1))
+            .read_to_vec()
+            .map_err(|error| io::Error::other(format!("S3 ranged read of {key}: {error}")))?;
+        // 206 is the range; a 200 carries the whole object, from which the range is cut.
+        let body = match status {
+            206 => body,
+            _ => body
+                .get(offset as usize..(offset + length) as usize)
+                .map(<[u8]>::to_vec)
+                .unwrap_or_default(),
+        };
+        if body.len() as u64 != length {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "S3 ranged read of {key}: {} bytes instead of {length}",
+                    body.len()
+                ),
+            ));
+        }
+        Ok(body)
+    }
+
+    /// Moves an object to another storage class by copying it onto itself (CopyObject, metadata kept).
+    pub fn set_storage_class(&self, key: &str, class: &str) -> io::Result<()> {
+        let source = format!("/{}/{key}", self.bucket);
+        let source = encode(&source, true);
+        self.request_with(
+            "PUT",
+            key,
+            &[],
+            &Payload::Empty,
+            &[
+                ("x-amz-copy-source", source.as_str()),
+                ("x-amz-metadata-directive", "COPY"),
+                ("x-amz-storage-class", class),
+            ],
+            &format!("storage class change of {key}"),
         )
         .map(drop)
     }

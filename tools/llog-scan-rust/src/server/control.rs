@@ -137,6 +137,43 @@ pub struct Retention {
     /// Copy segments to the archive directory, verified, before removing them.
     #[serde(default)]
     pub archive: bool,
+    /// Per-record classes, first match wins: records matching a rule's `where` expire after its `max_age` (or never,
+    /// with `keep`). Records matching no rule follow `max_age`. With rules, sealed segments whose records expire at
+    /// different times are rewritten without the expired records instead of being kept or deleted whole. Left out of
+    /// the file while empty, so a policy without rules is written exactly as earlier releases wrote it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<RetentionRule>,
+}
+
+/// One class of records in a retention policy.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct RetentionRule {
+    /// A filter of the query language (`specs/query-language.md`), e.g. `level <= DEBUG` or `service = 'billing'`.
+    #[serde(rename = "where")]
+    pub filter: String,
+    /// How long matching records are kept. Without it (and without `keep`) they never expire by age.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_age: Option<String>,
+    /// Matching records are never removed by retention, also not by `max_mb`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep: bool,
+    /// A label for reports and history.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+}
+
+/// A legal hold on the records a filter matches: retention and erasure never remove them. Only an administrator of
+/// every namespace can lift one.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct RecordHold {
+    pub id: String,
+    #[serde(rename = "where")]
+    pub filter: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub reason: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub by: String,
+    pub at: i64,
 }
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -187,11 +224,33 @@ pub struct NamespaceConfig {
     pub legal_hold_by: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub legal_hold_reason: String,
+    /// Legal holds on some of the namespace's records. Left out of the file while empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub holds: Vec<RecordHold>,
+    /// Storage tiers: when sealed segments move to object storage (warm) and to an archival class (cold).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tiering: Option<Tiering>,
     /// Where the namespace sits in `trash/` while it is deleted, and since when.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trash: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deleted_at: Option<i64>,
+}
+
+/// When a namespace's sealed segments leave local disk (ADR-0016). Ages count from a segment's newest record.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct Tiering {
+    /// Sealed segments whose newest record is older than this move to object storage and are read from there.
+    pub warm_after: String,
+    /// Remote segments older than this move to `cold_storage_class` and are skipped by queries until recalled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cold_after: Option<String>,
+    #[serde(default = "cold_class", skip_serializing_if = "String::is_empty")]
+    pub cold_storage_class: String,
+}
+
+fn cold_class() -> String {
+    "GLACIER".into()
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -231,6 +290,8 @@ pub enum JobKind {
     RestoreTest,
     Compact,
     PurgeTrash,
+    /// Moves segments between storage tiers (ADR-0016).
+    Tiering,
 }
 
 impl JobKind {
@@ -243,6 +304,7 @@ impl JobKind {
             Self::RestoreTest => "restore_test",
             Self::Compact => "compact",
             Self::PurgeTrash => "purge_trash",
+            Self::Tiering => "tiering",
         }
     }
 }

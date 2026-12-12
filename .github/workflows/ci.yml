@@ -72,6 +72,17 @@ jobs:
             echo "AWS_ACCESS_KEY_ID=llog-test-access"
             echo "AWS_SECRET_ACCESS_KEY=llog-test-secret-not-for-production"
           } >> "$GITHUB_ENV"
+      - name: OpenBao (Vault-compatible transit engine) for the key provider test (OpenBao 2.7.3, dev mode; Linux x64 only)
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          docker run -d --name openbao -p 8200:8200 --cap-add IPC_LOCK -e BAO_DEV_ROOT_TOKEN_ID=ci-dev-root \
+            -e BAO_DEV_LISTEN_ADDRESS=0.0.0.0:8200 \
+            openbao/openbao@sha256:ba4b133eb9586630024e71a617e66f37f29cc3534cdd46a6233e098ceded8dc9 server -dev
+          for i in $(seq 60); do curl -s -o /dev/null http://127.0.0.1:8200/v1/sys/health && break; sleep 1; done
+          {
+            echo "LATTICELOG_TEST_VAULT=http://127.0.0.1:8200"
+            echo "LATTICELOG_TEST_VAULT_TOKEN=ci-dev-root"
+          } >> "$GITHUB_ENV"
       - name: Engine, CLI, MCP and service tests
         run: cargo test --locked --release --features server-pilot,encryption --manifest-path "$CRATE"
       - name: Build the CLI and the server

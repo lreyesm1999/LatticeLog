@@ -11,6 +11,8 @@ use crate::server::wire::{Block, Row, WireValue};
 use std::ops::Range;
 
 const MAGIC: &[u8; 8] = b"LLIX\r\n\x1a\n";
+/// What a sealed index file is sealed for (`frames::Sealer::seal_file`).
+const INDEX_PURPOSE: &str = "block-index";
 const VERSION: u16 = 1;
 const HEADER: usize = 52;
 const MAX_FILE: u64 = 64 * 1024 * 1024;
@@ -321,9 +323,14 @@ impl Builder {
         wrap(segment, body)
     }
 
-    /// Writes the index of a sealed segment. It is not synchronized: a torn file fails its checksum and is ignored.
-    pub fn write(&self, segment: &Segment) -> Result<()> {
-        let file = self.finish(segment);
+    /// Writes the index of a sealed segment, sealed with the segment's data key when its frames are encrypted (the
+    /// index holds attribute names and value filters). It is not synchronized: a torn file fails its checksum and is
+    /// ignored.
+    pub fn write(&self, segment: &Segment, sealer: Option<&Sealer>) -> Result<()> {
+        let file = match sealer {
+            Some(sealer) => sealer.seal_file(INDEX_PURPOSE, &self.finish(segment))?,
+            None => self.finish(segment),
+        };
         if file.len() as u64 > MAX_FILE {
             return Ok(());
         }
@@ -547,6 +554,7 @@ impl BlockIndex {
         }
         let mut data = Vec::with_capacity(length as usize);
         file.take(MAX_FILE).read_to_end(&mut data).ok()?;
+        let data = opened(data).ok()?;
         Self::parse(data, segment).ok()
     }
 
@@ -817,7 +825,8 @@ pub fn build_missing(snapshot: &Snapshot, rebuild: bool) -> Result<Value> {
                 bytes += index.bytes;
             }
             _ => {
-                build(segment)?.write(segment)?;
+                let sealer = crate::server::frames::sealer_for_segment(&segment.path)?;
+                build(segment)?.write(segment, sealer.as_ref())?;
                 built += 1;
                 bytes += fs::metadata(index_path(&segment.path)?).map_or(0, |data| data.len());
             }
@@ -836,13 +845,27 @@ pub fn check(snapshot: &Snapshot) -> Result<Value> {
         match fs::read(index_path(&segment.path)?) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => missing.push(segment.id),
             Err(error) => return Err(error),
-            Ok(stored) if stored == build(segment)?.finish(segment) => valid += 1,
-            Ok(_) => different.push(segment.id),
+            Ok(stored) => {
+                if opened(stored).ok() == Some(build(segment)?.finish(segment)) {
+                    valid += 1
+                } else {
+                    different.push(segment.id)
+                }
+            }
         }
     }
     Ok(
         json!({"format": "latticelog.index.v1", "valid": valid, "missing": missing, "different": different}),
     )
+}
+
+/// The content of an index file, opened when it is sealed.
+fn opened(data: Vec<u8>) -> Result<Vec<u8>> {
+    if crate::server::frames::is_sealed_file(&data) {
+        crate::server::frames::open_file(INDEX_PURPOSE, &data)
+    } else {
+        Ok(data)
+    }
 }
 
 /// A block index file: the header that ties `body` to `segment`, then `body`.

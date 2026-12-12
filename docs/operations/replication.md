@@ -177,15 +177,42 @@ and reports a critical `fenced` alert in the console overview. Reads keep workin
 6. If `not_replicated` is not zero, those records are in `rejoined-<stamp>/`. Read them with the usual tools and
    re-ingest what is needed, or archive the directory.
 
+## Automatic failover with a witness (ADR-0017, 2026-12-11)
+
+Three servers on three hosts. The witness needs a tokens file with a `replicate` token for every namespace (`*`); the
+primary and the replica present it as `LATTICELOG_WITNESS_TOKEN`.
+
+```sh
+# host C: the witness (it stores only witness/witness.json)
+latticelog-server serve --data /var/lib/latticelog-witness --tokens tokens.json --witness-server --listen https://0.0.0.0:7400
+# host B: the replica, which takes over on its own
+LATTICELOG_WITNESS_TOKEN=... latticelog-server serve --data ... --replica --auto-failover --witness https://witness:7400
+# host A: the primary
+LATTICELOG_REPLICA_TOKEN=... LATTICELOG_WITNESS_TOKEN=... latticelog-server serve --data ... \
+  --replicate-to https://replica:7400 --witness https://witness:7400 [--lease-ttl 10s]
+```
+
+- The primary writes only while it holds its lease. When it cannot renew it, it answers `503 lease_lost` (producers
+  retry) and starts no job.
+- Once the primary's lease has run out at the witness, the replica is promoted with the next epoch (audit
+  `ha.failover`, `promoted_by: automatic` in `GET /v1/admin/ha`). The old primary is fenced when it reaches the
+  witness or the replica; reuse it with `ha rejoin` (steps 5 and 6 above).
+- Without the witness, nothing is promoted and the primary stops writing. Writing resumes when the witness is back: it
+  keeps its state on disk and waits one lease time before it changes the holder.
+- `admin ha promote` goes through the witness too: it is refused while the primary's lease runs.
+- Producers are not redirected. List both servers in the producers' configuration, or put them behind a load
+  balancer that checks `/v1/health`.
+- Expect about 1.3 lease times between a primary failure and the replica accepting writes. With `fsync`, a failover
+  loses what the replica had not received (see Guarantees).
+
 ## What is missing before this can be called a cluster (P19/P20)
 
 These are not done:
 
-- automatic failover with a lease in an external store (ADR-0017, still proposed);
+- a replicated witness (one witness is a single point of unavailability, not of inconsistency);
 - more than one replica and a quorum ack;
 - shards and a router (T02–T03) and shard movement (T10);
 - measured scaling to N nodes (T15);
-- tiered object storage (P20).
 
-Partition tests so far cover a killed primary and a returning old primary in the integration tests. They do not cover
-packet loss or asymmetric partitions.
+Partition tests cover a killed primary, a returning old primary, an asymmetric partition (primary cut from the witness
+only) and a stopped witness. They do not cover packet loss or slow links.

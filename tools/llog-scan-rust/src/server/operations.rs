@@ -616,6 +616,11 @@ fn execute(server: &Server, job: &Job, cancel: &AtomicBool) -> Result<Value, Val
                 job.options["policy"].as_str(),
                 job.options["target_mb"].as_u64(),
             ),
+            JobKind::Tiering => super::tiers::run(
+                server,
+                &ns,
+                job.options["dry_run"].as_bool().unwrap_or(false),
+            ),
             JobKind::PurgeTrash => unreachable!(),
         };
         match result {
@@ -624,7 +629,7 @@ fn execute(server: &Server, job: &Job, cancel: &AtomicBool) -> Result<Value, Val
                 // "Nothing to do" is not a failure of a scheduled job.
                 if matches!(
                     error.1["error"].as_str(),
-                    Some("compaction_refused" | "retention_skipped" | "legal_hold")
+                    Some("compaction_refused" | "retention_skipped" | "legal_hold" | "no_tiering")
                 ) {
                     results.push(json!({"namespace": ns, "skipped": error.1["message"]}));
                 } else {
@@ -688,6 +693,34 @@ pub fn retention(
         ));
     };
     let now = now_nanos();
+    let holds = server
+        .control
+        .read()
+        .namespaces
+        .get(ns)
+        .map(|config| config.holds.clone())
+        .unwrap_or_default();
+    if !policy.rules.is_empty() || !holds.is_empty() {
+        if policy.max_age.is_none() && policy.max_mb.is_none() && policy.rules.is_empty() {
+            return Err(ApiError::invalid(
+                "a retention policy needs max_age, max_mb or rules",
+            ));
+        }
+        return with_admin_lock(server, ns, |namespace| {
+            let mut result =
+                super::retention::apply(server, ns, namespace, &policy, &holds, dry_run, now)?;
+            result["namespace"] = json!(ns);
+            result["policy"] = json!(policy);
+            result["policy_source"] = json!(if explicit_given {
+                "request"
+            } else {
+                "configured"
+            });
+            result["record_holds"] = json!(holds.len());
+            namespace.refresh_size();
+            Ok(result)
+        });
+    }
     let cutoff = match &policy.max_age {
         Some(age) => Some(
             now - control::duration(age)

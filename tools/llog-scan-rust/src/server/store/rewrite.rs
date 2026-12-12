@@ -6,6 +6,8 @@ pub struct Rewrite {
     pub(super) output: u64,
     pub(super) inputs: Vec<Arc<Segment>>,
     pub(super) path: PathBuf,
+    /// Seals the output when live data is encrypted: a rewrite moves its records to the active data key.
+    pub(super) sealer: Option<Arc<Sealer>>,
 }
 
 impl Rewrite {
@@ -37,9 +39,12 @@ pub fn count_matches(
     Ok(count)
 }
 
+/// Decides which records a rewrite leaves out (erasure, retention by record class).
+pub type DropFilter<'f> = &'f dyn Fn(&wire::Block<'_>, &wire::Row<'_>, &Segment) -> Result<bool>;
+
 pub fn stage_rewrite(
     rewrite: &Rewrite,
-    erase: Option<&super::super::query::Predicate<'_>>,
+    erase: Option<DropFilter<'_>>,
     compression: Compression,
 ) -> Result<StagedRewrite> {
     let started = std::time::Instant::now();
@@ -52,7 +57,13 @@ pub fn stage_rewrite(
     let required = rewrite
         .inputs
         .iter()
-        .fold(0, |required, input| required | input.required);
+        .fold(0, |required, input| required | input.required)
+        & !ENCRYPTED
+        | if rewrite.sealer.is_some() {
+            ENCRYPTED
+        } else {
+            0
+        };
     file.write_all(&header(rewrite.output, created, required))?;
     let segment = Segment {
         id: rewrite.output,
@@ -70,8 +81,10 @@ pub fn stage_rewrite(
         created,
         required,
         live: None,
+        remote: None,
     };
     let mut output = Output {
+        sealer: rewrite.sealer.clone(),
         segment,
         file,
         compression,
@@ -88,20 +101,26 @@ pub fn stage_rewrite(
     let mut input_bytes = 0;
     let mut expected = Sha256::new();
     for source in &rewrite.inputs {
-        input_bytes += fs::metadata(&source.path)?.len();
-        recover_segment(
-            &source.path,
-            false,
-            &mut Scanner::default(),
-            &mut HashMap::new(),
-            None,
-        )?;
+        match &source.remote {
+            // In object storage: each block is checked (CRC, authentication) as it is read below.
+            Some(remote) => input_bytes += remote.bytes,
+            None => {
+                input_bytes += fs::metadata(&source.path)?.len();
+                recover_segment(
+                    &source.path,
+                    false,
+                    &mut Scanner::default(),
+                    &mut HashMap::new(),
+                    None,
+                )?;
+            }
+        }
         let mut moved = Moved::default();
         let mut content = Content::default();
         visit_blocks(source, |block| {
             for row in &block.rows {
                 if let Some(filter) = erase
-                    && filter.matches(block, row, &source.schemas, &source.contexts)?
+                    && filter(block, row, source)?
                 {
                     continue;
                 }
@@ -120,7 +139,7 @@ pub fn stage_rewrite(
         index,
         ..
     } = output;
-    append_footer(&mut file, &mut segment, &keys)?;
+    append_footer(&mut file, &mut segment, &keys, rewrite.sealer.as_deref())?;
     let output_bytes = file.metadata()?.len();
     drop(file);
     fs::rename(staging, &rewrite.path)?;
@@ -144,7 +163,7 @@ pub fn stage_rewrite(
     if actual.finalize() != expected.finalize() {
         return Err(invalid("rewritten records differ from their source"));
     }
-    if let Err(error) = index.write(&segment) {
+    if let Err(error) = index.write(&segment, rewrite.sealer.as_deref()) {
         eprintln!("block index of segment {}: {error}", segment.id);
     }
     segment.compacted = true;
@@ -174,6 +193,7 @@ struct Moved {
 
 /// The segment being written. Records are gathered across the blocks and segments they come from.
 struct Output {
+    sealer: Option<Arc<Sealer>>,
     segment: Segment,
     file: File,
     compression: Compression,
@@ -325,7 +345,14 @@ impl Output {
         (kind, codec, count): (u8, u8, u32),
         payload: &[u8],
     ) -> Result<Entry> {
-        let data = frame_with_level(kind, codec, count, payload, self.compression)?;
+        let data = frame_with_level(
+            kind,
+            codec,
+            count,
+            payload,
+            self.compression,
+            self.sealer.as_deref(),
+        )?;
         self.file.write_all(&data)?;
         Ok(Entry::new(
             self.segment.length,
@@ -394,10 +421,10 @@ pub fn visit_blocks(
     segment: &Segment,
     mut visit: impl FnMut(&wire::Block<'_>) -> Result<()>,
 ) -> Result<()> {
-    let mut file = BufReader::new(File::open(&segment.path)?);
+    let mut source = super::tier::BlockSource::new(segment);
     let mut scanner = Scanner::default();
     for entry in segment.blocks.iter().filter(|b| b.kind == 3) {
-        file.seek(SeekFrom::Start(entry.offset))?;
+        let mut file = source.block(entry.offset, entry.length)?;
         let frame = Frame::read(&mut file)?;
         if frame.kind != 3
             || 24 + frame.stored as u64 != entry.length

@@ -12,6 +12,9 @@ pub const USAGE: &str = "usage: latticelog-server admin <command> [--server <url
              disable <ns> | enable <ns> | delete <ns> --confirm <ns> | recover <ns> | purge <ns> --confirm <ns>
       options: --description <text> --max-mb <n> --rate <records/s> --retention-age <30d> --retention-mb <n>
                --archive --legal-hold --no-legal-hold --clear-retention
+               --retention-rules '[{\"where\":\"level <= DEBUG\",\"max_age\":\"7d\"},{\"where\":\"level >= ERROR\",\"keep\":true}]'
+               --hold \"<filter>\" [--hold-reason <text>] | --unhold <hold id>
+               --warm-after 7d [--cold-after 90d] [--cold-class GLACIER] | --clear-tiering
   tokens list | create --scopes read,ingest --namespaces a/b,c [--producers p1,p2] [--rate n] [--expires-in 90d]
          [--description <text>] | revoke <id> | rotate <id> [--grace 1h]
   jobs list | runs [--job <id>] [--limit N] | run <id> | cancel <id> | enable <id> | disable <id> | delete <id>
@@ -20,7 +23,10 @@ pub const USAGE: &str = "usage: latticelog-server admin <command> [--server <url
               [--remote (restore_test from the remote copy)] [--deep (verify_backups: hash remote objects)]
   backups list <ns> | create <ns> | verify <ns> <backup> [--remote [--deep]]
           restore <ns> <backup> --confirm <ns> [--from <ns>] [--remote] [--allow-plaintext]
-  retention <ns> [--dry-run]
+  retention <ns> [--dry-run] | retention history <ns> [--limit N]
+  tiers <ns> | tiers run <ns> [--dry-run] | tiers recall <ns> <segment id>   (storage tiers, --tier-storage)
+  security   (encryption of live data: provider, data keys, segments per key)
+  keys rotate <ns> | rewrap | migrate <ns> [--dry-run]
   ha status | promote --confirm promote   (promote: this replica becomes the primary; the old one is refused)
   settings show | set [--require-explicit true|false] [--default-retention-age 30d] [--default-retention-mb n]
                       [--clear-default-retention] [--min-free-mb n] [--trash-days n] [--max-concurrent-jobs n]
@@ -33,6 +39,7 @@ const FLAGS: &[&str] = &[
     "legal-hold",
     "no-legal-hold",
     "clear-retention",
+    "clear-tiering",
     "dry-run",
     "disabled",
     "clear-default-retention",
@@ -218,6 +225,11 @@ fn namespace_body(args: &Args) -> io::Result<Value> {
     if let Some(n) = args.number("retention-mb")? {
         retention.insert("max_mb".into(), n);
     }
+    if let Some(rules) = args.get("retention-rules") {
+        let rules: Value = serde_json::from_str(rules)
+            .map_err(|error| usage(&format!("--retention-rules must be a JSON array: {error}")))?;
+        retention.insert("rules".into(), rules);
+    }
     if !retention.is_empty() {
         retention.insert("archive".into(), json!(args.has("archive")));
         body.insert("retention".into(), Value::Object(retention));
@@ -230,6 +242,28 @@ fn namespace_body(args: &Args) -> io::Result<Value> {
     }
     if args.has("no-legal-hold") {
         body.insert("legal_hold".into(), json!(false));
+    }
+    if let Some(filter) = args.get("hold") {
+        body.insert(
+            "add_hold".into(),
+            json!({"where": filter, "reason": args.get("hold-reason").unwrap_or_default()}),
+        );
+    }
+    if let Some(id) = args.get("unhold") {
+        body.insert("remove_hold".into(), json!(id));
+    }
+    if let Some(warm) = args.get("warm-after") {
+        let mut tiering = json!({"warm_after": warm});
+        if let Some(cold) = args.get("cold-after") {
+            tiering["cold_after"] = json!(cold);
+        }
+        if let Some(class) = args.get("cold-class") {
+            tiering["cold_storage_class"] = json!(class);
+        }
+        body.insert("tiering".into(), tiering);
+    }
+    if args.has("clear-tiering") {
+        body.insert("clear_tiering".into(), json!(true));
     }
     Ok(Value::Object(body))
 }
@@ -461,6 +495,51 @@ pub fn run(items: impl Iterator<Item = String>) -> io::Result<()> {
                 None,
             )?
         }
+        ("tiers", "run") => client.call(
+            "POST",
+            "/v1/admin/tiers/run",
+            &[
+                ("ns", ns(2)?),
+                (
+                    "dry_run",
+                    if args.has("dry-run") { "true" } else { "false" },
+                ),
+            ],
+            None,
+        )?,
+        ("tiers", "recall") => client.call(
+            "POST",
+            "/v1/admin/tiers/recall",
+            &[("ns", ns(2)?), ("segment", ns(3)?)],
+            None,
+        )?,
+        ("tiers", target) => client.call("GET", "/v1/admin/tiers", &[("ns", target)], None)?,
+        ("security", _) => client.call("GET", "/v1/admin/security", &[], None)?,
+        ("keys", "rotate") => {
+            client.call("POST", "/v1/admin/keys/rotate", &[("ns", ns(2)?)], None)?
+        }
+        ("keys", "rewrap") => client.call("POST", "/v1/admin/keys/rewrap", &[], None)?,
+        ("keys", "migrate") => client.call(
+            "POST",
+            "/v1/admin/keys/migrate",
+            &[
+                ("ns", ns(2)?),
+                (
+                    "dry_run",
+                    if args.has("dry-run") { "true" } else { "false" },
+                ),
+            ],
+            None,
+        )?,
+        ("retention", "history") => client.call(
+            "GET",
+            "/v1/admin/retention/history",
+            &[
+                ("ns", ns(2)?),
+                ("limit", args.get("limit").unwrap_or("100")),
+            ],
+            None,
+        )?,
         ("retention", target) => {
             let target = if target == "list" { ns(1)? } else { target };
             client.call(
@@ -520,7 +599,27 @@ fn api_error(error: super::ApiError) -> io::Error {
     ))
 }
 
+/// The backup keyring of an offline command, and the key provider that opens the data keys of encrypted live data
+/// (`LATTICELOG_KMS`, then `LATTICELOG_KEY_COMMAND`, then the key file), installed for this process.
 fn keyring(key_file: Option<&Path>) -> io::Result<Option<super::crypt::Keyring>> {
+    use super::datakeys::{DataKeys, KeyProvider, KeyringProvider};
+    let text = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
+    let provider: Option<std::sync::Arc<dyn KeyProvider>> = match (
+        text("LATTICELOG_KMS"),
+        text("LATTICELOG_KEY_COMMAND"),
+        key_file,
+    ) {
+        (Some(uri), _, _) => Some(super::kms::provider(&uri)?),
+        (None, Some(command), _) => Some(std::sync::Arc::new(KeyringProvider::command(&command)?)),
+        (None, None, Some(path)) => Some(std::sync::Arc::new(KeyringProvider::file(
+            std::sync::Arc::new(super::crypt::Keyring::load(path)?),
+            path,
+        ))),
+        (None, None, None) => None,
+    };
+    if let Some(provider) = provider {
+        super::datakeys::install(std::sync::Arc::new(DataKeys::new(provider)));
+    }
     key_file.map(super::crypt::Keyring::load).transpose()
 }
 

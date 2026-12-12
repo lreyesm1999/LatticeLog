@@ -220,7 +220,31 @@ responses, errors or the audit log.
 | `GET /v1/ha/status` | `replicate` or admin token | `role`, `epoch`, `applied_revision`, `promoted_at`, `fenced_at`, `fenced_by_epoch` |
 | `POST /v1/ha/control` | `replicate` token (tokens file, `*`); `{epoch, revision, state}` | the primary's control plane; a replica applies it (namespace deletion, recovery and purge in its own copy, including a namespace deleted and purged between two pushes) and answers `{applied, epoch, revision}`. One apply runs at a time; if some namespace could not be changed it answers 409 `control_partially_applied` and keeps its revision, so the next push retries |
 | `GET /v1/admin/ha` | `*` administrators | the status above plus `replication` (per namespace), `control` (last push: revision, time, error) and `replicated_ack_timeout_seconds` |
-| `POST /v1/admin/ha/promote` | `confirm=promote` (428 without it); `*` administrators | a replica becomes the primary with the next epoch (409 `not_replica` otherwise); audited as `ha.promote` |
+| `POST /v1/admin/ha/promote` | `confirm=promote` (428 without it); `*` administrators | a replica becomes the primary with the next epoch (409 `not_replica` otherwise); audited as `ha.promote`. With a witness the promotion goes through it: 409 `lease_held` (with `remaining_ms`) while the primary's lease runs, 503 `witness_unavailable` |
+| `POST /v1/ha/lease` | witness only (`--witness-server`); `replicate` token for `*`; `{node, epoch, ttl_ms (100-600000), takeover}` | `{granted: true, epoch, ttl_ms}`, or `{granted: false, reason: "held", epoch, holder, remaining_ms}`, or `{granted: false, reason: "stale_epoch", epoch, holder}`. A takeover is granted only from an earlier holder whose lease ran out; the grant is on disk before the answer. 404 `not_witness` on other servers |
+| `GET /v1/ha/witness` | `replicate` or admin token; witness only | `epoch`, `holder`, `granted_at`, `lease_remaining_ms` |
+
+With `--witness`, a primary without a valid lease refuses ingestion and administrative changes with
+`503 lease_lost` (`Retry-After: 1`), also after writing a batch whose lease ran out meanwhile (the batch is not
+acknowledged). `GET /v1/admin/ha` then adds `lease` (`witness`, `ttl_ms`, `automatic_failover`, `held`,
+`valid_for_ms`, `last_renewal`, `last_error`, `automatic_promotions`), `node` and `promoted_by`
+(`manual` or `automatic`), and on a witness `witness`.
+
+Security, keys and storage tiers (an admin token for the namespace unless noted):
+
+| endpoint | parameters | result |
+|---|---|---|
+| `GET /v1/admin/security` | admin token (namespaces it may administer) | per namespace: data keys, segments in plaintext, by key ID, to migrate; key provider for `*` administrators only |
+| `POST /v1/admin/keys/rotate` | `ns`; admin for the namespace | new data key; the active segment is sealed and the next one uses it |
+| `POST /v1/admin/keys/rewrap` | `*` administrators | every data key wrapped again with the provider's current key-encryption key |
+| `POST /v1/admin/keys/migrate` | `ns`, `dry_run` | rewrites segments in plaintext or under an older key; same sequence numbers and references |
+| `GET /v1/admin/tiers` | `ns` | per segment: tier (hot, warm, cold), bytes, records, storage class; totals; the block cache (hits, misses, joined downloads, evictions, errors) |
+| `POST /v1/admin/tiers/run` | `ns`, `dry_run`; 409 `no_tiering` without a policy | moves segments past `warm_after` to object storage and past `cold_after` to the cold class, then sweeps unreferenced objects; audited `tiers.run` |
+| `POST /v1/admin/tiers/recall` | `ns`, `segment` | brings a remote segment back to local disk (from the cold class first); audited `tiers.recall` |
+| `GET /v1/admin/retention/history` | `ns`, `limit` | what each retention run removed, per rule |
+
+Search and export statistics gain `remote_segments_read`, `remote_bytes_read` and `cold_segments_skipped`; a query
+that skipped cold segments returns `partial_results: true` with the reason.
 
 `LatticeLog-Ack: replicated` on `POST /v1/ingest` answers 200 only when the replica has confirmed the batch up to its
 `server_seq_last`: `ack` is `ReplicatedConfirmed` and `replicated_through` is that sequence. Otherwise:

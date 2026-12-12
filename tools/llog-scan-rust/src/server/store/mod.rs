@@ -1,5 +1,6 @@
 use super::{
     contextual::Placement,
+    frames::Sealer,
     hex,
     log::Log,
     now_nanos, time_text,
@@ -21,7 +22,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, PoisonError, RwLock,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicU8, Ordering},
     },
     time::Duration,
 };
@@ -34,6 +35,7 @@ mod recovery;
 mod repair;
 mod rewrite;
 pub mod sidecar;
+pub mod tier;
 
 pub use backup::*;
 use encoding::*;
@@ -85,6 +87,29 @@ impl StoreOptions {
 const PAUSE_BYTES: u64 = 256 * 1024;
 
 pub type Catalog = Arc<RwLock<Arc<Snapshot>>>;
+
+/// History of retention by record class, one CRC-checked JSON line per segment rewritten or removed.
+pub const RETENTION_HISTORY: &str = "RETENTION-HISTORY.jsonl";
+
+/// The newest `limit` entries of a store's retention history; lines that fail their checksum are skipped.
+pub fn retention_history(dir: &Path, limit: usize) -> Vec<Value> {
+    let Ok(text) = fs::read_to_string(dir.join(RETENTION_HISTORY)) else {
+        return Vec::new();
+    };
+    let mut entries: Vec<Value> = text
+        .lines()
+        .filter_map(|line| {
+            let (checksum, body) = line.split_once(' ')?;
+            (u32::from_str_radix(checksum, 16).ok()? == crc32fast::hash(body.as_bytes()))
+                .then(|| serde_json::from_str(body).ok())
+                .flatten()
+        })
+        .collect();
+    let skip = entries.len().saturating_sub(limit);
+    entries.drain(..skip);
+    entries.reverse();
+    entries
+}
 
 #[derive(Clone, Default)]
 pub struct Snapshot {
@@ -198,6 +223,18 @@ impl ReadSnapshot {
             let mut issues = Vec::new();
             for item in fs::read_dir(dir.join("segments"))? {
                 let path = item?.path();
+                // A segment in object storage, unless its local file is still there (the local file wins).
+                if let Some(id) = tier::stub_id(&path) {
+                    if !history.retired.contains(&id) && !tier::segment_path(&path).exists() {
+                        match tier::open_remote(&path, &mut scanner) {
+                            Ok(segment) => snapshot.segments.push(Arc::new(segment)),
+                            Err(error) => {
+                                issues.push(issue(&path, "CorruptBlock", 0, &error.to_string()))
+                            }
+                        }
+                    }
+                    continue;
+                }
                 if segment_id(&path).is_none_or(|id| history.retired.contains(&id)) {
                     continue;
                 }
@@ -473,27 +510,53 @@ pub struct Segment {
     required: u32,
     /// The block index of the active segment, kept by its writer; `None` once sealed, when the index is a file.
     live: Option<Arc<sidecar::Live>>,
+    /// Where the segment lives when it was moved to object storage (`tier`); its records are read from there.
+    pub remote: Option<Arc<tier::Remote>>,
 }
 
 struct SegmentLease {
     path: PathBuf,
-    retired: AtomicBool,
+    /// What happens to the segment's files once no reader holds it: one of the `RETIRED_*` values.
+    retired: AtomicU8,
 }
+
+/// Still in use.
+const LIVE: u8 = 0;
+/// Deleted (retention, rewrite): its file, block index and remote stub go.
+const RETIRED_DELETED: u8 = 1;
+/// Moved to object storage: only the local file goes; the block index and the stub now describe it.
+const RETIRED_MOVED: u8 = 2;
+/// Brought back from object storage: only the stub goes.
+const RETIRED_RECALLED: u8 = 3;
 
 impl SegmentLease {
     fn new(path: &Path) -> Arc<Self> {
         Arc::new(Self {
             path: path.into(),
-            retired: AtomicBool::new(false),
+            retired: AtomicU8::new(LIVE),
         })
+    }
+
+    fn retire(&self, how: u8) {
+        self.retired.store(how, Ordering::Release);
     }
 }
 
 impl Drop for SegmentLease {
     fn drop(&mut self) {
-        if *self.retired.get_mut() {
+        let how = *self.retired.get_mut();
+        let mut remove = Vec::new();
+        if matches!(how, RETIRED_DELETED | RETIRED_MOVED) {
+            remove.push(self.path.clone());
+        }
+        if matches!(how, RETIRED_DELETED | RETIRED_RECALLED) {
+            remove.push(tier::stub_path(&self.path));
+        }
+        if how == RETIRED_DELETED {
             sidecar::remove(&self.path);
-            if let Err(error) = fs::remove_file(&self.path)
+        }
+        for path in remove {
+            if let Err(error) = fs::remove_file(&path)
                 && error.kind() != io::ErrorKind::NotFound
             {
                 eprintln!("retired segment cleanup deferred until restart: {error}");
@@ -778,6 +841,8 @@ struct Active {
     context_writer: wire::ContextWriter,
     directory_synced: bool,
     dirty: bool,
+    /// Seals the frames it writes (encrypted live data).
+    sealer: Option<Arc<Sealer>>,
 }
 
 /// What an append to the active segment had added in memory when it started.
@@ -879,6 +944,7 @@ impl Active {
             // The process that wrote the blocks may have died before synchronizing them.
             directory_synced: false,
             dirty: true,
+            sealer: None,
         })
     }
 
@@ -929,6 +995,8 @@ pub struct Store {
     duplicates: u64,
     records_stored: u64,
     flushes: u64,
+    /// Seals new frames when live data is encrypted (`datakeys`).
+    sealer: Option<Arc<Sealer>>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -991,7 +1059,7 @@ fn append_block(
     } else {
         let mut bytes = Vec::new();
         write_schemas(&mut bytes, seg.schemas.iter().skip(schema_start));
-        frame(1, 0, schema_count, &bytes)?
+        frame(1, 0, schema_count, &bytes, active.sealer.as_deref())?
     };
     let catalog = &mut seg.contexts;
     let catalog_start = catalog.len();
@@ -1035,7 +1103,13 @@ fn append_block(
     let ctx = if new_contexts == 0 {
         Vec::new()
     } else {
-        frame(2, 0, new_contexts as u32, &ctx_bytes)?
+        frame(
+            2,
+            0,
+            new_contexts as u32,
+            &ctx_bytes,
+            active.sealer.as_deref(),
+        )?
     };
     let context_offset = seg.length + schema_frame.len() as u64;
     let ctx_entry = Entry::new(context_offset, ctx.len() as u64, 2, new_contexts as u32);
@@ -1053,7 +1127,13 @@ fn append_block(
                 first: Some(first),
             },
         )?;
-        let data = frame(3, codec, rows.len() as u32, &records)?;
+        let data = frame(
+            3,
+            codec,
+            rows.len() as u32,
+            &records,
+            active.sealer.as_deref(),
+        )?;
         let mut entry = Entry::new(offset, data.len() as u64, 3, rows.len() as u32);
         entry.records(rows, first, &schemas, catalog, &remap);
         active
@@ -1126,13 +1206,27 @@ impl Store {
         let mut paths = fs::read_dir(segments)?
             .map(|entry| entry.map(|entry| entry.path()))
             .collect::<Result<Vec<_>>>()?;
+        // Segments in object storage (`tier`), and what an interrupted move or download left behind.
+        let mut stubs = Vec::new();
+        for path in &paths {
+            let name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or_default();
+            if let Some(id) = tier::stub_id(path) {
+                stubs.push((id, path.clone()));
+            } else if name.starts_with(".fetch-") || name.ends_with(".partial") {
+                let _ = fs::remove_file(path);
+            }
+        }
         paths.retain(|path| segment_id(path).is_some());
         paths.sort_unstable_by_key(|path| segment_id(path));
         let highest_id = paths
             .last()
             .and_then(|path| segment_id(path))
             .unwrap_or_default()
-            .max(history.highest);
+            .max(history.highest)
+            .max(stubs.iter().map(|(id, _)| *id).max().unwrap_or_default());
         paths.retain(|path| !history.retired.contains(&segment_id(path).unwrap()));
         let mut snapshot = Snapshot::default();
         let mut cursors = HashMap::new();
@@ -1182,6 +1276,17 @@ impl Store {
             segment.compacted = history.compacted.contains(&segment.id);
             snapshot.segments.push(Arc::new(segment));
         }
+        let local: HashSet<u64> = paths.iter().filter_map(|path| segment_id(path)).collect();
+        for (id, stub) in stubs {
+            // Retired, or interrupted while moving or recalling: the local file wins and the move starts over.
+            if history.retired.contains(&id) || local.contains(&id) {
+                let _ = fs::remove_file(&stub);
+            } else {
+                let mut segment = tier::open_remote(&stub, &mut scanner)?;
+                segment.compacted = history.compacted.contains(&id);
+                snapshot.segments.push(Arc::new(segment));
+            }
+        }
         order_snapshot(&mut snapshot)?;
         sidecar::remove_orphans(
             dir,
@@ -1227,7 +1332,29 @@ impl Store {
             duplicates: 0,
             records_stored: 0,
             flushes: 0,
+            sealer: None,
         })
+    }
+
+    /// Encrypts what is written from now on with `sealer`, or stops encrypting. An open segment whose header says
+    /// otherwise is sealed first, so a segment is either encrypted or not.
+    pub fn set_sealer(&mut self, sealer: Option<Arc<Sealer>>) -> Result<()> {
+        let encrypted = self
+            .active
+            .as_ref()
+            .map(|active| active.segment.required & ENCRYPTED != 0);
+        // A new data key (rotation) also starts a new segment, so each segment is under one key.
+        let rotated = self.active.as_ref().is_some_and(|active| {
+            matches!((&active.sealer, &sealer), (Some(old), Some(new)) if old.id() != new.id())
+        });
+        if rotated || encrypted.is_some_and(|encrypted| encrypted != sealer.is_some()) {
+            self.finish()?;
+        }
+        if let Some(active) = &mut self.active {
+            active.sealer = sealer.clone();
+        }
+        self.sealer = sealer;
+        Ok(())
     }
 
     pub fn append(
@@ -1343,7 +1470,7 @@ impl Store {
                 COMPACT_INGEST
             } else {
                 0
-            };
+            } | if self.sealer.is_some() { ENCRYPTED } else { 0 };
             File::create(&staged)?.write_all(&header(id, created, required))?;
             fs::rename(staged, &path)?;
             let mut file = OpenOptions::new().read(true).write(true).open(&path)?;
@@ -1366,15 +1493,17 @@ impl Store {
                     created,
                     required,
                     live: Some(index.clone()),
+                    remote: None,
                 }),
                 file,
                 schema_refs: HashMap::new(),
                 context_refs: HashMap::new(),
                 link_keys: HashSet::new(),
                 index,
-                context_writer: wire::ContextWriter::new(required != 0),
+                context_writer: wire::ContextWriter::new(required & COMPACT_INGEST != 0),
                 directory_synced: false,
                 dirty: false,
+                sealer: self.sealer.clone(),
             });
             self.next_id = id
                 .checked_add(1)
@@ -1511,7 +1640,12 @@ impl Store {
         if let Some(mut active) = self.active.take() {
             let result = (|| {
                 let segment = Arc::make_mut(&mut active.segment);
-                append_footer(&mut active.file, segment, &active.link_keys)?;
+                append_footer(
+                    &mut active.file,
+                    segment,
+                    &active.link_keys,
+                    active.sealer.as_deref(),
+                )?;
                 // Sealed snapshots read the index file; they no longer keep the writer's index in memory.
                 segment.live = None;
                 append_manifest(&self.dir, &active.segment, active.file.metadata()?.len())
@@ -1522,7 +1656,11 @@ impl Store {
             }
             publish(&self.catalog, &active.segment, self.last);
             // Both files only save work later: without them queries read more blocks and the next open more records.
-            if let Err(error) = active.index.builder().write(&active.segment) {
+            if let Err(error) = active
+                .index
+                .builder()
+                .write(&active.segment, active.sealer.as_deref())
+            {
                 eprintln!("block index of segment {}: {error}", active.segment.id);
             }
             if !self.cursors.is_empty()
@@ -1554,6 +1692,7 @@ impl Store {
             output,
             inputs,
             path,
+            sealer: self.sealer.clone(),
         };
         append_history(
             &self.dir,
@@ -1622,7 +1761,7 @@ impl Store {
             )
         });
         for segment in &rewrite.inputs {
-            segment.lease.retired.store(true, Ordering::Release);
+            segment.lease.retire(RETIRED_DELETED);
         }
         Ok(json!({
             "inputs": inputs.iter().map(u64::to_string).collect::<Vec<_>>(), "output": rewrite.output.to_string(),
@@ -1697,11 +1836,19 @@ impl Store {
         if let Some(only) = only {
             plan.retain(|(segment, _)| only.contains(&segment.id));
         }
-        if !dry_run && !plan.is_empty() {
+        if !dry_run {
+            self.delete_segments(&plan)?;
+        }
+        Ok(retention_document(plan, dry_run))
+    }
+
+    /// Removes sealed segments chosen by a retention plan, recording each in the manifest first.
+    pub fn delete_segments(&mut self, plan: &[(&Arc<Segment>, Value)]) -> Result<()> {
+        if !plan.is_empty() {
             self.checkpoint()?;
         }
-        if !dry_run {
-            for (segment, detail) in &plan {
+        {
+            for (segment, detail) in plan {
                 let mut entry = detail.clone();
                 entry.as_object_mut().unwrap().remove("segment_id");
                 entry["op"] = json!("segment_deleted");
@@ -1711,10 +1858,23 @@ impl Store {
                 Arc::make_mut(&mut current)
                     .segments
                     .retain(|entry| entry.id != segment.id);
-                segment.lease.retired.store(true, Ordering::Release);
+                segment.lease.retire(RETIRED_DELETED);
             }
         }
-        Ok(retention_document(plan, dry_run))
+        Ok(())
+    }
+
+    /// Appends to `RETENTION-HISTORY.jsonl`, the store's record of what retention removed by record class (kept apart
+    /// from `MANIFEST.jsonl`, whose operations every release must know).
+    pub fn note_retention(&self, mut entry: Value) -> Result<()> {
+        entry["at"] = json!(time_text(now_nanos()));
+        let data = serde_json::to_string(&entry)?;
+        let mut file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.dir.join(RETENTION_HISTORY))?;
+        writeln!(file, "{:08x} {data}", crc32fast::hash(data.as_bytes()))?;
+        file.sync_all()
     }
 
     /// Every producer this store has a cursor for: the sequence it is stored through (persisted), and what this

@@ -39,9 +39,9 @@ Statuses: PASS · CONDITIONAL (gate met with explicit open items) · NOT PASSED 
 | P15 | CLI and local tools | CONDITIONAL (native CLI since 0.2.0-alpha.1) |
 | P16 | Remote ingestion protocol and collector | CONDITIONAL (binary body, multi-producer, TLS tested end to end; real network between machines pending) |
 | P17 | Query server and multi-tenancy | CONDITIONAL (online admin, retention, Docker image built and smoke-tested in CI; managed namespaces with lifecycle and quotas since the enterprise foundation; other hardware pending) |
-| P18 | Security, privacy and auditability | NOT PASSED (audit, erasure, brake, headers, managed hashed tokens with expiry, rotation and no escalation, legal hold, encrypted backups and archives; no encryption of live data or pentest) |
-| P19 | Horizontal scalability and replication | NOT PASSED (one replica with epochs, fencing, control-plane replication, manual promotion and an opt-in replicated ack; no automatic failover, quorum or cluster) |
-| P20 | Tiered storage and object storage | NOT STARTED (backups and retention archives can be copied to S3-compatible storage; queries do not read from it) |
+| P18 | Security, privacy and auditability | NOT PASSED (audit, erasure, brake, headers, managed hashed tokens with expiry, rotation and no escalation, legal hold, encrypted backups and archives; encryption of live data with envelope keys and KMS providers, unreleased; no pentest) |
+| P19 | Horizontal scalability and replication | NOT PASSED (one replica with epochs, fencing, control-plane replication, manual promotion and an opt-in replicated ack; automatic failover through a witness, unreleased; no quorum or cluster) |
+| P20 | Tiered storage and object storage | CONDITIONAL, unreleased (hot/warm/cold tiers: warm segments queried in place by HTTP Range with a local cache, cold segments recalled; tested against SeaweedFS only) |
 | P21 | SDKs in other languages | CONDITIONAL (Python, Rust, TypeScript/Node.js and PHP; Java/Go out of scope for now) |
 | P22 | Read-only MCP adapter | CONDITIONAL |
 | P23 | Web console | CONDITIONAL (minimal, secure console; browser tests of the main flows in `tests/console`; no user testing) |
@@ -71,7 +71,7 @@ Statuses: PASS · CONDITIONAL (gate met with explicit open items) · NOT PASSED 
   `server.toml`, Compose files and the timed quickstart test are built; still open: console wizard beyond the first
   administrator, "connect an app" with connectivity checks, Windows Service/launchd, `upgrade` command, SDK
   certificate trust beyond Python.
-- P18: encryption of live data, external pentest (`docs/security/pentest-scope.md`).
+- P18: external pentest (`docs/security/pentest-scope.md`); measure the overhead of live-data encryption.
 - P24: run the runbooks on real infrastructure (restoring on another OS and CPU architecture already runs in CI).
 - **Platform**: the reference machine corrupts memory under all-core load (old BIOS/microcode); repeat the measurements
   on stable hardware, this time with the native build.
@@ -81,13 +81,14 @@ Statuses: PASS · CONDITIONAL (gate met with explicit open items) · NOT PASSED 
 - Real datasets of our own in the lab (Loghub-2.0 measured with the native engine: `reports/loghub2-native.md`).
 - Enterprise administration program (`docs/enterprise/README.md`): phase 1 implemented, unreleased
   (control plane, namespaces, managed tokens, operations engine, retention with archive, incremental backups, Admin
-  console) and encrypted backups and archives. Encryption of live data, object storage/tiers and HA are proposals
-  waiting for owner decisions (ADR-0015..0017).
+  console) and encrypted backups and archives. Second round, unreleased: retention by record class, encryption of
+  live data, storage tiers on S3 and automatic failover through a witness (ADR-0015..0017). Still open: providers
+  other than SeaweedFS, AWS KMS against the real service (Vault Transit is tested against OpenBao), quorum with several replicas.
 - The next-generation program (block index, crash tests, compaction, Loghub on the native build) keeps its own task
   list: `docs/next-generation/IMPLEMENTATION-STATUS.md`.
 
 ## Later
-- P19 cluster (after measuring single-node limits on stable hardware), P20 tiers/object storage, Java/Go SDKs,
+- P19 cluster (after measuring single-node limits on stable hardware), P20 certification on more providers, Java/Go SDKs,
   P23 full console with user testing, P27 remaining packages and stable release.
 
 ## Blocked (needs people or resources)

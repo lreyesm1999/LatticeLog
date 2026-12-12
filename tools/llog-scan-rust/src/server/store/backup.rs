@@ -6,6 +6,17 @@ pub fn verify_snapshot(snapshot: &Snapshot) -> (u64, Vec<Value>) {
     let mut count = 0;
     let mut scanner = Scanner::default();
     for segment in &snapshot.segments {
+        // A segment in object storage: its object must exist with its size (`deep` backups read it in full).
+        if let Some(remote) = &segment.remote {
+            match super::tier::reader().and_then(|reader| reader.check(remote)) {
+                Ok(()) => count += segment.records(),
+                Err(error) => issues.push(json!({
+                    "kind": "RemoteObject", "file": segment.path.file_name().and_then(|n| n.to_str()),
+                    "offset": 0, "lost_records": segment.records(), "message": error.to_string(),
+                })),
+            }
+            continue;
+        }
         let result = if segment.sealed {
             issues.extend(recovery::catalog_copy_issue(&segment.path, &mut scanner));
             recover_segment(
@@ -93,6 +104,20 @@ pub struct BackupCopy {
     pub files: Vec<Value>,
 }
 
+/// Copies the store's wrapped data keys (`KEYS.json`, see `server::datakeys`) when it has them, and returns their
+/// SHA-256. They hold no key material in the clear: a restore still needs the key-encryption key. Keys are only ever
+/// added, so a copy made after the snapshot opens every segment the snapshot names.
+fn copy_data_keys(source: &Path, staging: &Path) -> Result<Option<String>> {
+    let from = source.join(crate::server::datakeys::FILE);
+    if !from.is_file() {
+        return Ok(None);
+    }
+    let to = staging.join(crate::server::datakeys::FILE);
+    fs::copy(&from, &to)?;
+    OpenOptions::new().write(true).open(&to)?.sync_all()?;
+    sha256_file(&to).map(Some)
+}
+
 pub fn sha256_file(path: &Path) -> Result<String> {
     use sha2::{Digest, Sha256};
     let mut hash = Sha256::new();
@@ -152,6 +177,7 @@ pub fn copy_backup_reusing(
             output.write_all(checkpoint)?;
             output.sync_all()?;
         }
+        let data_keys = copy_data_keys(source, &staging)?;
         let mut copy = BackupCopy {
             records: 0,
             bytes: 0,
@@ -162,11 +188,10 @@ pub fn copy_backup_reusing(
         for segment in &snapshot.segments {
             let name = segment.path.file_name().unwrap();
             let path = segments_dir.join(name);
-            let input = File::open(&segment.path)?;
-            let length = if segment.sealed {
-                input.metadata()?.len()
-            } else {
-                segment.length
+            let length = match &segment.remote {
+                Some(remote) => remote.bytes,
+                None if segment.sealed => fs::metadata(&segment.path)?.len(),
+                None => segment.length,
             };
             let mut reused = false;
             // A reused segment was read in full to compare its footer; that read is its verification.
@@ -188,6 +213,9 @@ pub fn copy_backup_reusing(
                 }
             }
             if !reused {
+                // A segment in object storage is downloaded (size and SHA-256 checked) and copied from there.
+                let local = segment.local_copy()?;
+                let input = File::open(&*local)?;
                 let mut output = OpenOptions::new()
                     .create_new(true)
                     .write(true)
@@ -222,6 +250,7 @@ pub fn copy_backup_reusing(
             document["bytes"] = json!(copy.bytes);
             document["reused_bytes"] = json!(copy.reused_bytes);
             document["checkpoint"] = json!(checkpoint.is_some());
+            document["data_keys"] = json!(data_keys);
             document["segments"] = json!(copy.files);
             let mut output = File::create(staging.join("BACKUP.json"))?;
             output.write_all(&serde_json::to_vec_pretty(&document)?)?;
@@ -308,6 +337,7 @@ pub fn copy_backup_encrypted(
                 ));
             }
         }
+        let data_keys = copy_data_keys(source, &staging)?;
         let earlier: HashMap<String, &Value> = previous
             .and_then(|(_, manifest)| manifest["segments"].as_array())
             .into_iter()
@@ -329,10 +359,10 @@ pub fn copy_backup_encrypted(
                 .to_string_lossy()
                 .into_owned();
             let path = segments_dir.join(format!("{name}{SUFFIX}"));
-            let length = if segment.sealed {
-                fs::metadata(&segment.path)?.len()
-            } else {
-                segment.length
+            let length = match &segment.remote {
+                Some(remote) => remote.bytes,
+                None if segment.sealed => fs::metadata(&segment.path)?.len(),
+                None => segment.length,
             };
             let mut entry = None;
             if segment.sealed
@@ -363,14 +393,10 @@ pub fn copy_backup_encrypted(
                 Some(entry) => entry,
                 None => {
                     let (plain, records) = if segment.sealed {
-                        let checked = recover_segment(
-                            &segment.path,
-                            false,
-                            &mut scanner,
-                            &mut HashMap::new(),
-                            None,
-                        )
-                        .map_err(at("read", &segment.path))?;
+                        let local = segment.local_copy()?;
+                        let checked =
+                            recover_segment(&local, false, &mut scanner, &mut HashMap::new(), None)
+                                .map_err(at("read", &local))?;
                         let mut output = io::BufWriter::new(
                             OpenOptions::new()
                                 .write(true)
@@ -378,8 +404,7 @@ pub fn copy_backup_encrypted(
                                 .open(&path)
                                 .map_err(at("create", &path))?,
                         );
-                        let mut input =
-                            File::open(&segment.path).map_err(at("open", &segment.path))?;
+                        let mut input = File::open(&*local).map_err(at("open", &local))?;
                         let digest = keys
                             .encrypt(&mut (&mut input).take(length), &mut output)
                             .map_err(at("encrypt", &path))?;
@@ -455,6 +480,7 @@ pub fn copy_backup_encrypted(
         document["bytes"] = json!(copy.bytes);
         document["reused_bytes"] = json!(copy.reused_bytes);
         document["checkpoint"] = json!(checkpoint.is_some());
+        document["data_keys"] = json!(data_keys);
         document["encryption"] =
             json!({"algorithm": crate::server::crypt::ALGORITHM, "key_id": key_id});
         document["segments"] = json!(copy.files);

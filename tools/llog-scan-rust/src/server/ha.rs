@@ -77,6 +77,12 @@ struct Record {
     fenced_at: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     fenced_by: Option<u64>,
+    /// This server's name with a witness: random, chosen once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    node: Option<String>,
+    /// How this server became the primary: `manual` or `automatic` (failover through the witness).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    promoted_by: Option<String>,
 }
 
 pub struct Ha {
@@ -104,7 +110,7 @@ impl Ha {
     }
 
     /// Reads `ha.json` and reconciles it with the flags: `primary` (`--replicate-to`) and `replica` (`--replica`).
-    pub fn open(data: &Path, primary: bool, replica: bool) -> io::Result<Self> {
+    pub fn open(data: &Path, primary: bool, replica: bool, witness: bool) -> io::Result<Self> {
         if primary && replica {
             return Err(startup_error(
                 "--replica and --replicate-to cannot be combined (chained replication is not supported)",
@@ -123,12 +129,20 @@ impl Ha {
         };
         let before = record.clone();
         record.format = FORMAT.into();
+        if record.node.is_none() {
+            let mut bytes = [0u8; 8];
+            getrandom::fill(&mut bytes).map_err(|error| io::Error::other(error.to_string()))?;
+            record.node = Some(format!("node-{}", super::hex(&bytes)));
+        }
         match (record.role, primary, replica) {
             (Role::Standalone, true, _) => {
                 record.role = Role::Primary;
                 record.epoch = record.epoch.max(1);
             }
             (Role::Standalone, _, true) => record.role = Role::Replica,
+            // With a witness, a replica promoted automatically restarts with the same flags: it stays the
+            // primary, and the witness fences it at once if another server took over meanwhile.
+            (Role::Primary, _, true) if witness => {}
             (Role::Primary, _, true) => {
                 return Err(startup_error(
                     "this server was a primary: run `latticelog-server ha rejoin --data <dir>` before starting it with --replica",
@@ -195,7 +209,43 @@ impl Ha {
         json!({
             "role": record.role.name(), "epoch": record.epoch, "applied_revision": record.applied_revision,
             "promoted_at": record.promoted_at.map(time_text), "fenced_at": record.fenced_at.map(time_text),
-            "fenced_by_epoch": record.fenced_by,
+            "fenced_by_epoch": record.fenced_by, "node": record.node, "promoted_by": record.promoted_by,
+        })
+    }
+
+    /// This server's name for the witness.
+    pub fn node(&self) -> String {
+        self.state
+            .lock()
+            .expect("ha state")
+            .node
+            .clone()
+            .unwrap_or_else(|| "memory".into())
+    }
+
+    /// Makes this replica the primary for `epoch`, which the witness granted it. Persisted before it takes effect.
+    /// Returns false when this server is no longer a replica, or already follows `epoch` or a newer one as primary.
+    pub fn promote_to(&self, epoch: u64) -> io::Result<bool> {
+        self.change(|record| {
+            if record.role != Role::Replica || epoch <= record.epoch {
+                return false;
+            }
+            record.role = Role::Primary;
+            record.epoch = epoch;
+            record.applied_revision = 0;
+            record.promoted_at = Some(now_nanos());
+            record.promoted_by = Some("automatic".into());
+            true
+        })
+    }
+
+    /// A replica learns from the witness that `epoch` exists: it follows it (refusing older primaries).
+    pub fn follow(&self, epoch: u64) -> io::Result<()> {
+        self.change(|record| {
+            if record.role == Role::Replica && epoch > record.epoch {
+                record.epoch = epoch;
+                record.applied_revision = 0;
+            }
         })
     }
 
@@ -288,8 +338,12 @@ pub fn ingest_scope(server: &Server, headers: &HeaderMap) -> ApiResult<(u8, Opti
         )),
         (Role::Replica, None) => Err(not_primary()),
         (Role::Replica | Role::Primary, Some(epoch)) => Ok((REPLICATE, Some(epoch))),
+        (Role::Primary, None) => {
+            server.lease.check()?;
+            Ok((INGEST, None))
+        }
         // A standalone server keeps accepting replication from older primaries; it ignores their epoch.
-        (Role::Standalone, _) | (Role::Primary, None) => Ok((INGEST, None)),
+        (Role::Standalone, _) => Ok((INGEST, None)),
     }
 }
 
@@ -322,7 +376,8 @@ pub fn admin_allowed(server: &Server, method: &axum::http::Method, path: &str) -
                 .as_u64()
                 .unwrap_or_default(),
         )),
-        _ => None,
+        Role::Primary => server.lease.check().err(),
+        Role::Standalone => None,
     }
 }
 
@@ -331,6 +386,8 @@ pub fn admin_allowed(server: &Server, method: &axum::http::Method, path: &str) -
 pub fn job_allowed(server: &Server, kind: control::JobKind) -> bool {
     match server.ha.role() {
         Role::Fenced => false,
+        // Without its lease a primary may have been replaced already: it changes nothing shared.
+        Role::Primary if !server.lease.held() => false,
         Role::Replica => !matches!(
             kind,
             control::JobKind::Backup
@@ -588,6 +645,10 @@ pub async fn admin_status(
     result["replication"] = Value::Object(server.replication.json());
     result["control"] = server.replication.control_json();
     result["replicated_ack_timeout_seconds"] = json!(server.replicated_ack_timeout.as_secs_f64());
+    result["lease"] = server.lease.describe();
+    if let Some(witness) = &server.witness {
+        result["witness"] = witness.describe();
+    }
     Ok(Json(result))
 }
 
@@ -622,6 +683,40 @@ pub async fn promote(
             "add confirm=promote: the old primary is refused from now on",
         ));
     }
+    if server.lease.configured() {
+        // With a witness, promotion goes through it: it refuses while the primary's lease runs, so a manual
+        // promotion can never create a second writer.
+        let worker = server.clone();
+        let outcome = tokio::task::spawn_blocking(move || worker.lease.take_over(&worker))
+            .await
+            .map_err(ApiError::storage)?;
+        return match outcome {
+            Ok(Ok(epoch)) => {
+                server.audit.action(
+                    &token,
+                    "ha.promote",
+                    "server",
+                    None,
+                    json!({"epoch": epoch, "witness": true}),
+                );
+                server.operations.wake.notify_one();
+                Ok(Json(
+                    json!({"role": "primary", "epoch": epoch, "witness": true}),
+                ))
+            }
+            Ok(Err(remaining)) => Err(ApiError(
+                StatusCode::CONFLICT,
+                json!({"error": "lease_held", "remaining_ms": remaining,
+                       "message": "the primary still holds its lease at the witness; promotion is possible once it runs out"}),
+                None,
+            )),
+            Err(error) => Err(ApiError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "witness_unavailable",
+                &error,
+            )),
+        };
+    }
     let promoted = server
         .ha
         .change(|record| {
@@ -634,6 +729,7 @@ pub async fn promote(
             record.epoch = next;
             record.applied_revision = 0;
             record.promoted_at = Some(now_nanos());
+            record.promoted_by = Some("manual".into());
             Some(record.epoch)
         })
         .map_err(ApiError::storage)?;
@@ -759,13 +855,13 @@ mod tests {
     fn roles_follow_the_file_once_it_exists() {
         let data = dir("roles");
         assert_eq!(
-            Ha::open(&data, false, false).unwrap().role(),
+            Ha::open(&data, false, false, false).unwrap().role(),
             Role::Standalone
         );
-        let primary = Ha::open(&data, true, false).unwrap();
+        let primary = Ha::open(&data, true, false, false).unwrap();
         assert_eq!((primary.role(), primary.epoch()), (Role::Primary, 1));
         assert!(
-            Ha::open(&data, false, true).is_err(),
+            Ha::open(&data, false, true, false).is_err(),
             "a primary cannot restart as a replica"
         );
         assert!(
@@ -773,7 +869,7 @@ mod tests {
             "the same epoch does not fence"
         );
         assert!(primary.fence(2).unwrap());
-        let again = Ha::open(&data, true, false).unwrap();
+        let again = Ha::open(&data, true, false, false).unwrap();
         assert_eq!(
             again.role(),
             Role::Fenced,
@@ -781,7 +877,7 @@ mod tests {
         );
         let report = rejoin(&data).unwrap();
         assert_eq!(report["previous_role"], "fenced");
-        let replica = Ha::open(&data, false, true).unwrap();
+        let replica = Ha::open(&data, false, true, false).unwrap();
         assert_eq!(replica.role(), Role::Replica);
         assert!(replica.accept_epoch(2).is_ok());
         assert!(
@@ -789,7 +885,7 @@ mod tests {
             "an older epoch is refused"
         );
         assert_eq!(
-            Ha::open(&data, false, true).unwrap().epoch(),
+            Ha::open(&data, false, true, false).unwrap().epoch(),
             2,
             "the adopted epoch persists"
         );

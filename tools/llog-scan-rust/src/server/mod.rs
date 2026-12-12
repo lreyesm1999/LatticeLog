@@ -12,13 +12,17 @@ mod control;
 #[cfg(test)]
 mod crash_tests;
 mod crypt;
+mod datakeys;
 mod evidence;
 mod exchange;
 mod formats;
+mod frames;
 #[cfg(feature = "fuzzing")]
 pub mod fuzz;
 mod ha;
 mod insight;
+mod kms;
+mod lease;
 pub mod local;
 mod local_index;
 mod log;
@@ -32,11 +36,14 @@ mod read;
 mod remote;
 mod replica;
 mod reports;
+mod retention;
 #[cfg(test)]
 mod rewrite_tests;
 mod s3;
+mod security;
 pub mod setup;
 mod store;
+mod tiers;
 pub mod tls;
 mod transport;
 mod wire;
@@ -57,8 +64,8 @@ use serde_json::{Value, json};
 use sha2::Sha256;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
-    fs::{self, File, OpenOptions},
-    io::{self, BufReader, Seek, SeekFrom, Write},
+    fs::{self, OpenOptions},
+    io::{self, Write},
     net::{Ipv4Addr, SocketAddr},
     path::{Path, PathBuf},
     sync::{
@@ -181,9 +188,19 @@ struct Server {
     keys: Option<Arc<crypt::Keyring>>,
     /// Copies backups and archives to S3-compatible storage when set (`--remote-backup`).
     remote: Option<Arc<remote::Target>>,
+    /// Object storage for warm and cold segments, with its block cache (`--tier-storage`).
+    tiers: Option<Arc<tiers::Tiers>>,
+    /// Unwraps the data keys of encrypted namespaces, and makes them (`datakeys`).
+    data_keys: Option<Arc<datakeys::DataKeys>>,
+    /// New segments are encrypted (`--encrypt-data`).
+    encrypt_data: bool,
     replication: replica::Statuses,
     /// Role and epoch of this server between a primary and a replica (`ha`).
     ha: ha::Ha,
+    /// This server's lease with a witness (none without `--witness`).
+    lease: lease::Lease,
+    /// The lease this server grants as a witness (`--witness-server`).
+    witness: Option<lease::Witness>,
     /// How long `LatticeLog-Ack: replicated` waits for the replica.
     replicated_ack_timeout: std::time::Duration,
     metrics_anonymous: bool,
@@ -390,10 +407,42 @@ impl Server {
                 "the namespace was deleted; recover it first",
             ));
         }
-        let store =
-            Arc::new(Namespace::open(ns, &path, self.storage_options).map_err(ApiError::storage)?);
+        let store = Arc::new(self.open_namespace(ns, &path)?);
         stores.insert(ns.into(), store.clone());
         Ok(store)
+    }
+
+    /// Opens a namespace's store with its data keys: they are unwrapped before any segment is read, and with
+    /// `--encrypt-data` a store without one gets its first.
+    fn open_namespace(&self, ns: &str, path: &Path) -> ApiResult<Namespace> {
+        let unavailable = |message: String| {
+            ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "keys_unavailable", message)
+        };
+        if path.join(datakeys::FILE).is_file() {
+            let Some(keys) = &self.data_keys else {
+                return Err(unavailable(format!(
+                    "{ns} is encrypted: start the server with its key provider"
+                )));
+            };
+            keys.load(path)
+                .map_err(|error| unavailable(error.to_string()))?;
+        }
+        let namespace =
+            Namespace::open(ns, path, self.storage_options).map_err(ApiError::storage)?;
+        let sealer = match (&self.data_keys, self.encrypt_data) {
+            (Some(keys), true) => Some(
+                keys.ensure(path, &namespace.store_id)
+                    .map_err(|error| unavailable(error.to_string()))?,
+            ),
+            _ => None,
+        };
+        namespace
+            .writer
+            .lock()
+            .expect("writer lock")
+            .set_sealer(sealer)
+            .map_err(ApiError::storage)?;
+        Ok(namespace)
     }
 
     fn list(&self, token: &auth::Token) -> io::Result<BTreeSet<String>> {
@@ -500,13 +549,31 @@ pub struct RunOptions {
     pub archive_dir: Option<PathBuf>,
     /// Key file that encrypts backups and retention archives (`crypt`).
     pub encryption_key_file: Option<PathBuf>,
+    /// Encrypt live segments with per-namespace data keys (`datakeys`, `frames`).
+    pub encrypt_data: bool,
+    /// Command that prints key-encryption keys (operating system secret stores).
+    pub key_command: Option<String>,
+    /// Key management service for the key-encryption key (`kms`).
+    pub kms: Option<String>,
     /// `s3://bucket/prefix` for remote copies of backups and archives; endpoint and credentials from the environment.
     pub remote_backup: Option<String>,
+    /// `s3://bucket/prefix` for warm and cold segments (storage tiers); endpoint and credentials as for backups.
+    pub tier_storage: Option<String>,
+    /// Bytes of blocks of remote segments kept on local disk.
+    pub tier_cache_mb: u64,
     pub replica_target: Option<(String, String)>,
     /// Receives replication from a primary (`--replica`): refuses producers until promoted.
     pub replica: bool,
     /// How long `LatticeLog-Ack: replicated` waits for the replica (default 10 s).
     pub replicated_ack_timeout: std::time::Duration,
+    /// URL and token of the witness this server keeps its lease with (`--witness`).
+    pub witness_target: Option<(String, String)>,
+    /// Lease time with the witness (default 10 s).
+    pub lease_ttl: std::time::Duration,
+    /// A replica takes over once the primary's lease ran out (`--auto-failover`).
+    pub auto_failover: bool,
+    /// Grants leases to a primary and its replica (`--witness-server`).
+    pub witness_server: bool,
     pub certificate: Option<tls::Source>,
     pub allow_insecure_http: bool,
     pub metrics_anonymous: bool,
@@ -523,10 +590,19 @@ impl Default for RunOptions {
             backup_dir: None,
             archive_dir: None,
             encryption_key_file: None,
+            encrypt_data: false,
+            key_command: None,
+            kms: None,
             remote_backup: None,
+            tier_storage: None,
+            tier_cache_mb: 1024,
             replica_target: None,
             replica: false,
             replicated_ack_timeout: std::time::Duration::from_secs(10),
+            witness_target: None,
+            lease_ttl: std::time::Duration::from_secs(10),
+            auto_failover: false,
+            witness_server: false,
             certificate: None,
             allow_insecure_http: false,
             metrics_anonymous: false,
@@ -571,7 +647,17 @@ pub fn run_with_file(mut options: RunOptions) -> io::Result<()> {
         .take()
         .map(|(target, token)| replica::Config::parse(&target, token))
         .transpose()?;
-    let ha = ha::Ha::open(&options.data, replica.is_some(), options.replica)?;
+    if options.auto_failover && (options.witness_target.is_none() || !options.replica) {
+        return Err(crate::invalid(
+            "--auto-failover needs --replica and --witness",
+        ));
+    }
+    let ha = ha::Ha::open(
+        &options.data,
+        replica.is_some(),
+        options.replica,
+        options.witness_target.is_some(),
+    )?;
     if let Some(config) = &replica
         && ha.role() == ha::Role::Primary
         && let Some(newer) = replica::newer_epoch(config, ha.epoch())
@@ -651,7 +737,7 @@ pub(crate) fn persistent_key(data: &Path) -> io::Result<[u8; 32]> {
 
 #[allow(clippy::too_many_arguments)] // independent inputs; a parameter struct would only repeat their names
 fn serve(
-    options: RunOptions,
+    mut options: RunOptions,
     auth: Auth,
     cursor_key: [u8; 32],
     stores: HashMap<String, Arc<Namespace>>,
@@ -664,7 +750,7 @@ fn serve(
     ha: ha::Ha,
 ) -> io::Result<()> {
     let readers = options.readers;
-    let keys = match &options.encryption_key_file {
+    let mut keys = match &options.encryption_key_file {
         Some(path) => Some(Arc::new(crypt::Keyring::load(path).map_err(|error| {
             io::Error::new(
                 error.kind(),
@@ -673,6 +759,36 @@ fn serve(
         })?)),
         None => None,
     };
+    let provider: Option<Arc<dyn datakeys::KeyProvider>> =
+        match (&options.kms, &options.key_command, &keys) {
+            (Some(uri), _, _) => Some(kms::provider(uri)?),
+            (None, Some(command), _) => {
+                let provider = datakeys::KeyringProvider::command(command)?;
+                // The same keys encrypt backups and archives when no key file is given.
+                keys = keys.or_else(|| Some(provider.keyring()));
+                Some(Arc::new(provider))
+            }
+            (None, None, Some(keyring)) => Some(Arc::new(datakeys::KeyringProvider::file(
+                keyring.clone(),
+                options
+                    .encryption_key_file
+                    .as_deref()
+                    .unwrap_or(Path::new("")),
+            ))),
+            (None, None, None) => None,
+        };
+    if options.encrypt_data {
+        crypt::Keyring::available()?;
+        if provider.is_none() {
+            return Err(crate::invalid(
+                "--encrypt-data needs a key provider: --encryption-key-file, --key-command or --kms",
+            ));
+        }
+    }
+    let data_keys = provider.map(|provider| Arc::new(datakeys::DataKeys::new(provider)));
+    if let Some(keys) = &data_keys {
+        datakeys::install(keys.clone());
+    }
     let remote = match &options.remote_backup {
         Some(target) => {
             if options.backup_dir.is_none() {
@@ -683,6 +799,35 @@ fn serve(
             Some(Arc::new(remote::Target::from_env(target)?))
         }
         None => None,
+    };
+    let tiers = match &options.tier_storage {
+        Some(target) => {
+            let cache = tiers::BlockCache::new(
+                options.data.join("ops").join("tier-cache"),
+                options.tier_cache_mb.saturating_mul(1 << 20),
+            )?;
+            let tiers = Arc::new(tiers::Tiers {
+                target: remote::Target::from_env(target)?,
+                cache,
+            });
+            store::tier::install_reader(tiers.clone());
+            Some(tiers)
+        }
+        None => None,
+    };
+    let lease = match options.witness_target.take() {
+        Some((target, token)) => lease::Lease::with_witness(lease::Config::parse(
+            &target,
+            token,
+            options.lease_ttl,
+            options.auto_failover,
+        )?),
+        None => lease::Lease::none(),
+    };
+    let witness = if options.witness_server {
+        Some(lease::Witness::open(&options.data.join("witness"))?)
+    } else {
+        None
     };
     let scheduled = control.persistent();
     let operations = operations::Engine::new(scheduled.then_some(options.data.as_path()));
@@ -705,8 +850,13 @@ fn serve(
         archive_dir: options.archive_dir,
         keys,
         remote,
+        tiers,
+        data_keys,
+        encrypt_data: options.encrypt_data,
         replication: replica::Statuses::default(),
         ha,
+        lease,
+        witness,
         replicated_ack_timeout: options.replicated_ack_timeout,
         metrics_anonymous: options.metrics_anonymous,
         control,
@@ -727,9 +877,14 @@ fn serve(
         .build()?;
     runtime.block_on(async {
         let listener = TcpListener::bind(options.listen).await?;
-        let replicator = if let Some(replica) = replica {
+        let replicator = if let Some(replica) = replica.clone() {
             replica.validate_target(listener.local_addr()?)?;
             Some(replica::Worker::start(state.clone(), replica)?)
+        } else {
+            None
+        };
+        let leaser = if state.lease.configured() {
+            Some(lease::Worker::start(state.clone(), replica.clone())?)
         } else {
             None
         };
@@ -752,13 +907,23 @@ fn serve(
             .route("/v1/health", get(health))
             .route("/v1/ha/status", get(ha::status))
             .route("/v1/ha/control", post(ha::receive_control))
+            .route("/v1/ha/lease", post(lease::lease))
+            .route("/v1/ha/witness", get(lease::witness_status))
             .route("/v1/admin/ha", get(ha::admin_status))
             .route("/v1/admin/ha/promote", post(ha::promote))
             .route("/v1/admin/verify", post(ops::verify))
             .route("/v1/admin/backup", post(admin::backup_now))
             .route("/v1/admin/retention", post(ops::retention))
+            .route("/v1/admin/retention/history", get(ops::retention_history))
             .route("/v1/admin/compact", post(ops::compact))
             .route("/v1/admin/erase", post(ops::erase))
+            .route("/v1/admin/security", get(security::status))
+            .route("/v1/admin/keys/rotate", post(security::rotate))
+            .route("/v1/admin/keys/rewrap", post(security::rewrap))
+            .route("/v1/admin/keys/migrate", post(security::migrate))
+            .route("/v1/admin/tiers", get(tiers::status))
+            .route("/v1/admin/tiers/run", post(tiers::run_now))
+            .route("/v1/admin/tiers/recall", post(tiers::recall_now))
             .route("/v1/whoami", get(admin::whoami))
             .route("/v1/admin/overview", get(admin::overview))
             .route("/v1/admin/alerts/history", get(admin::alert_history))
@@ -840,6 +1005,7 @@ fn serve(
         .with_graceful_shutdown(transport::shutdown(options.stdin_shutdown))
         .await?;
         drop(replicator);
+        drop(leaser);
         for task in [scheduler, measurer].into_iter().flatten() {
             task.abort();
         }
@@ -1024,6 +1190,16 @@ async fn ingest_request(server: &Arc<Server>, request: Request) -> ApiResult<Jso
                 .map_err(|_| ApiError::persist_failed())?;
         }
         ack["ack"] = json!("FsyncConfirmed");
+    }
+    if waiter.ha.role() == ha::Role::Primary && !waiter.lease.held() {
+        // The lease ended while the batch was written: another server may be the primary by now. The batch stays
+        // here unacknowledged (the producer resends it to the new primary; `ha rejoin` counts it).
+        return Err(ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "lease_lost",
+            "this primary lost its lease while the batch was written; it was not acknowledged: resend it",
+        )
+        .retry_after(1));
     }
     // Waiting for the replica takes no ingest slot: a slow replica must not block `fsync` producers.
     drop(slot);
@@ -1337,6 +1513,8 @@ fn search_document(
             "pruned_by": stats.pruned_by, "bytes_read": stats.bytes_read,
             "bytes_decompressed": stats.bytes_decompressed, "index_bytes_read": stats.index_bytes,
             "segments_without_block_index": stats.unindexed,
+            "remote_segments_read": stats.remote_segments, "remote_bytes_read": stats.remote_bytes,
+            "cold_segments_skipped": stats.cold_skipped,
             "elapsed_ms": start.elapsed().as_secs_f64() * 1000.0,
         }
     });
@@ -1416,6 +1594,11 @@ struct ScanStats {
     index_bytes: u64,
     /// Sealed segments whose block index was wanted but is missing or stale.
     unindexed: u64,
+    /// Segments in object storage that were read (ranged reads), and the bytes fetched for them.
+    remote_segments: u64,
+    remote_bytes: u64,
+    /// Segments in an archival storage class that had candidate blocks and were skipped.
+    cold_skipped: u64,
 }
 
 impl ScanStats {
@@ -1477,6 +1660,15 @@ fn walk_configured(
             }
             continue;
         }
+        if segment.remote.as_ref().is_some_and(|remote| remote.cold())
+            && segment.blocks.iter().any(|entry| candidate(&entry))
+        {
+            // Not read: its records would need a recall from the archival storage class first.
+            stats.cold_skipped += 1;
+            stats.partial =
+                Some("segments in cold storage were skipped; recall them to include their records");
+            continue;
+        }
         let wants_index =
             use_index && segment.may_have_block_index() && predicate.uses_block_index();
         let mut block_index = None;
@@ -1528,15 +1720,18 @@ fn walk_configured(
                 break 'segments;
             }
             if input.is_none() {
-                input = Some(BufReader::new(
-                    File::open(&segment.path).map_err(ApiError::storage)?,
-                ));
+                input = Some(store::tier::BlockSource::new(segment));
                 stats.segments += 1;
+                stats.remote_segments += u64::from(segment.remote.is_some());
             }
-            let input = input.as_mut().unwrap();
-            input
-                .seek(SeekFrom::Start(entry.offset))
+            let source = input.as_mut().unwrap();
+            let mut input = source
+                .block(entry.offset, entry.length)
                 .map_err(ApiError::storage)?;
+            if segment.remote.is_some() {
+                stats.remote_bytes += entry.length;
+            }
+            let input = &mut input;
             let frame = Frame::read(input).map_err(ApiError::storage)?;
             if frame.kind != 3
                 || 24 + frame.stored as u64 != entry.length

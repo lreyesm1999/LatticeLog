@@ -87,9 +87,9 @@ fn reads_compact_ingest_contexts_and_refuses_unknown_required_features() {
         .unwrap();
     assert_eq!(indexed, expected);
 
-    // The same file with required feature bit 1, which no reader knows yet, and a valid header checksum.
+    // The same file with required feature bit 2, which no reader knows yet, and a valid header checksum.
     let mut bytes = std::fs::read(&path).unwrap();
-    bytes[12] |= 2;
+    bytes[12] |= 4;
     let crc = crc32fast::hash(&bytes[..36]);
     bytes[36..40].copy_from_slice(&crc.to_le_bytes());
     let unknown =

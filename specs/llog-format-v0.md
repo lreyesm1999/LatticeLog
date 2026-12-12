@@ -1,6 +1,6 @@
-# `.llog` binary format — version 0.4 (draft, normative)
+# `.llog` binary format — version 0.5 (draft, normative)
 
-Status: **draft v0.4** (0.1, 0.2 and 0.3 files remain readable; see §12, §13 and §14 for the changes). Breaking changes are allowed until 1.0 but every change must bump `format_minor` (compatible)
+Status: **draft v0.5** (0.1 to 0.4 files remain readable; see §12 to §15 for the changes). Breaking changes are allowed until 1.0 but every change must bump `format_minor` (compatible)
 or `format_major` (incompatible) and ship new golden files (`tests/GoldenFiles/`). This document is sufficient to
 write an independent reader; `tools/pyllog/llog.py` is such a reader written only from this text (gate G4).
 
@@ -33,8 +33,8 @@ Schema/Context block of the same file.
 |---:|---:|---|---|
 | 0 | 8 | magic | `4C 4C 4F 47 0D 0A 1A 0A` ("LLOG\r\n\x1a\n") |
 | 8 | 2 | format_major | 0 |
-| 10 | 2 | format_minor | 4 when a 0.4 required feature is set, else 3; readers accept 1 to 4 |
-| 12 | 4 | required_features | bit 0 = context entries may be compact `ingest` entries (§5, format 0.4). A reader MUST refuse a file with unknown required bits. |
+| 10 | 2 | format_minor | 5 when frames are encrypted (§3.7), else 4 when a 0.4 required feature is set, else 3; readers accept 1 to 5 |
+| 12 | 4 | required_features | bit 0 = context entries may be compact `ingest` entries (§5, format 0.4); bit 1 = frames may be encrypted (§3.7, format 0.5). A reader MUST refuse a file with unknown required bits. |
 | 16 | 4 | optional_features | bit 0 = footer carries a catalog copy (§7.3); bit 1 = footer carries block summaries (§7.4); unknown bits are ignored |
 | 20 | 8 | segment_id | u64 |
 | 28 | 8 | created_unix_nanos | i64 |
@@ -51,7 +51,7 @@ A reader MUST refuse an unknown `format_major`. A newer `format_minor` is readab
 
 Compression (byte 2) may be used on Records, Schema and Context blocks; Footer blocks are never compressed.
 | 2 | 1 | compression: 0 none, 1 raw DEFLATE (RFC 1951, no zlib header) |
-| 3 | 1 | reserved, MUST be 0 |
+| 3 | 1 | encrypted: 0 plain, 1 payload sealed (§3.7; only when required feature bit 1 is set); other values invalid |
 | 4 | 4 | payload_length (stored bytes) |
 | 8 | 4 | decoded_length (bytes after decompression) |
 | 12 | 4 | record_count (records in a Records block; entries in Schema/Context blocks may differ, see §5) |
@@ -60,7 +60,8 @@ Compression (byte 2) may be used on Records, Schema and Context blocks; Footer b
 
 Limits (anti corruption / anti decompression bomb): `payload_length ≤ 64 MiB`, `decoded_length ≤ 64 MiB`,
 `record_count ≤ 1,000,000`, without compression `decoded_length == payload_length`, with compression
-`decoded_length ≤ payload_length × 1100 + 64`. Decompression MUST produce exactly `decoded_length` bytes.
+`decoded_length ≤ payload_length × 1100 + 64`. Decompression MUST produce exactly `decoded_length` bytes. For an
+encrypted frame these rules apply to the payload once opened, whose length is `payload_length − 48`.
 
 ### 2.3 Trailer (last 20 bytes of a sealed segment)
 
@@ -87,6 +88,29 @@ The Footer frame MUST end exactly where the trailer starts. A file whose trailer
    the copy entry with the same reference); a difference is reported. A corrupt catalog block is reported but no
    record is lost. Without a copy (format 0.1, unsealed segments, or an unreadable footer) the catalog is built from
    the Schema/Context blocks in file order, and a corrupt catalog block makes dependent records undecodable.
+
+### 3.7 Encrypted frames (format 0.5)
+
+A segment whose header sets required feature bit 1 may hold **encrypted frames** (frame byte 3 = 1). Frames are
+sealed one by one, so random access by block directory (§7.1) still works and a damaged frame costs that frame only.
+
+- **Payload**: `key_id (8) ‖ nonce (24) ‖ ciphertext ‖ tag (16)`: XChaCha20-Poly1305 (RFC 8439 ChaCha20-Poly1305 with
+  the 192-bit XChaCha20 nonce) over the payload as a plain frame would store it, so compression comes first and is
+  then encrypted. `payload_length` counts the sealed bytes, 48 more than the plain stored payload.
+- **Associated data**: `"latticelog.frame.v1\0" ‖ block_type ‖ codec ‖ compression ‖ decoded_length (u32 LE) ‖
+  record_count (u32 LE) ‖ key_id`. Changing any of these header fields, the key ID or any sealed byte makes the frame
+  fail authentication; a reader MUST then treat the frame as corrupt and return none of its records.
+- **Nonces** are random 192-bit values: one data key can seal any number of frames without a counter.
+- **Checksums**: `payload_crc` covers the sealed bytes, so recovery finds torn and damaged frames without the key.
+- **Keys**: `key_id` names a 256-bit data key of the store (§9, `KEYS.json`). Every frame of a segment is normally
+  sealed with one key; a reader opens each frame with the key it names. A reader without that key MUST fail with an
+  error that says the segment is encrypted, never return records.
+- **Footer** frames are sealed the same way: block summaries, bloom filters and the catalog copy are not readable
+  without the key. The trailer and the segment header stay plain.
+- **Not authenticated**: the position of a frame in its segment and the set of frames. Whoever can write to the
+  store directory could drop a frame, or copy a whole frame between segments under the same key, without breaking
+  authentication. Encryption gives confidentiality and per-frame integrity, not protection against an attacker with
+  write access to the data directory.
 
 ## 4. Values
 
@@ -305,6 +329,10 @@ MANIFEST.jsonl        journal; each line "<crc32 8 hex> <json>"; torn/corrupt li
 LOCK                  held exclusively by the single writer process
 segments/seg-<id:10 digits>.llog
 recovered/            torn tails and quarantined files (never deleted automatically)
+KEYS.json             encrypted stores only (§3.7): {"format":"latticelog.data-keys.v1","store_id","active","keys":
+                      [{"id","provider","kek","wrapped","created"}]}; each data key wrapped by a key-encryption key
+segments/seg-<id>.idx block index sidecar; in an encrypted store sealed as a whole ("LLSEAL\0\x01", key ID, nonce,
+                      ciphertext, tag; associated data names the file's purpose)
 ```
 
 Manifest operations: `segment_sealed`, `segment_recovered`, `segment_quarantined`, `compaction_started`
@@ -368,3 +396,12 @@ of them, and recomputes the 0.3 block summaries from the decoded records.
 - No change to values, records, codecs, the footer or the trailer. Segments without the bit are 0.3 segments.
 - **Compatibility.** 0.3 and older readers refuse segments with the bit (unknown required feature) instead of
   misreading them: a store written by an ingest server of this version needs a reader of this version or later.
+
+## 15. Changes from 0.4 to 0.5
+
+- Encrypted frames (§3.7), behind required feature bit 1 and `format_minor` 5, and frame byte 3 (formerly reserved).
+  Written only by a server started with `--encrypt-data` (`docs/decisions/ADR-0015.md`).
+- No change to values, records, codecs, the footer's content or the trailer. Segments without the bit are 0.4 or
+  0.3 segments and are read as before.
+- **Compatibility.** 0.4 and older readers refuse segments with the bit (unknown required feature). Reading an
+  encrypted segment also needs its data key: the server unwraps them from `KEYS.json` with its key provider.
