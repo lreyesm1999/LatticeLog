@@ -12,6 +12,8 @@ pub const USAGE: &str = "usage: latticelog-server admin <command> [--server <url
              disable <ns> | enable <ns> | delete <ns> --confirm <ns> | recover <ns> | purge <ns> --confirm <ns>
       options: --description <text> --max-mb <n> --rate <records/s> --retention-age <30d> --retention-mb <n>
                --archive --legal-hold --no-legal-hold --clear-retention
+               --retention-rules '[{\"where\":\"level <= DEBUG\",\"max_age\":\"7d\"},{\"where\":\"level >= ERROR\",\"keep\":true}]'
+               --hold \"<filter>\" [--hold-reason <text>] | --unhold <hold id>
   tokens list | create --scopes read,ingest --namespaces a/b,c [--producers p1,p2] [--rate n] [--expires-in 90d]
          [--description <text>] | revoke <id> | rotate <id> [--grace 1h]
   jobs list | runs [--job <id>] [--limit N] | run <id> | cancel <id> | enable <id> | disable <id> | delete <id>
@@ -20,7 +22,7 @@ pub const USAGE: &str = "usage: latticelog-server admin <command> [--server <url
               [--remote (restore_test from the remote copy)] [--deep (verify_backups: hash remote objects)]
   backups list <ns> | create <ns> | verify <ns> <backup> [--remote [--deep]]
           restore <ns> <backup> --confirm <ns> [--from <ns>] [--remote] [--allow-plaintext]
-  retention <ns> [--dry-run]
+  retention <ns> [--dry-run] | retention history <ns> [--limit N]
   ha status | promote --confirm promote   (promote: this replica becomes the primary; the old one is refused)
   settings show | set [--require-explicit true|false] [--default-retention-age 30d] [--default-retention-mb n]
                       [--clear-default-retention] [--min-free-mb n] [--trash-days n] [--max-concurrent-jobs n]
@@ -218,6 +220,11 @@ fn namespace_body(args: &Args) -> io::Result<Value> {
     if let Some(n) = args.number("retention-mb")? {
         retention.insert("max_mb".into(), n);
     }
+    if let Some(rules) = args.get("retention-rules") {
+        let rules: Value = serde_json::from_str(rules)
+            .map_err(|error| usage(&format!("--retention-rules must be a JSON array: {error}")))?;
+        retention.insert("rules".into(), rules);
+    }
     if !retention.is_empty() {
         retention.insert("archive".into(), json!(args.has("archive")));
         body.insert("retention".into(), Value::Object(retention));
@@ -230,6 +237,15 @@ fn namespace_body(args: &Args) -> io::Result<Value> {
     }
     if args.has("no-legal-hold") {
         body.insert("legal_hold".into(), json!(false));
+    }
+    if let Some(filter) = args.get("hold") {
+        body.insert(
+            "add_hold".into(),
+            json!({"where": filter, "reason": args.get("hold-reason").unwrap_or_default()}),
+        );
+    }
+    if let Some(id) = args.get("unhold") {
+        body.insert("remove_hold".into(), json!(id));
     }
     Ok(Value::Object(body))
 }
@@ -461,6 +477,12 @@ pub fn run(items: impl Iterator<Item = String>) -> io::Result<()> {
                 None,
             )?
         }
+        ("retention", "history") => client.call(
+            "GET",
+            "/v1/admin/retention/history",
+            &[("ns", ns(2)?), ("limit", args.get("limit").unwrap_or("100"))],
+            None,
+        )?,
         ("retention", target) => {
             let target = if target == "list" { ns(1)? } else { target };
             client.call(

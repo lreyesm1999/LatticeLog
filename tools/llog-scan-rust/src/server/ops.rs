@@ -447,6 +447,7 @@ pub async fn retention(
             max_age: args.max_age.clone(),
             max_mb: args.max_mb,
             archive: false,
+            rules: Vec::new(),
         });
     if let Some(policy) = &explicit {
         super::admin::check_retention(policy)?;
@@ -469,6 +470,28 @@ pub async fn retention(
     .await
     .map_err(ApiError::storage)??;
     Ok(Json(result))
+}
+
+#[derive(Deserialize)]
+pub struct HistoryQuery {
+    ns: Option<String>,
+    limit: Option<usize>,
+}
+
+/// What retention by record class removed from a namespace, newest first.
+pub async fn retention_history(
+    State(server): State<Arc<Server>>,
+    headers: HeaderMap,
+    Query(args): Query<HistoryQuery>,
+) -> ApiResult<Json<Value>> {
+    let token = server.auth.require(&headers, ADMIN)?;
+    let ns = token.namespace(args.ns.as_deref())?.to_owned();
+    let limit = args.limit.unwrap_or(100).clamp(1, 1000);
+    let dir = server.store_path(&ns);
+    let entries = spawn_blocking(move || super::store::retention_history(&dir, limit))
+        .await
+        .map_err(ApiError::storage)?;
+    Ok(Json(json!({"namespace": ns, "entries": entries})))
 }
 
 #[derive(Deserialize)]
@@ -543,10 +566,19 @@ pub async fn erase(
         if matched > 0 && matched == total {
             return Err(ApiError::invalid("the filter matches every record; use retention instead"));
         }
+        let holds = server.control.read().namespaces.get(&ns).map(|config| config.holds.clone()).unwrap_or_default();
+        let held = super::retention::held_matches(&holds, &predicate, &affected).map_err(ApiError::storage)?;
+        if held > 0 {
+            return Err(ApiError::new(StatusCode::CONFLICT, "records_held",
+                format!("{held} of the matching records are under a legal hold; lift it or narrow the filter")));
+        }
         let mut rewritten = 0;
         if !dry_run {
             for segment in affected {
-                rewrite(&namespace, vec![segment], Some(&predicate), Compression::default(), "erase_refused")?;
+                let erase = |block: &super::wire::Block<'_>, row: &super::wire::Row<'_>, source: &super::store::Segment| {
+                    predicate.matches(block, row, &source.schemas, &source.contexts)
+                };
+                rewrite(&namespace, vec![segment], Some(&erase), Compression::default(), "erase_refused")?;
                 rewritten += 1;
             }
         }
@@ -565,7 +597,7 @@ pub async fn erase(
 pub(super) fn rewrite(
     namespace: &super::Namespace,
     parts: Vec<Arc<super::store::Segment>>,
-    erase: Option<&super::query::Predicate<'_>>,
+    erase: Option<super::store::DropFilter<'_>>,
     compression: Compression,
     error_code: &str,
 ) -> ApiResult<Value> {

@@ -688,6 +688,27 @@ pub fn retention(
         ));
     };
     let now = now_nanos();
+    let holds = server
+        .control
+        .read()
+        .namespaces
+        .get(ns)
+        .map(|config| config.holds.clone())
+        .unwrap_or_default();
+    if !policy.rules.is_empty() || !holds.is_empty() {
+        if policy.max_age.is_none() && policy.max_mb.is_none() && policy.rules.is_empty() {
+            return Err(ApiError::invalid("a retention policy needs max_age, max_mb or rules"));
+        }
+        return with_admin_lock(server, ns, |namespace| {
+            let mut result = super::retention::apply(server, ns, namespace, &policy, &holds, dry_run, now)?;
+            result["namespace"] = json!(ns);
+            result["policy"] = json!(policy);
+            result["policy_source"] = json!(if explicit_given { "request" } else { "configured" });
+            result["record_holds"] = json!(holds.len());
+            namespace.refresh_size();
+            Ok(result)
+        });
+    }
     let cutoff = match &policy.max_age {
         Some(age) => Some(
             now - control::duration(age)

@@ -32,6 +32,7 @@ mod read;
 mod remote;
 mod replica;
 mod reports;
+mod retention;
 #[cfg(test)]
 mod rewrite_tests;
 mod s3;
@@ -757,6 +758,7 @@ fn serve(
             .route("/v1/admin/verify", post(ops::verify))
             .route("/v1/admin/backup", post(admin::backup_now))
             .route("/v1/admin/retention", post(ops::retention))
+            .route("/v1/admin/retention/history", get(ops::retention_history))
             .route("/v1/admin/compact", post(ops::compact))
             .route("/v1/admin/erase", post(ops::erase))
             .route("/v1/whoami", get(admin::whoami))

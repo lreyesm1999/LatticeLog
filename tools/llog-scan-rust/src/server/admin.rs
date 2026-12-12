@@ -187,6 +187,9 @@ fn describe(server: &Server, name: &str, config: Option<&NamespaceConfig>) -> Va
         "legal_hold_since": config.legal_hold_since.map(time_text),
         "legal_hold_by": Some(&config.legal_hold_by).filter(|by| !by.is_empty()),
         "legal_hold_reason": Some(&config.legal_hold_reason).filter(|reason| !reason.is_empty()),
+        "holds": config.holds.iter().map(|hold| json!({
+            "id": hold.id, "where": hold.filter, "reason": hold.reason, "by": hold.by, "at": time_text(hold.at),
+        })).collect::<Vec<_>>(),
         "created": (config.created != 0).then(|| time_text(config.created)),
         "deleted_at": config.deleted_at.map(time_text),
     });
@@ -358,6 +361,19 @@ pub struct NamespaceBody {
     legal_hold: Option<bool>,
     /// Why the hold is set (up to 500 characters); only with `legal_hold: true`.
     legal_hold_reason: Option<String>,
+    /// Places a legal hold on the records a filter matches.
+    add_hold: Option<HoldBody>,
+    /// Lifts a record hold by its id (administrators of every namespace only).
+    remove_hold: Option<String>,
+}
+
+#[derive(Deserialize, Default, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct HoldBody {
+    #[serde(rename = "where")]
+    filter: String,
+    #[serde(default)]
+    reason: String,
 }
 
 fn check_quota(quota: &Quota) -> ApiResult<()> {
@@ -372,11 +388,12 @@ fn check_quota(quota: &Quota) -> ApiResult<()> {
 }
 
 pub fn check_retention(policy: &Retention) -> ApiResult<()> {
-    if policy.max_age.is_none() && policy.max_mb.is_none() {
+    if policy.max_age.is_none() && policy.max_mb.is_none() && policy.rules.is_empty() {
         return Err(ApiError::invalid(
-            "a retention policy needs max_age and/or max_mb",
+            "a retention policy needs max_age, max_mb or rules",
         ));
     }
+    super::retention::Classes::compile(Some(policy), &[]).map_err(ApiError::invalid)?;
     if policy
         .max_age
         .as_deref()
@@ -485,6 +502,43 @@ fn apply_body(
         }
         config.legal_hold = hold;
     }
+    if let Some(id) = body.remove_hold {
+        if !global {
+            return Err(ApiError::new(
+                StatusCode::FORBIDDEN,
+                "forbidden",
+                "only an administrator of every namespace can lift a legal hold",
+            ));
+        }
+        let before = config.holds.len();
+        config.holds.retain(|hold| hold.id != id);
+        if config.holds.len() == before {
+            return Err(not_found("hold_not_found", "no record hold has that id"));
+        }
+    }
+    if let Some(hold) = body.add_hold {
+        if hold.reason.chars().count() > 500 {
+            return Err(ApiError::invalid("a hold's reason is limited to 500 characters"));
+        }
+        if hold.filter.len() > 8192 {
+            return Err(ApiError::invalid("a hold's filter is limited to 8 KiB"));
+        }
+        let predicate = super::query::Predicate::parse(&hold.filter)
+            .map_err(|error| ApiError::new(StatusCode::BAD_REQUEST, "invalid_query", error))?;
+        if predicate.unfiltered() {
+            return Err(ApiError::invalid("a record hold needs a filter narrower than TRUE; use legal_hold for the whole namespace"));
+        }
+        if config.holds.len() >= super::retention::MAX_RULES {
+            return Err(conflict("too_many_holds", "a namespace has at most 64 record holds"));
+        }
+        config.holds.push(control::RecordHold {
+            id: new_id("hold")?,
+            filter: hold.filter,
+            reason: hold.reason,
+            by: actor.to_owned(),
+            at: now_nanos(),
+        });
+    }
     Ok(())
 }
 
@@ -543,6 +597,7 @@ pub async fn update_namespace(
             "description": body.description.is_some(), "labels": body.labels.is_some(), "quota": body.quota,
             "retention": body.retention, "clear_retention": body.clear_retention, "legal_hold": body.legal_hold,
             "legal_hold_reason": body.legal_hold_reason,
+            "add_hold": body.add_hold, "remove_hold": body.remove_hold,
         });
         let global = token.global();
         server.control.update(|state| {
@@ -695,6 +750,9 @@ pub fn delete_local(server: &Server, ns: &str) -> ApiResult<Value> {
         if config.is_some_and(|config| config.legal_hold) {
             return Err(conflict("legal_hold", "the namespace is under legal hold"));
         }
+        if config.is_some_and(|config| !config.holds.is_empty()) {
+            return Err(conflict("records_held", "some of the namespace's records are under legal hold"));
+        }
         config.map(|config| config.state).unwrap_or_default()
     };
     // From here ingestion is refused, before the writer is closed.
@@ -838,8 +896,8 @@ pub fn purge(server: &Server, ns: &str) -> ApiResult<Value> {
                 "only a deleted namespace can be purged",
             ));
         }
-        if config.legal_hold {
-            return Err(conflict("legal_hold", "the namespace is under legal hold"));
+        if config.legal_hold || !config.holds.is_empty() {
+            return Err(conflict("legal_hold", "the namespace or some of its records are under legal hold"));
         }
         config.trash.clone()
     };
@@ -886,6 +944,7 @@ pub fn purge_expired(server: &Server, scope: &[String]) -> ApiResult<Value> {
             .filter(|(name, config)| {
                 config.state == NamespaceState::Deleted
                     && !config.legal_hold
+                    && config.holds.is_empty()
                     && config.deleted_at.is_some_and(|at| at < limit)
                     && scope.iter().any(|s| s == "*" || s == *name)
             })

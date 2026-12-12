@@ -86,6 +86,29 @@ const PAUSE_BYTES: u64 = 256 * 1024;
 
 pub type Catalog = Arc<RwLock<Arc<Snapshot>>>;
 
+/// History of retention by record class, one CRC-checked JSON line per segment rewritten or removed.
+pub const RETENTION_HISTORY: &str = "RETENTION-HISTORY.jsonl";
+
+/// The newest `limit` entries of a store's retention history; lines that fail their checksum are skipped.
+pub fn retention_history(dir: &Path, limit: usize) -> Vec<Value> {
+    let Ok(text) = fs::read_to_string(dir.join(RETENTION_HISTORY)) else {
+        return Vec::new();
+    };
+    let mut entries: Vec<Value> = text
+        .lines()
+        .filter_map(|line| {
+            let (checksum, body) = line.split_once(' ')?;
+            (u32::from_str_radix(checksum, 16).ok()? == crc32fast::hash(body.as_bytes()))
+                .then(|| serde_json::from_str(body).ok())
+                .flatten()
+        })
+        .collect();
+    let skip = entries.len().saturating_sub(limit);
+    entries.drain(..skip);
+    entries.reverse();
+    entries
+}
+
 #[derive(Clone, Default)]
 pub struct Snapshot {
     pub segments: Vec<Arc<Segment>>,
@@ -1697,11 +1720,19 @@ impl Store {
         if let Some(only) = only {
             plan.retain(|(segment, _)| only.contains(&segment.id));
         }
-        if !dry_run && !plan.is_empty() {
+        if !dry_run {
+            self.delete_segments(&plan)?;
+        }
+        Ok(retention_document(plan, dry_run))
+    }
+
+    /// Removes sealed segments chosen by a retention plan, recording each in the manifest first.
+    pub fn delete_segments(&mut self, plan: &[(&Arc<Segment>, Value)]) -> Result<()> {
+        if !plan.is_empty() {
             self.checkpoint()?;
         }
-        if !dry_run {
-            for (segment, detail) in &plan {
+        {
+            for (segment, detail) in plan {
                 let mut entry = detail.clone();
                 entry.as_object_mut().unwrap().remove("segment_id");
                 entry["op"] = json!("segment_deleted");
@@ -1714,8 +1745,22 @@ impl Store {
                 segment.lease.retired.store(true, Ordering::Release);
             }
         }
-        Ok(retention_document(plan, dry_run))
+        Ok(())
     }
+
+    /// Appends to `RETENTION-HISTORY.jsonl`, the store's record of what retention removed by record class (kept apart
+    /// from `MANIFEST.jsonl`, whose operations every release must know).
+    pub fn note_retention(&self, mut entry: Value) -> Result<()> {
+        entry["at"] = json!(time_text(now_nanos()));
+        let data = serde_json::to_string(&entry)?;
+        let mut file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.dir.join(RETENTION_HISTORY))?;
+        writeln!(file, "{:08x} {data}", crc32fast::hash(data.as_bytes()))?;
+        file.sync_all()
+    }
+
 
     /// Every producer this store has a cursor for: the sequence it is stored through (persisted), and what this
     /// process saw of it since it started. Most recently seen first, then by name; at most `limit`.

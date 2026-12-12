@@ -3535,3 +3535,264 @@ fn alerts_are_acknowledged_silenced_and_kept_in_a_history() {
     assert_eq!(page["entries"].as_array().unwrap().len(), 1);
     assert!(page["next_before"].is_string());
 }
+
+/// `days` days before now, as RFC 3339 (UTC).
+fn days_ago(days: u64) -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        - days * 86_400;
+    let (day, rest) = ((secs / 86_400) as i64, secs % 86_400);
+    // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
+    let z = day + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        rest / 3600,
+        rest / 60 % 60,
+        rest % 60
+    )
+}
+
+/// Sends records of the given (time, severity number, service) from `producer`, numbered from `first`.
+fn send_records(
+    server: &Server,
+    token: &str,
+    ns: &str,
+    producer: u8,
+    first: u64,
+    records: &[(String, u8, &str)],
+) -> (u16, String) {
+    let mut body =
+        String::from("{\"type\":\"header\",\"format\":\"latticelog.jsonl\",\"version\":1}\n");
+    for (i, (time, severity, service)) in records.iter().enumerate() {
+        let seq = first + i as u64;
+        body += &format!(
+            "{{\"type\":\"record\",\"seq\":\"{seq}\",\"time\":\"{time}\",\"severity_number\":{severity},\
+             \"service\":\"{service}\",\"event\":\"order.placed\",\"body\":\"order {seq} end\"}}\n"
+        );
+    }
+    let count = records.len() as u64;
+    let mut out = b"LLIB\x01\x01\x00\x00".to_vec();
+    out.extend([producer; 16]);
+    out.extend(first.to_le_bytes());
+    out.extend((first + count - 1).to_le_bytes());
+    out.extend((count as u32).to_le_bytes());
+    out.extend(crc32fast::hash(body.as_bytes()).to_le_bytes());
+    out.extend(body.as_bytes());
+    server.request(
+        "POST",
+        "/v1/ingest",
+        token,
+        "application/vnd.latticelog.batch",
+        &out,
+        &[("LatticeLog-Namespace", ns), ("LatticeLog-Ack", "fsync")],
+    )
+}
+
+impl Server {
+    /// The producer sequence numbers (`order N end`) of the records a filter finds, ascending.
+    fn orders(&self, ns: &str, filter: &str) -> Vec<u64> {
+        let path = format!(
+            "/v1/search?ns={ns}&limit=10000&where={}",
+            filter.replace(' ', "%20").replace('\'', "%27").replace('=', "%3D").replace('<', "%3C").replace('>', "%3E")
+        );
+        let found = self.ok("GET", &path, None);
+        let mut orders: Vec<u64> = found["events"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{found}"))
+            .iter()
+            .map(|event| {
+                event["body"].as_str().unwrap().split(' ').nth(1).unwrap().parse().unwrap()
+            })
+            .collect();
+        orders.sort_unstable();
+        orders
+    }
+}
+
+#[test]
+fn retention_by_record_class_rewrites_segments_and_respects_holds() {
+    let dir = Dir::new("classes");
+    let server = Server::start(&dir.0);
+    let ns = "acme/web/prod";
+    // Orders 1-10 debug (10 days old), 11-20 info (10 days), 21-30 warn (100 days), 31-40 error (100 days),
+    // 41-50 fatal (400 days), 51-60 fatal (100 days).
+    let mut records = Vec::new();
+    for (severity, days) in [(5, 10), (9, 10), (13, 100), (17, 100), (21, 400), (21, 100)] {
+        for _ in 0..10 {
+            records.push((days_ago(days), severity, "checkout"));
+        }
+    }
+    assert_eq!(send_records(&server, ROOT, ns, 1, 1, &records).0, 200);
+    server.stop();
+    let server = Server::start(&dir.0);
+    let before: Vec<Value> =
+        server.ok("GET", &format!("/v1/search?ns={ns}&limit=100&where=body%20CONTAINS%20%27order%2015%20%27"), None)["events"]
+            .as_array()
+            .unwrap()
+            .clone();
+    assert_eq!(before.len(), 1);
+
+    // A rule's filter must parse; keep and max_age exclude each other.
+    let (status, error) = server.call(
+        "PATCH",
+        &format!("/v1/admin/namespace?ns={ns}"),
+        ROOT,
+        Some(json!({"retention": {"rules": [{"where": "level <=", "max_age": "7d"}]}})),
+    );
+    assert_eq!(status, 400, "{error}");
+    let (status, _) = server.call(
+        "PATCH",
+        &format!("/v1/admin/namespace?ns={ns}"),
+        ROOT,
+        Some(json!({"retention": {"rules": [{"where": "level >= ERROR", "max_age": "7d", "keep": true}]}})),
+    );
+    assert_eq!(status, 400);
+
+    // The example of the brief: debug 7 days, info 30, warning 90, error 180, critical 365.
+    server.ok(
+        "PATCH",
+        &format!("/v1/admin/namespace?ns={ns}"),
+        Some(json!({"retention": {"archive": true, "rules": [
+            {"where": "level < INFO", "max_age": "7d", "name": "debug"},
+            {"where": "level < WARN", "max_age": "30d", "name": "info"},
+            {"where": "level < ERROR", "max_age": "90d", "name": "warning"},
+            {"where": "level < FATAL", "max_age": "180d", "name": "error"},
+            {"where": "TRUE", "max_age": "365d", "name": "critical"},
+        ]}})),
+    );
+    // A namespace administrator may place a hold on records but not lift it.
+    let held = server.call(
+        "PATCH",
+        &format!("/v1/admin/namespace?ns={ns}"),
+        TEAM,
+        Some(json!({"add_hold": {"where": "body STARTSWITH 'order 3 '", "reason": "case 42"}})),
+    );
+    assert_eq!(held.0, 200, "{}", held.1);
+    let hold_id = held.1["holds"][0]["id"].as_str().unwrap().to_owned();
+    assert_eq!(held.1["holds"][0]["by"], "team");
+    let lifted = server.call(
+        "PATCH",
+        &format!("/v1/admin/namespace?ns={ns}"),
+        TEAM,
+        Some(json!({"remove_hold": hold_id})),
+    );
+    assert_eq!(lifted.0, 403, "{}", lifted.1);
+    // Erasing a held record is refused; so is deleting the namespace.
+    let (status, error) = server.call(
+        "POST",
+        &format!("/v1/admin/erase?ns={ns}&where=body%20STARTSWITH%20%27order%203%20%27"),
+        ROOT,
+        None,
+    );
+    assert_eq!((status, error["error"].as_str()), (409, Some("records_held")), "{error}");
+    let (status, _) = server.call(
+        "POST",
+        &format!("/v1/admin/namespace/delete?ns={ns}&confirm={ns}"),
+        ROOT,
+        None,
+    );
+    assert_eq!(status, 409);
+    // The active segment is never touched: order 61 is debug and 10 days old too. (The refused erasure above sealed
+    // the segment that was active then.)
+    assert_eq!(send_records(&server, ROOT, ns, 1, 61, &[(days_ago(10), 5, "checkout")]).0, 200);
+
+    let preview = server.ok("POST", &format!("/v1/admin/retention?ns={ns}&dry_run=true"), None);
+    // Debug 1-10 except the held order 3 (9), warning 21-30 (10), critical 41-50 (10).
+    assert_eq!(preview["records"], 29, "{preview}");
+    assert_eq!(preview["by_rule"], json!({"debug": 9, "warning": 10, "critical": 10}), "{preview}");
+    assert_eq!(preview["protected_records"], 1, "{preview}");
+    assert_eq!(server.orders(ns, "TRUE").len(), 61, "a dry run removes nothing");
+
+    let job = server.ok(
+        "POST",
+        "/v1/admin/jobs",
+        Some(json!({"kind": "retention", "namespace": ns, "every": "1d"})),
+    );
+    let run = server.run_job(job["id"].as_str().unwrap());
+    assert_eq!(run["state"], "succeeded", "{run}");
+    let result = &run["result"]["namespaces"][0];
+    assert_eq!(result["records"], 29, "{run}");
+    assert_eq!(result["rewritten"].as_array().unwrap().len(), 1, "{run}");
+    let mut expected: Vec<u64> = vec![3];
+    expected.extend(11..=20);
+    expected.extend(31..=40);
+    expected.extend(51..=61);
+    assert_eq!(server.orders(ns, "TRUE"), expected);
+    // Records kept by a rewrite keep their reference.
+    let after = server.ok(
+        "GET",
+        &format!("/v1/search?ns={ns}&limit=100&where=body%20CONTAINS%20%27order%2015%20%27"),
+        None,
+    );
+    assert_eq!(after["events"][0]["ref"], before[0]["ref"], "{after}");
+    let reference = before[0]["ref"].as_str().unwrap().replace('/', "%2F").replace(':', "%3A");
+    let (status, event) = server.call("GET", &format!("/v1/events/{reference}?ns={ns}"), ROOT, None);
+    assert_eq!(status, 200, "{event}");
+    // The original segment, with every record, was archived before the rewrite.
+    let log = fs::read_to_string(dir.0.join("archive").join(ns.replace('/', "~")).join("ARCHIVE.jsonl")).unwrap();
+    assert_eq!(log.lines().count(), 1, "{log}");
+
+    // History of what was removed, and a second run that reads nothing again.
+    let history = server.ok("GET", &format!("/v1/admin/retention/history?ns={ns}"), None);
+    assert_eq!(history["entries"][0]["op"], "segment_rewritten", "{history}");
+    assert_eq!(history["entries"][0]["records_removed"], 29, "{history}");
+    let again = server.ok("POST", &format!("/v1/admin/retention?ns={ns}"), None);
+    assert_eq!(again["records"], 0, "{again}");
+    assert_eq!(again["segments_evaluated"], 0, "{again}");
+    assert_eq!(again["segments_skipped"], 1, "{again}");
+
+    // Lifting the hold (any-namespace administrator) lets the next run remove order 3.
+    server.ok(
+        "PATCH",
+        &format!("/v1/admin/namespace?ns={ns}"),
+        Some(json!({"remove_hold": hold_id})),
+    );
+    let last = server.ok("POST", &format!("/v1/admin/retention?ns={ns}"), None);
+    assert_eq!(last["records"], 1, "{last}");
+    assert!(!server.orders(ns, "TRUE").contains(&3));
+    let restarted = {
+        server.stop();
+        Server::start(&dir.0)
+    };
+    assert_eq!(restarted.orders(ns, "TRUE").len(), 31, "the rewrite survives a restart");
+}
+
+#[test]
+fn a_size_cap_never_removes_records_a_rule_keeps() {
+    let dir = Dir::new("classes-cap");
+    let mut server = Server::start(&dir.0);
+    // Four sealed segments of about 400 KiB each, with five errors each.
+    for segment in 0..4u64 {
+        let first = 1 + segment * 3995;
+        let sent = server.ingest(ROOT, "capped", 1, first, 3995);
+        assert_eq!(sent.0, 200, "{}", sent.1);
+        let errors: Vec<(String, u8, &str)> = (0..5).map(|_| (days_ago(1), 17, "checkout")).collect();
+        assert_eq!(send_records(&server, ROOT, "capped", 2, 1 + segment * 5, &errors).0, 200);
+        server.stop();
+        server = Server::start(&dir.0);
+    }
+    let size = |server: &Server| {
+        server.ok("GET", "/v1/admin/namespace?ns=capped", None)["usage"]["bytes"].as_u64().unwrap()
+    };
+    let before = size(&server);
+    assert!(before > 1024 * 1024, "{before}");
+    server.ok(
+        "PATCH",
+        "/v1/admin/namespace?ns=capped",
+        Some(json!({"retention": {"max_mb": 1, "rules": [{"where": "level >= ERROR", "keep": true}]}})),
+    );
+    let result = server.ok("POST", "/v1/admin/retention?ns=capped", None);
+    assert!(result["records"].as_u64().unwrap() > 0, "{result}");
+    assert!(size(&server) <= 1024 * 1024 + 64 * 1024, "{result}");
+    assert_eq!(server.orders("capped", "level >= ERROR").len(), 20, "{result}");
+}

@@ -37,9 +37,12 @@ pub fn count_matches(
     Ok(count)
 }
 
+/// Decides which records a rewrite leaves out (erasure, retention by record class).
+pub type DropFilter<'f> = &'f dyn Fn(&wire::Block<'_>, &wire::Row<'_>, &Segment) -> Result<bool>;
+
 pub fn stage_rewrite(
     rewrite: &Rewrite,
-    erase: Option<&super::super::query::Predicate<'_>>,
+    erase: Option<DropFilter<'_>>,
     compression: Compression,
 ) -> Result<StagedRewrite> {
     let started = std::time::Instant::now();
@@ -101,7 +104,7 @@ pub fn stage_rewrite(
         visit_blocks(source, |block| {
             for row in &block.rows {
                 if let Some(filter) = erase
-                    && filter.matches(block, row, &source.schemas, &source.contexts)?
+                    && filter(block, row, source)?
                 {
                     continue;
                 }
