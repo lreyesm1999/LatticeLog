@@ -67,7 +67,7 @@ test("Access allows an address and creates a key that is shown once, then both a
   await view.getByRole("button", { name: "Create key" }).click();
   const shown = page.getByRole("dialog");
   await expect(shown.locator(".adm-secret")).toHaveText(/^llk_[0-9a-f]{64}$/);
-  await shown.getByRole("button", { name: "Close" }).click();
+  await shown.locator("button.primary", { hasText: "Close" }).click(); // the dialog also has an X named Close
   await expect(page.getByRole("dialog")).toHaveCount(0);
   const row = view.locator("tr", { hasText: "console-test" });
   await expect(row).toContainText("never");
