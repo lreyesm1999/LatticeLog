@@ -3,7 +3,8 @@
 # it reports that version, and attaches the executables, the Windows installer (latticelog-win-x64.msi, tested by
 # installing and uninstalling it) plus SHA256SUMS. `latticelog update` downloads from these releases and verifies the
 # checksum before running `setup`. A tag with a hyphen (v1.2.0-beta.1) is published as a pre-release.
-# The central server, latticelog-server, is attached for win-x64, linux-x64, linux-arm64 and macos-arm64; SHA256SUMS
+# The central server, latticelog-server, is attached for win-x64, linux-x64, linux-arm64 and macos-arm64, with its own
+# Windows installer (latticelog-server-win-x64.msi: a Windows service, tested by installing and uninstalling it); SHA256SUMS
 # is signed with cosign (SHA256SUMS.sigstore.json) and every file has a build provenance attestation.
 name: release
 on:
@@ -116,6 +117,19 @@ jobs:
           "$exe" status --data "$RUNNER_TEMP/data" --json
           "$exe" doctor --data "$RUNNER_TEMP/data"
           kill $pid
+      - name: WiX toolset (.NET SDK, only to build the server MSI)
+        if: matrix.rid == 'win-x64'
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.x'
+      - name: Windows installer of the server (MSI)
+        if: matrix.rid == 'win-x64'
+        shell: pwsh
+        run: ./scripts/build-server-msi.ps1 -Exe "dist/${{ matrix.asset }}" -Version "$($env:GITHUB_REF_NAME.TrimStart('v'))" -OutDir dist
+      - name: The server MSI installs a working service and uninstalls cleanly
+        if: matrix.rid == 'win-x64'
+        shell: pwsh
+        run: ./scripts/test-server-msi.ps1 -Msi dist/latticelog-server-win-x64.msi -Exe "dist/${{ matrix.asset }}" -Version "$($env:GITHUB_REF_NAME.TrimStart('v'))"
       - uses: actions/upload-artifact@v7
         with:
           name: release-server-${{ matrix.rid }}
@@ -154,5 +168,5 @@ jobs:
           prerelease=""
           case "$GITHUB_REF_NAME" in *-*) prerelease="--prerelease" ;; esac
           gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "LatticeLog ${GITHUB_REF_NAME#v}" \
-            --notes "Install or update: on Windows run latticelog-win-x64.msi; elsewhere download the executable for your platform and run \`latticelog setup\`; or run \`llog update\` on an installed LatticeLog. The central server is latticelog-server-<platform> (docs/guides/quickstart-server.md) or the container image ghcr.io/lreyesm1999/latticelog-server. Verify downloads against SHA256SUMS (signed: SHA256SUMS.sigstore.json)." \
+            --notes "Install or update: on Windows run latticelog-win-x64.msi; elsewhere download the executable for your platform and run \`latticelog setup\`; or run \`llog update\` on an installed LatticeLog. The central server is latticelog-server-win-x64.msi on Windows (a Windows service with a setup wizard, docs/deploy/windows-server.md), latticelog-server-<platform> (docs/guides/quickstart-server.md) or the container image ghcr.io/lreyesm1999/latticelog-server. Verify downloads against SHA256SUMS (signed: SHA256SUMS.sigstore.json)." \
             $prerelease

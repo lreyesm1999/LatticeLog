@@ -14,6 +14,8 @@ use tokio::{
 };
 use tokio_native_tls::{TlsAcceptor, TlsStream};
 
+// On Windows (SChannel) a TLS stream is a few hundred bytes; one per connection, so not worth a box.
+#[allow(clippy::large_enum_variant)]
 pub enum Connection {
     Plain(TcpStream),
     Tls(TlsStream<TcpStream>),
@@ -117,6 +119,15 @@ impl Connected<IncomingStream<'_, Transport>> for Peer {
     }
 }
 
+/// A stop asked for from outside the process's signals: the Windows service control manager's Stop and Shutdown.
+static STOP: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+/// Asks a running server to stop as on Ctrl+C. A request made before the server waits for it is kept.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn request_stop() {
+    STOP.notify_one();
+}
+
 pub async fn shutdown(stdin: bool) {
     if stdin {
         let _ = tokio::task::spawn_blocking(|| io::stdin().read_line(&mut String::new())).await;
@@ -129,8 +140,13 @@ pub async fn shutdown(stdin: bool) {
         tokio::select! {
             _ = terminate.recv() => {},
             _ = tokio::signal::ctrl_c() => {},
+            _ = STOP.notified() => {},
         }
         return;
     }
-    let _ = tokio::signal::ctrl_c().await;
+    // Without a console (a Windows service), Ctrl+C may not be available: then only a stop request ends the server.
+    tokio::select! {
+        result = tokio::signal::ctrl_c() => if result.is_err() { STOP.notified().await },
+        _ = STOP.notified() => {},
+    }
 }

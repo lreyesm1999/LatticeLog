@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+### Windows installer for the server
+
+- **`latticelog-server-win-x64.msi`**: installs the central server as a Windows service with a setup wizard
+  (program folder; data folder, port and remote access), like the per-user installer does for `latticelog`. The
+  service `LatticeLogServer` runs as LocalService, starts with Windows and restarts after a failure. With remote
+  access it listens over HTTPS with a self-signed certificate naming the computer and opens the port in Windows
+  Firewall. No admin token is created during installation: the finish page opens the console with the one-time
+  setup code, where the first administrator is created. Uninstalling keeps the data folder. Attached to every
+  release and tested by CI (install, service, first-run setup, restart after a crash, remote access, uninstall).
+  Guide: `docs/deploy/windows-server.md`.
+- `latticelog-server install`, `uninstall`, `start`, `stop`, `restart` and `logs --data <dir>` work on Windows too
+  (they managed only a systemd unit). The service's output goes to `logs\server.log` in the data folder.
+- `latticelog-server init --no-admin` prepares a data folder without an admin token, leaving the first
+  administrator to the console's first-run setup.
+- `latticelog-server open-console --data <dir>` opens the local server's console; while it has no administrator,
+  the link carries the setup code in its #fragment and the console fills it in.
+
 ## 0.3.0-alpha.5 — 2026-12-12
 
 ### Fixed

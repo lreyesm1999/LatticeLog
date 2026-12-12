@@ -36,8 +36,14 @@ latticelog-server uninstall --purge-data /var/lib/latticelog --confirm /var/lib/
 **Verified so far:** the unit's content (unit test), `install --dry-run` and `uninstall`'s confirmation rule.
 Installing on a real systemd host is not yet run by CI; treat it as a preview.
 
-## Windows and macOS
+## Windows
 
-Not implemented: `install` answers that it works on Linux only (exit code 1). The server runs in the foreground
-(`latticelog-server serve --data <dir>`); a Windows Service or launchd integration is pending
-(`docs/deploy/onboarding-program.md`). Use the container image on those systems for an unattended server.
+`latticelog-server-win-x64.msi` installs the server as the Windows service `LatticeLogServer` with a setup wizard;
+`latticelog-server install --data <dir>` registers the same service from a terminal opened as administrator. Both
+are described in [LatticeLog Server on Windows](windows-server.md).
+
+## macOS
+
+Not implemented: `install` answers that it works on Linux and Windows only (exit code 1). The server runs in the
+foreground (`latticelog-server serve --data <dir>`); a launchd integration is pending
+(`docs/deploy/onboarding-program.md`). Use the container image for an unattended server.

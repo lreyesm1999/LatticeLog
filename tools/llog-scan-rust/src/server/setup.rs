@@ -281,6 +281,9 @@ pub struct InitOptions {
     pub namespace: Option<String>,
     /// A new admin token even when one exists (the old ones stay valid until revoked).
     pub new_admin: bool,
+    /// No admin token: the first administrator is created in the console's first-run setup, with the setup code
+    /// the server writes when it starts. For installers, whose output nobody reads.
+    pub no_admin: bool,
 }
 
 /// `latticelog-server init`: prepares a data folder for `serve`, with the server stopped. Each step is skipped when
@@ -361,12 +364,15 @@ pub fn init(options: &InitOptions) -> io::Result<Value> {
     };
     if admin_exists(&auth, &control) && !options.new_admin {
         steps.push(json!({"step": "admin_token", "result": "kept", "detail": "an admin token exists; --new-admin-token makes another"}));
+        clear(data);
+    } else if options.no_admin {
+        steps.push(json!({"step": "admin_token", "result": "skipped", "detail": "create the first administrator in the console (first-run setup)"}));
     } else {
         let (id, secret) = create_admin(&control, "First administrator (init)", "init")?;
         out["admin_token"] = json!({ "id": id, "token": secret });
         steps.push(json!({"step": "admin_token", "result": "created", "detail": id}));
+        clear(data);
     }
-    clear(data);
 
     if let Some(ns) = &options.namespace {
         if !super::valid_namespace(ns) {
@@ -499,6 +505,33 @@ mod tests {
         })
         .unwrap();
         assert!(again["admin_token"]["token"].is_string());
+        let _ = fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn init_without_admin_leaves_setup_to_the_console() {
+        let data = folder("no-admin");
+        let options = InitOptions {
+            data: data.clone(),
+            listen: Some("http://127.0.0.1:7400".into()),
+            no_admin: true,
+            ..InitOptions::default()
+        };
+        let first = init(&options).unwrap();
+        assert!(first.get("admin_token").is_none(), "{first}");
+        assert!(data.join(config::FILE).exists());
+        assert!(Control::open(&data).unwrap().read().tokens.is_empty());
+        let code = setup_code(&data, false).expect("setup is still required");
+        // Running it again (an installer repairing or upgrading) keeps the pending code.
+        init(&options).unwrap();
+        assert_eq!(current(&data).unwrap().code, code["code"].as_str().unwrap());
+        // Once an administrator exists, the code is cleared.
+        init(&InitOptions {
+            no_admin: false,
+            ..options
+        })
+        .unwrap();
+        assert!(current(&data).is_none());
         let _ = fs::remove_dir_all(&data);
     }
 

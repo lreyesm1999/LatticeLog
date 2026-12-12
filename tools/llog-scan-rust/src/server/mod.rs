@@ -46,6 +46,8 @@ mod store;
 mod tiers;
 pub mod tls;
 mod transport;
+#[cfg(windows)]
+pub mod winsvc;
 mod wire;
 
 use axum::{

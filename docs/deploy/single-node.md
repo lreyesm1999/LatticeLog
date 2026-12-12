@@ -19,6 +19,9 @@ reference for a server you keep.
 
 ## 2. Start
 
+**Windows**: `latticelog-server-win-x64.msi` installs it as a Windows service with a setup wizard
+([LatticeLog Server on Windows](windows-server.md)).
+
 **Executable** from the [releases](distribution.md) (Windows x64, Linux x64/arm64, macOS arm64):
 
 ```bash

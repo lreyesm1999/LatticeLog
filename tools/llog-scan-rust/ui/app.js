@@ -14,6 +14,16 @@ function takeHashToken() {
 }
 takeHashToken();
 
+// "latticelog-server open-console" (run by the Windows installer) opens /ui#setup=<code> while the server has no
+// administrator: the one-time code fills the first-run form and is removed from the address bar. Kept in memory only.
+function takeHashSetupCode() {
+  const code = new URLSearchParams(location.hash.slice(1)).get("setup");
+  if (!code) return "";
+  history.replaceState(null, "", location.pathname + location.search);
+  return code;
+}
+const linkedSetupCode = takeHashSetupCode();
+
 // The open tab and explorer folder survive a reload of this tab (sessionStorage, like the token); a new tab starts in
 // the explorer.
 const VIEWS = ["sources", "search", "stats", "catalog", "admin", "access"];
@@ -2423,5 +2433,9 @@ if (state.token) connect();
 else {
   setStatus(tx("Not connected"), "bad");
   showConnect("");
-  setupRequired().then((required) => { if (required) showSetup(); });
+  setupRequired().then((required) => {
+    if (!required) return;
+    showSetup();
+    if (linkedSetupCode) $("setup-code").value = linkedSetupCode;
+  });
 }

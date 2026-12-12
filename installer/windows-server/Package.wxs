@@ -1,0 +1,178 @@
+<!--
+  LatticeLog Server for Windows: a per-machine MSI with a setup wizard (welcome, license, program folder, server
+  settings, install, finish). It is the Windows counterpart of `latticelog-server install` on Linux.
+
+  What it does:
+  - copies latticelog-server.exe to Program Files\LatticeLog Server and adds that folder to the system PATH;
+  - creates the data folder (default ProgramData\LatticeLog Server) readable only by SYSTEM, Administrators, the
+    service account (modify) and the user who installed it (read, so the finish page can open the console with the
+    one-time setup code), with icacls;
+  - runs `latticelog-server init` as SYSTEM, without an admin token (nobody would see it): server.toml with the
+    chosen port, and with remote access a self-signed certificate that also names this computer;
+  - registers the LatticeLogServer service (LocalService, starts with Windows, restarts after a failure) and starts it;
+  - with remote access, adds an inbound firewall rule for the port;
+  - the finish page opens the console with the setup code, where the first administrator is created.
+
+  Uninstalling (Settings → Apps, or msiexec /x) stops and removes the service, the firewall rule, PATH and the program
+  files. The data folder stays. Upgrades keep the data folder, port and remote access of the installed version
+  (server.toml is never rewritten: change it there).
+
+  Built by scripts/build-server-msi.ps1, which passes ProductVersion, ExePath and LicenseRtf.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui"
+     xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util"
+     xmlns:fw="http://wixtoolset.org/schemas/v4/wxs/firewall">
+  <Package Name="LatticeLog Server"
+           Manufacturer="LatticeLog Contributors"
+           Version="$(ProductVersion)"
+           UpgradeCode="3554D377-143C-4085-BE0F-4719D8A3D3F5"
+           Scope="perMachine"
+           Language="1033"
+           Compressed="yes">
+
+    <!-- Pre-releases share the first three version fields (0.3.0.6 is 0.3.0-alpha.6): same-version upgrades must be
+         allowed. The old version (and its service) is removed before the new one is installed. -->
+    <MajorUpgrade AllowSameVersionUpgrades="yes" Schedule="afterInstallInitialize"
+                  DowngradeErrorMessage="A newer version of LatticeLog Server is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <Icon Id="LatticeLogIcon" SourceFile="..\..\tools\llog-scan-rust\assets\latticelog.ico" />
+    <Property Id="ARPPRODUCTICON" Value="LatticeLogIcon" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/lreyesm1999/LatticeLog" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/lreyesm1999/LatticeLog/blob/main/docs/deploy/windows-server.md" />
+    <!-- ARPNOMODIFY comes from WixUI_InstallDir. -->
+    <Property Id="ARPNOREPAIR" Value="1" />
+
+    <!-- ===== Settings: chosen in the wizard or on the command line (msiexec /i … PORT=7500 REMOTEACCESS=1
+         DATAFOLDER="D:\LatticeLog\"), remembered for upgrades. ===== -->
+    <Property Id="INSTALLFOLDER" Secure="yes">
+      <RegistrySearch Id="SavedInstallFolder" Root="HKLM" Key="Software\LatticeLog\Server" Name="InstallFolder" Type="raw" />
+    </Property>
+    <Property Id="DATAFOLDER" Secure="yes">
+      <RegistrySearch Id="SavedDataFolder" Root="HKLM" Key="Software\LatticeLog\Server" Name="DataFolder" Type="raw" />
+    </Property>
+    <Property Id="PORT" Value="7400" Secure="yes">
+      <RegistrySearch Id="SavedPort" Root="HKLM" Key="Software\LatticeLog\Server" Name="Port" Type="raw" />
+    </Property>
+    <!-- A checkbox is on whenever its property has any value, so the saved "0"/"1" goes through another property. -->
+    <Property Id="REMOTEACCESS" Secure="yes" />
+    <Property Id="REMOTEACCESS_SAVED">
+      <RegistrySearch Id="SavedRemoteAccess" Root="HKLM" Key="Software\LatticeLog\Server" Name="RemoteAccess" Type="raw" />
+    </Property>
+    <SetProperty Id="REMOTEACCESS" Value="1" After="AppSearch" Sequence="both"
+                 Condition="REMOTEACCESS_SAVED = &quot;1&quot; AND NOT REMOTEACCESS" />
+
+    <!-- What the settings mean for the server: listen address, TLS mode and the certificate's extra name. -->
+    <Property Id="LL_SCHEME" Value="http" />
+    <Property Id="LL_HOST" Value="127.0.0.1" />
+    <Property Id="LL_TLS" Value="off" />
+    <Property Id="LL_REMOTE_FLAG" Value="0" />
+    <SetProperty Id="LL_SCHEME" Value="https" After="CostFinalize" Sequence="both" Condition="REMOTEACCESS" />
+    <SetProperty Id="LL_HOST" Value="0.0.0.0" After="CostFinalize" Sequence="both" Condition="REMOTEACCESS" />
+    <SetProperty Id="LL_TLS" Value="self-signed" After="CostFinalize" Sequence="both" Condition="REMOTEACCESS" />
+    <SetProperty Id="LL_REMOTE_FLAG" Value="1" After="CostFinalize" Sequence="both" Condition="REMOTEACCESS" />
+    <SetProperty Id="LL_TLSNAME" Value="--tls-name &quot;[ComputerName]&quot;" After="CostFinalize" Sequence="execute" Condition="REMOTEACCESS" />
+
+    <!-- ===== Folders ===== -->
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="LatticeLog Server" />
+    </StandardDirectory>
+    <StandardDirectory Id="CommonAppDataFolder">
+      <Directory Id="DATAFOLDER" Name="LatticeLog Server" />
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder" />
+
+    <!-- ===== The server and its service =====
+         "[DATAFOLDER]\" ends in two backslashes before the quote: Windows command lines read that as one backslash
+         and the closing quote (DATAFOLDER always ends with a backslash). -->
+    <Component Id="ServerExe" Directory="INSTALLFOLDER" Guid="5593B19F-AE24-46CF-B78F-5A9475E44A4C">
+      <File Id="ServerExe" Name="latticelog-server.exe" Source="$(ExePath)" KeyPath="yes" />
+      <ServiceInstall Id="ServerService" Name="LatticeLogServer" DisplayName="LatticeLog Server"
+                      Description="Receives logs from LatticeLog SDKs and serves searches, the web console and administration."
+                      Type="ownProcess" Start="auto" ErrorControl="normal" Vital="yes"
+                      Account="NT AUTHORITY\LocalService"
+                      Arguments="service-run --data &quot;[DATAFOLDER]\&quot;">
+        <util:ServiceConfig FirstFailureActionType="restart" SecondFailureActionType="restart"
+                            ThirdFailureActionType="restart" RestartServiceDelayInSeconds="10" ResetPeriodInDays="1" />
+      </ServiceInstall>
+      <ServiceControl Id="ServerServiceControl" Name="LatticeLogServer" Start="install" Stop="both" Remove="uninstall" Wait="yes" />
+    </Component>
+
+    <Component Id="Settings" Directory="INSTALLFOLDER" Guid="7B81D669-A79B-462C-82B1-8309538F40D2">
+      <RegistryValue Root="HKLM" Key="Software\LatticeLog\Server" Name="InstallFolder" Type="string" Value="[INSTALLFOLDER]" KeyPath="yes" />
+      <RegistryValue Root="HKLM" Key="Software\LatticeLog\Server" Name="DataFolder" Type="string" Value="[DATAFOLDER]" />
+      <RegistryValue Root="HKLM" Key="Software\LatticeLog\Server" Name="Port" Type="string" Value="[PORT]" />
+      <RegistryValue Root="HKLM" Key="Software\LatticeLog\Server" Name="RemoteAccess" Type="string" Value="[LL_REMOTE_FLAG]" />
+      <Environment Id="PathEntry" Name="PATH" Value="[INSTALLFOLDER]" Part="last" Action="set" System="yes" Permanent="no" />
+      <util:InternetShortcut Id="ConsoleShortcut" Directory="ProgramMenuFolder" Name="LatticeLog Server console"
+                             Target="[LL_SCHEME]://127.0.0.1:[PORT]/ui" Type="url" />
+    </Component>
+
+    <!-- The data folder, kept on uninstall. Its permissions are set by LL_Secure below. -->
+    <Component Id="DataFolder" Directory="DATAFOLDER" Guid="76E786C4-B67C-4F47-A7F5-C7B7EBA08470" Permanent="yes">
+      <CreateFolder />
+    </Component>
+
+    <Component Id="Firewall" Directory="INSTALLFOLDER" Guid="662FDFC6-C7F2-429D-A5DB-C0A9189B3BF7" Condition="REMOTEACCESS">
+      <fw:FirewallException Id="ServerPort" Name="LatticeLog Server" Port="[PORT]" Protocol="tcp" Scope="any" Profile="all"
+                            Description="Lets other computers reach LatticeLog Server (HTTPS)." />
+      <RegistryValue Root="HKLM" Key="Software\LatticeLog\Server" Name="Firewall" Type="integer" Value="1" KeyPath="yes" />
+    </Component>
+
+    <Feature Id="Server" Title="LatticeLog Server" Level="1" AllowAbsent="no">
+      <ComponentRef Id="ServerExe" />
+      <ComponentRef Id="Settings" />
+      <ComponentRef Id="DataFolder" />
+      <ComponentRef Id="Firewall" />
+    </Feature>
+
+    <!-- ===== The data folder's permissions: SYSTEM and Administrators full control, LocalService (the service)
+         modify, the installing user read and execute; nothing inherited from ProgramData, where every user could
+         otherwise read it. icacls as SYSTEM: an SDDL in PermissionEx cannot name the installing user, because Windows
+         Installer does not resolve [UserSID] there. "[DATAFOLDER]." is the folder itself without a trailing backslash
+         before the quote. ===== -->
+    <SetProperty Id="LL_Secure" Before="LL_Secure" Sequence="execute"
+                 Value="&quot;[System64Folder]icacls.exe&quot; &quot;[DATAFOLDER].&quot; /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F *S-1-5-19:(OI)(CI)M *[UserSID]:(OI)(CI)RX /Q" />
+    <CustomAction Id="LL_Secure" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec64"
+                  Execute="deferred" Return="check" Impersonate="no" />
+
+    <!-- ===== Preparing the data folder: `latticelog-server init` as SYSTEM, before the service starts. It keeps an
+         existing server.toml, certificate and administrator, so upgrades and reinstalls change nothing there. ===== -->
+    <SetProperty Id="LL_Init" Before="LL_Init" Sequence="execute"
+                 Value="&quot;[#ServerExe]&quot; init --data &quot;[DATAFOLDER]\&quot; --listen [LL_SCHEME]://[LL_HOST]:[PORT] --tls [LL_TLS] [LL_TLSNAME] --no-admin" />
+    <CustomAction Id="LL_Init" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec64"
+                  Execute="deferred" Return="check" Impersonate="no" />
+
+    <InstallExecuteSequence>
+      <Custom Action="LL_Secure" After="CreateFolders" Condition="NOT REMOVE~=&quot;ALL&quot;" />
+      <Custom Action="LL_Init" After="InstallFiles" Condition="NOT REMOVE~=&quot;ALL&quot;" />
+    </InstallExecuteSequence>
+
+    <!-- ===== Wizard ===== -->
+    <WixVariable Id="WixUILicenseRtf" Value="$(LicenseRtf)" />
+    <WixVariable Id="WixUIBannerBmp" Value="..\windows\assets\banner.bmp" />
+    <WixVariable Id="WixUIDialogBmp" Value="..\windows\assets\dialog.bmp" />
+
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Open the console to create the first administrator" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1" />
+    <CustomAction Id="LL_OpenConsole" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec64" Execute="immediate" Return="ignore" Impersonate="yes" />
+
+    <UI>
+      <ui:WixUI Id="WixUI_InstallDir" InstallDirectory="INSTALLFOLDER" />
+
+      <!-- Program folder → Server settings → Ready (a later NewDialog of the same button wins). Upgrades keep the
+           installed settings and skip the page. -->
+      <Publish Dialog="InstallDirDlg" Control="Next" Event="NewDialog" Value="ServerSettingsDlg" Order="10"
+               Condition="(WIXUI_DONTVALIDATEPATH OR WIXUI_INSTALLDIR_VALID=&quot;1&quot;) AND NOT WIX_UPGRADE_DETECTED" />
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="ServerSettingsDlg" Order="10"
+               Condition="NOT Installed AND NOT WIX_UPGRADE_DETECTED" />
+
+      <!-- Finish: opens the console (latticelog-server open-console), which carries the setup code on a new install. -->
+      <Publish Dialog="ExitDialog" Control="Finish" Property="WixQuietExec64CmdLine" Order="1"
+               Value="&quot;[#ServerExe]&quot; open-console --data &quot;[DATAFOLDER]\&quot; --wait 60" />
+      <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="LL_OpenConsole" Order="2"
+               Condition="WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 AND NOT Installed" />
+    </UI>
+  </Package>
+</Wix>

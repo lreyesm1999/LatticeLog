@@ -1,0 +1,19 @@
+<!-- Windows installer (MSI) for the central server, latticelog-server. It needs Windows and latticelog-server.exe.
+     Build it with: pwsh scripts/build-server-msi.ps1 -Exe <latticelog-server.exe> -Version <0.3.0-alpha.6>
+     WiX 5 on purpose, as for the per-user installer (installer/windows): WiX 6 and later ask revenue-generating users
+     for a maintenance fee. -->
+<Project Sdk="WixToolset.Sdk/5.0.2">
+  <PropertyGroup>
+    <OutputName>latticelog-server-win-x64</OutputName>
+    <InstallerPlatform>x64</InstallerPlatform>
+    <ProductVersion Condition="'$(ProductVersion)' == ''">0.0.0.0</ProductVersion>
+    <!-- ICE61: same-version upgrades are intended (pre-releases differ only in the fourth field). -->
+    <SuppressIces>ICE61</SuppressIces>
+    <DefineConstants>ProductVersion=$(ProductVersion);ExePath=$(ExePath);LicenseRtf=$(LicenseRtf)</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="WixToolset.UI.wixext" Version="5.0.2" />
+    <PackageReference Include="WixToolset.Util.wixext" Version="5.0.2" />
+    <PackageReference Include="WixToolset.Firewall.wixext" Version="5.0.2" />
+  </ItemGroup>
+</Project>

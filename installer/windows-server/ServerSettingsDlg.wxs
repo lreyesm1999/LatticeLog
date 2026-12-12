@@ -1,0 +1,56 @@
+<!-- The wizard page that the per-user installer does not have: data folder, port and remote access. -->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Fragment>
+    <UI>
+      <Dialog Id="ServerSettingsDlg" Width="370" Height="270" Title="[ProductName] Setup">
+        <Control Id="BannerBitmap" Type="Bitmap" X="0" Y="0" Width="370" Height="44" TabSkip="no" Text="WixUI_Bmp_Banner" />
+        <Control Id="BannerLine" Type="Line" X="0" Y="44" Width="370" Height="0" />
+        <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="370" Height="0" />
+        <Control Id="Title" Type="Text" X="15" Y="6" Width="200" Height="15" Transparent="yes" NoPrefix="yes"
+                 Text="{\WixUI_Font_Title}Server settings" />
+        <Control Id="Description" Type="Text" X="25" Y="23" Width="280" Height="15" Transparent="yes" NoPrefix="yes"
+                 Text="Where the server keeps its data, and who may connect to it." />
+
+        <Control Id="DataLabel" Type="Text" X="20" Y="52" Width="330" Height="12" NoPrefix="yes"
+                 Text="Data folder: logs, settings and certificate. Choose a disk with plenty of space." />
+        <Control Id="DataFolder" Type="PathEdit" X="20" Y="66" Width="268" Height="18" Property="DATAFOLDER" />
+        <Control Id="ChangeData" Type="PushButton" X="294" Y="66" Width="56" Height="17" Text="&amp;Change...">
+          <Publish Property="_BrowseProperty" Value="DATAFOLDER" Order="1" />
+          <Publish Event="SpawnDialog" Value="BrowseDlg" Order="2" />
+        </Control>
+
+        <Control Id="PortLabel" Type="Text" X="20" Y="94" Width="40" Height="12" Text="&amp;Port:" />
+        <Control Id="Port" Type="Edit" X="60" Y="91" Width="44" Height="18" Property="PORT" Integer="yes" />
+        <Control Id="PortHint" Type="Text" X="112" Y="94" Width="238" Height="12" NoPrefix="yes"
+                 Text="7400, unless another program already uses it." />
+
+        <Control Id="Remote" Type="CheckBox" X="20" Y="120" Width="330" Height="18" Property="REMOTEACCESS" CheckBoxValue="1"
+                 Text="&amp;Let other computers connect to this server" />
+        <Control Id="RemoteHint" Type="Text" X="36" Y="139" Width="314" Height="48" NoPrefix="yes"
+                 Text="Uses HTTPS with a certificate made for this computer (browsers warn about it until you trust it or install your own) and opens the port in Windows Firewall. Leave it off to use the server only from this computer." />
+        <Control Id="Later" Type="Text" X="20" Y="196" Width="330" Height="30" NoPrefix="yes"
+                 Text="Next, the console asks you to create the first administrator. Backups, S3 copies and replication are set in server.toml in the data folder." />
+
+        <Control Id="Back" Type="PushButton" X="180" Y="243" Width="56" Height="17" Text="!(loc.WixUIBack)">
+          <Publish Event="NewDialog" Value="InstallDirDlg" />
+        </Control>
+        <Control Id="Next" Type="PushButton" X="236" Y="243" Width="56" Height="17" Default="yes" Text="!(loc.WixUINext)">
+          <Publish Event="SpawnDialog" Value="BadPortDlg" Order="1" Condition="NOT (PORT &gt;= 1 AND PORT &lt;= 65535)" />
+          <Publish Event="SetTargetPath" Value="DATAFOLDER" Order="2" Condition="PORT &gt;= 1 AND PORT &lt;= 65535" />
+          <Publish Event="NewDialog" Value="VerifyReadyDlg" Order="3" Condition="PORT &gt;= 1 AND PORT &lt;= 65535" />
+        </Control>
+        <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17" Cancel="yes" Text="!(loc.WixUICancel)">
+          <Publish Event="SpawnDialog" Value="CancelDlg" />
+        </Control>
+      </Dialog>
+
+      <Dialog Id="BadPortDlg" Width="260" Height="85" Title="[ProductName] Setup" NoMinimize="yes">
+        <Control Id="Text" Type="Text" X="20" Y="15" Width="220" Height="30" NoPrefix="yes"
+                 Text="The port must be a number from 1 to 65535." />
+        <Control Id="OK" Type="PushButton" X="102" Y="57" Width="56" Height="17" Default="yes" Cancel="yes" Text="!(loc.WixUIOK)">
+          <Publish Event="EndDialog" Value="Return" />
+        </Control>
+      </Dialog>
+    </UI>
+  </Fragment>
+</Wix>
