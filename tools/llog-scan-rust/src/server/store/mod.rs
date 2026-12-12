@@ -2111,8 +2111,30 @@ fn lock_store(dir: &Path) -> Result<File> {
     }
     let lock = options.open(dir.join("LOCK"))?;
     #[cfg(unix)]
-    lock.try_lock().map_err(io::Error::from)?;
+    try_lock_settled(&lock)?;
     Ok(lock)
+}
+
+/// How long a store lock that looks held is tried again before the store is reported in use.
+#[cfg(unix)]
+const LOCK_SETTLE: Duration = Duration::from_secs(2);
+
+/// Locks `file`, waiting [`LOCK_SETTLE`] for a lock that only a starting child process holds. The descriptor is
+/// close-on-exec, but a child spawned by another thread of this process has a copy of every descriptor until its
+/// program is loaded (milliseconds on macOS), and that copy keeps a `flock` the store dropped a moment ago held.
+/// A writer that really holds the store keeps it longer and is still reported as `WouldBlock`.
+#[cfg(unix)]
+fn try_lock_settled(file: &File) -> io::Result<()> {
+    let deadline = std::time::Instant::now() + LOCK_SETTLE;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(()),
+            Err(fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
 }
 
 fn load_store_id(dir: &Path) -> Result<String> {
@@ -2162,4 +2184,66 @@ fn segment_id(path: &Path) -> Option<u64> {
         .strip_suffix(".llog")?
         .parse()
         .ok()
+}
+
+#[cfg(all(test, unix))]
+mod lock_tests {
+    use super::*;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    /// Children spawned by another thread hold copies of every descriptor until their program loads: locking,
+    /// unlocking and locking a store again meanwhile must not report it in use.
+    #[test]
+    fn a_store_lock_survives_children_spawned_meanwhile() {
+        let dir = std::env::temp_dir().join(format!("latticelog-lockspawn-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let spawners: Vec<_> = (0..2)
+            .map(|_| {
+                let stop = Arc::clone(&stop);
+                std::thread::spawn(move || {
+                    // This test binary, asked for a test that does not exist: a large program that exits at once.
+                    let exe = std::env::current_exe().unwrap();
+                    while !stop.load(Ordering::Relaxed) {
+                        let _ = std::process::Command::new(&exe)
+                            .args(["--exact", "no-such-test"])
+                            .stdout(std::process::Stdio::null())
+                            .stderr(std::process::Stdio::null())
+                            .status();
+                    }
+                })
+            })
+            .collect();
+        let started = std::time::Instant::now();
+        let mut result = Ok(());
+        while result.is_ok() && started.elapsed() < Duration::from_secs(3) {
+            result = lock_store(&dir).and_then(|first| {
+                drop(first);
+                lock_store(&dir).map(drop)
+            });
+        }
+        stop.store(true, Ordering::Relaxed);
+        for spawner in spawners {
+            spawner.join().unwrap();
+        }
+        let _ = fs::remove_dir_all(&dir);
+        result.unwrap();
+    }
+
+    /// A lock another open file really holds is still refused, after the settle time.
+    #[test]
+    fn a_held_store_lock_is_still_refused() {
+        let dir = std::env::temp_dir().join(format!("latticelog-lockheld-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let held = lock_store(&dir).unwrap();
+        let started = std::time::Instant::now();
+        let error = lock_store(&dir).unwrap_err();
+        assert!(started.elapsed() >= LOCK_SETTLE, "{error}");
+        drop(held);
+        lock_store(&dir).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
