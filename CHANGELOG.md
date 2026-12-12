@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- `latticelog update` (and `setup` run again) no longer registers the service again when the registration it would
+  write is already in place: on Windows it skips `schtasks /Create` for an unchanged task. Re-creating a logon task
+  right after replacing the executable made Microsoft Defender remove `latticelog.exe` as
+  `Behavior:Win32/Persistence.A!ml` (a false positive) on 0.3.0-alpha.6.
+
 ## 0.3.0-alpha.6 — 2026-12-12
 
 ### Windows installer for the server
