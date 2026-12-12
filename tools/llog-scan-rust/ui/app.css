@@ -663,23 +663,3 @@ button.danger { color: var(--error); border-color: color-mix(in srgb, var(--erro
 button.danger:hover:not(:disabled) { background: var(--error-bg); border-color: var(--error); }
 button:disabled { opacity: .5; cursor: not-allowed; }
 .adm-secret { display: block; padding: 10px 12px; font-size: 13px; overflow-wrap: anywhere; user-select: all; }
-/* Remote access (service console, this machine only) */
-.access-view { display: grid; gap: 16px; max-width: 980px; }
-.access-card { padding: 18px 20px; display: grid; gap: 10px; }
-.access-card h2 { margin: 0; font-size: 16px; }
-.access-card h3 { margin: 8px 0 0; font-size: 13px; }
-.access-card p { margin: 0; }
-.access-card table.plain { width: 100%; }
-.access-card td.num { text-align: right; }
-.access-state { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.access-state .pill.ok { background: color-mix(in srgb, var(--ok, #1f9d55) 18%, transparent); color: var(--ok, #1f9d55); }
-.inline-form, .row-start { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-.inline-form input:not([type=file]) { flex: 1 1 220px; min-width: 0; }
-.snippet { display: flex; gap: 8px; align-items: flex-start; }
-.snippet pre { flex: 1; margin: 0; padding: 10px 12px; overflow-x: auto; background: var(--surface-2); border: 1px solid var(--line); border-radius: 8px; font-size: 12px; white-space: pre-wrap; word-break: break-all; }
-.secret-box { display: grid; gap: 8px; padding: 12px; border: 1px solid var(--accent-line); background: var(--accent-soft); border-radius: 10px; }
-.facts { display: grid; grid-template-columns: max-content 1fr; gap: 6px 14px; margin: 0; font-size: 13px; }
-.facts dt { color: var(--muted); }
-.facts dd { margin: 0; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-code.wrap { word-break: break-all; }
-.plain-list { margin: 0; padding-left: 18px; display: grid; gap: 4px; font-size: 13px; }
