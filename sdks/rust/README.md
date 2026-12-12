@@ -10,15 +10,15 @@ thread assigns sequences, resolves contexts and appends whole batches with one `
 
 ```toml
 [dependencies]
-latticelog = { git = "https://github.com/lreyesm1999/LatticeLog", tag = "v0.3.0-alpha.1" }  # tracing + log bridges (default)
-# latticelog = { git = "https://github.com/lreyesm1999/LatticeLog", tag = "v0.3.0-alpha.1", features = ["server"] }  # + shipping over HTTP
-# latticelog = { git = "https://github.com/lreyesm1999/LatticeLog", tag = "v0.3.0-alpha.1", features = ["tls"] }     # + HTTPS endpoints (rustls)
+latticelog = "0.1.0-alpha.1"                                    # tracing + log bridges (default)
+# latticelog = { version = "0.1.0-alpha.1", features = ["server"] }  # + shipping over HTTP
+# latticelog = { version = "0.1.0-alpha.1", features = ["tls"] }     # + HTTPS endpoints (rustls)
 # With `tls`, LATTICELOG_CA_FILE=<cert.pem> trusts that certificate instead of the bundled roots (a self-signed server).
 ```
 
-Not on crates.io yet (see `ROADMAP.md`): depend on a release tag, as above, or on `path = "sdks/rust"` inside this
-repository. Cargo finds the package in the repository by its name. The API has not changed
-since 0.1.0-alpha.9.
+On crates.io as `latticelog` (`cargo add latticelog@0.1.0-alpha.1`; a pre-release is only chosen when named). To follow
+this repository instead, depend on a tag (`git = "https://github.com/lreyesm1999/LatticeLog", tag = "v0.3.0-alpha.7"`)
+or on `path = "sdks/rust"`: Cargo finds the package in the repository by its name.
 
 ## Local mode: one folder per service, found by name
 
