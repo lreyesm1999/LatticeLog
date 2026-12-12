@@ -41,9 +41,11 @@ jobs:
           remote=git@github.com:lreyesm1999/latticelog-php.git
           if [ "$GITHUB_REF_TYPE" = tag ]; then
             version="${GITHUB_REF_NAME#php-}"
+            # This repository has its own tags v0.1.0-alpha.2..12 (old product releases): the mirror's tag is made
+            # under another local name and pushed as refs/tags/$version.
             git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
-              tag -a "$version" php-split -m "latticelog/latticelog $version (from $GITHUB_SHA)"
-            git push "$remote" "refs/tags/$version"
+              tag -a "mirror/$version" php-split -m "latticelog/latticelog $version (from $GITHUB_SHA)"
+            git push "$remote" "refs/tags/mirror/$version:refs/tags/$version"
           else
             git push "$remote" php-split:refs/heads/main
           fi
