@@ -16,7 +16,7 @@ use tokio::task::spawn_blocking;
 
 use super::auth::ADMIN;
 use super::{ApiError, ApiResult, Server, datakeys};
-use crate::Compression;
+use flate2::Compression;
 
 #[derive(Deserialize)]
 pub struct NamespaceQuery {

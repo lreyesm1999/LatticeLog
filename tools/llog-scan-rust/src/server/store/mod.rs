@@ -1281,10 +1281,6 @@ impl Store {
         Ok(())
     }
 
-    pub fn encrypted(&self) -> bool {
-        self.sealer.is_some()
-    }
-
     pub fn append(
         &mut self,
         batch: &wire::Batch,
@@ -2058,11 +2054,6 @@ fn load_store_id(dir: &Path) -> Result<String> {
     fs::rename(temporary, path)?;
     sync_dir(dir)?;
     Ok(id)
-}
-
-/// The store identifier in `<dir>/STORE.json`.
-pub fn store_id(dir: &Path) -> Result<String> {
-    read_store_id(&dir.join("STORE.json"))
 }
 
 fn read_store_id(path: &Path) -> Result<String> {

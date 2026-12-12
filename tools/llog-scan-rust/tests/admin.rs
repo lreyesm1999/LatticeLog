@@ -3796,3 +3796,163 @@ fn a_size_cap_never_removes_records_a_rule_keeps() {
     assert!(size(&server) <= 1024 * 1024 + 64 * 1024, "{result}");
     assert_eq!(server.orders("capped", "level >= ERROR").len(), 20, "{result}");
 }
+
+/// Every file under `dir` (recursively) that contains `needle`.
+#[cfg(feature = "encryption")]
+fn files_containing(dir: &Path, needle: &[u8]) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            found.extend(files_containing(&path, needle));
+        } else if fs::read(&path).is_ok_and(|data| data.windows(needle.len()).any(|window| window == needle)) {
+            found.push(path);
+        }
+    }
+    found
+}
+
+#[cfg(feature = "encryption")]
+fn security(server: &Server, ns: &str) -> Value {
+    let status = server.ok("GET", "/v1/admin/security", None);
+    status["namespaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["namespace"] == ns)
+        .unwrap_or_else(|| panic!("{status}"))
+        .clone()
+}
+
+#[cfg(feature = "encryption")]
+#[test]
+fn live_data_is_encrypted_rotated_migrated_and_restored() {
+    use std::ffi::OsStr;
+    let dir = Dir::new("live-encryption");
+    let key = dir.0.join("kek.key");
+    let (ok, created, _) = server_command(&[OsStr::new("keygen"), key.as_os_str()]);
+    assert!(ok, "{created}");
+    let with_key = [OsStr::new("--encryption-key-file"), key.as_os_str()];
+    let encrypting = [with_key[0], with_key[1], OsStr::new("--encrypt-data")];
+    let store = dir.0.join("data/ns/shop");
+    let marker = b"order.placed";
+
+    // Records written by a server that does not encrypt stay plaintext: the migration below has work to do.
+    let server = Server::start_with(&dir.0, &with_key);
+    assert_eq!(server.ingest(ROOT, "shop", 1, 1, 100).0, 200);
+    server.stop();
+    assert!(!files_containing(&store, marker).is_empty(), "plaintext segments to start from");
+
+    let server = Server::start_with(&dir.0, &encrypting);
+    assert_eq!(server.ingest(ROOT, "shop", 1, 101, 100).0, 200);
+    let status = security(&server, "shop");
+    assert_eq!(status["encrypted"], true, "{status}");
+    let first_key = status["data_keys"]["active"].as_str().unwrap().to_owned();
+    assert_eq!(status["segments"]["plaintext"], 1, "{status}");
+    assert!(!fs::read_to_string(store.join("KEYS.json")).unwrap().contains("\"key\""));
+    let reference = server.ok("GET", "/v1/search?ns=shop&limit=1&where=body%20CONTAINS%20%27order%20150%20%27", None)
+        ["events"][0]["ref"]
+        .clone();
+
+    // Migration rewrites the plaintext segment under the data key, keeping sequence numbers.
+    let dry = server.ok("POST", "/v1/admin/keys/migrate?ns=shop&dry_run=true", None);
+    assert_eq!(dry["segments_pending"], 1, "{dry}");
+    let migrated = server.ok("POST", "/v1/admin/keys/migrate?ns=shop", None);
+    assert_eq!(migrated["segments_rewritten"], 1, "{migrated}");
+    server.stop();
+    assert_eq!(
+        files_containing(&store, marker),
+        Vec::<PathBuf>::new(),
+        "no record text is left in the clear"
+    );
+
+    // A restart reads everything back; the event reference still resolves.
+    let server = Server::start_with(&dir.0, &encrypting);
+    assert_eq!(server.orders("shop", "TRUE").len(), 200);
+    let (status, event) = server.call(
+        "GET",
+        &format!("/v1/events/{}?ns=shop", reference.as_str().unwrap().replace('/', "%2F").replace(':', "%3A")),
+        ROOT,
+        None,
+    );
+    assert_eq!(status, 200, "{event}");
+
+    // Rotation: new segments use the new key, old ones keep opening; migration moves them over.
+    let rotated = server.ok("POST", "/v1/admin/keys/rotate?ns=shop", None);
+    let second_key = rotated["active"].as_str().unwrap().to_owned();
+    assert_ne!(second_key, first_key);
+    assert_eq!(server.ingest(ROOT, "shop", 1, 201, 50).0, 200);
+    assert_eq!(server.orders("shop", "TRUE").len(), 250);
+    let status = security(&server, "shop");
+    assert!(status["segments"]["to_migrate"].as_u64().unwrap() > 0, "{status}");
+    server.ok("POST", "/v1/admin/keys/migrate?ns=shop", None);
+    let status = security(&server, "shop");
+    assert_eq!(status["segments"]["to_migrate"], 0, "{status}");
+    assert_eq!(server.orders("shop", "TRUE").len(), 250);
+
+    // Rewrapping under a rotated key-encryption key changes KEYS.json, not the records.
+    let (ok, rotated_kek, _) =
+        server_command(&[OsStr::new("keygen"), key.as_os_str(), OsStr::new("--rotate")]);
+    assert!(ok, "{rotated_kek}");
+    server.stop();
+    let server = Server::start_with(&dir.0, &encrypting);
+    let rewrapped = server.ok("POST", "/v1/admin/keys/rewrap", None);
+    assert_eq!(rewrapped["rewrapped"]["shop"], 2, "{rewrapped}");
+    assert_eq!(server.orders("shop", "TRUE").len(), 250);
+
+    // Backups carry the wrapped data keys; restores read the encrypted segments.
+    let job = server.ok("POST", "/v1/admin/jobs", Some(json!({"kind": "backup", "namespace": "shop"})));
+    let run = server.run_job(job["id"].as_str().unwrap());
+    assert_eq!(run["state"], "succeeded", "{run}");
+    let name = run["result"]["namespaces"][0]["backup"].as_str().unwrap().to_owned();
+    let backup = dir.0.join("backups/shop").join(&name);
+    assert!(backup.join("KEYS.json").is_file());
+    let restored = server.ok(
+        "POST",
+        &format!("/v1/admin/namespace/restore?ns=shop-copy&from=shop&backup={name}&confirm=shop-copy"),
+        None,
+    );
+    assert_eq!(restored["records"], 250, "{restored}");
+    assert_eq!(server.orders("shop-copy", "TRUE").len(), 250);
+    server.stop();
+    let (ok, offline, _) = server_command(&[
+        OsStr::new("verify-backup"),
+        backup.as_os_str(),
+        OsStr::new("--key-file"),
+        key.as_os_str(),
+    ]);
+    assert!(ok && offline["records"] == 250, "{offline}");
+    let (ok, offline, _) = server_command(&[OsStr::new("verify-backup"), backup.as_os_str()]);
+    assert!(!ok, "without the key the segments cannot be read: {offline}");
+
+    // Without the key provider an encrypted namespace is unavailable, with a clear error, not empty.
+    let server = Server::start(&dir.0);
+    let (status, refused) = server.call("GET", "/v1/search?ns=shop&limit=1", ROOT, None);
+    assert_eq!(status, 503, "{refused}");
+    assert_eq!(refused["error"], "keys_unavailable", "{refused}");
+    server.stop();
+    // The same with a different key-encryption key.
+    let other = dir.0.join("other.key");
+    assert!(server_command(&[OsStr::new("keygen"), other.as_os_str()]).0);
+    let server = Server::start_with(&dir.0, &[OsStr::new("--encryption-key-file"), other.as_os_str()]);
+    let (status, refused) = server.call("GET", "/v1/search?ns=shop&limit=1", ROOT, None);
+    assert_eq!(status, 503, "{refused}");
+    server.stop();
+
+    // A reader without data keys (the local CLI) reports the segments as encrypted instead of reading garbage.
+    let output = Command::new(env!("CARGO_BIN_EXE_latticelog"))
+        .args([OsStr::new("verify"), store.as_os_str()])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(!output.status.success(), "{text}");
+    assert!(text.contains("encrypted"), "{text}");
+
+    // Turning encryption off and migrating writes plaintext again.
+    let server = Server::start_with(&dir.0, &with_key);
+    let back = server.ok("POST", "/v1/admin/keys/migrate?ns=shop", None);
+    assert_eq!(back["target"], "plaintext", "{back}");
+    assert_eq!(security(&server, "shop")["segments"]["by_key"], json!({}));
+    assert_eq!(server.orders("shop", "TRUE").len(), 250);
+    server.stop();
+}

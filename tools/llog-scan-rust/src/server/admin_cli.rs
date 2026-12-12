@@ -23,6 +23,8 @@ pub const USAGE: &str = "usage: latticelog-server admin <command> [--server <url
   backups list <ns> | create <ns> | verify <ns> <backup> [--remote [--deep]]
           restore <ns> <backup> --confirm <ns> [--from <ns>] [--remote] [--allow-plaintext]
   retention <ns> [--dry-run] | retention history <ns> [--limit N]
+  security   (encryption of live data: provider, data keys, segments per key)
+  keys rotate <ns> | rewrap | migrate <ns> [--dry-run]
   ha status | promote --confirm promote   (promote: this replica becomes the primary; the old one is refused)
   settings show | set [--require-explicit true|false] [--default-retention-age 30d] [--default-retention-mb n]
                       [--clear-default-retention] [--min-free-mb n] [--trash-days n] [--max-concurrent-jobs n]
@@ -477,6 +479,15 @@ pub fn run(items: impl Iterator<Item = String>) -> io::Result<()> {
                 None,
             )?
         }
+        ("security", _) => client.call("GET", "/v1/admin/security", &[], None)?,
+        ("keys", "rotate") => client.call("POST", "/v1/admin/keys/rotate", &[("ns", ns(2)?)], None)?,
+        ("keys", "rewrap") => client.call("POST", "/v1/admin/keys/rewrap", &[], None)?,
+        ("keys", "migrate") => client.call(
+            "POST",
+            "/v1/admin/keys/migrate",
+            &[("ns", ns(2)?), ("dry_run", if args.has("dry-run") { "true" } else { "false" })],
+            None,
+        )?,
         ("retention", "history") => client.call(
             "GET",
             "/v1/admin/retention/history",

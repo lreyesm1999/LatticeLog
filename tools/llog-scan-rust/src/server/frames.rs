@@ -33,10 +33,6 @@ pub fn register(id: [u8; 8], key: [u8; 32]) {
     crate::install_frame_opener(open_frame);
 }
 
-pub fn registered(id: &[u8; 8]) -> bool {
-    keys().read().expect("data keys").contains_key(id)
-}
-
 fn key(id: &[u8]) -> io::Result<[u8; 32]> {
     let id: [u8; 8] = id.try_into().map_err(|_| invalid("sealed data too short"))?;
     keys()
