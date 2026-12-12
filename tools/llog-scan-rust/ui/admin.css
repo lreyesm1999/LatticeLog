@@ -183,7 +183,7 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, a:focus-visib
 .adm-confirm .res { display: flex; gap: 8px; align-items: center; }
 .adm-confirm .impact { margin: 4px 0 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; }
 .adm-secret { display: block; padding: 10px 12px; font-size: 13px; overflow-wrap: anywhere; user-select: all; }
-.adm-tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--line); overflow-x: auto; }
+.adm-tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--line); overflow-x: auto; overflow-y: hidden; } /* the tabs overlap the line by 1 px: no vertical scroll bar for it */
 .adm-tabs button { border: 0; border-radius: 0; box-shadow: none; background: transparent; padding: 8px 12px; color: var(--adm-muted); border-bottom: 2px solid transparent; margin-bottom: -1px; white-space: nowrap; }
 .adm-tabs button[aria-selected="true"] { color: var(--fg); border-bottom-color: var(--accent); font-weight: 600; }
 
@@ -340,3 +340,25 @@ button[aria-disabled="true"] { opacity: .5; cursor: not-allowed; }
 @media (prefers-reduced-motion: no-preference) { .adm-more[open] p, .adm-fold[open] .adm-fold-body { animation: adm-in .12s ease-out; } }
 @keyframes adm-in { from { opacity: 0; } to { opacity: 1; } }
 .adm-grid-table td.nowrap { white-space: nowrap; }
+
+/* ---------------------------------------------------------------- remote access (service console, app.js) */
+/* One narrow column: a short header, then one tab at a time. */
+.access-view { font-size: var(--adm-fs); }
+.access-view > .adm-page { max-width: 880px; margin: 0 auto; }
+/* Long values (the fingerprint, URLs) wrap instead of widening the page. */
+.access-view .adm-page > *, .access-view .adm-tabpanel > * { min-width: 0; }
+.access-tab { display: flex; flex-direction: column; gap: 12px; padding-top: 4px; }
+.access-tab > p { margin: 0; }
+.access-add { display: flex; align-items: flex-start; gap: 8px 12px; flex-wrap: wrap; }
+.access-add .adm-field { flex: 1 1 260px; }
+/* The button lines up with the input, below the field's label (12 px text, 4 px gap). */
+.access-add > div:last-child { padding-top: 22px; }
+.access-view .adm-empty { padding: 14px; }
+.access-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.access-fp { word-break: break-all; white-space: normal; }
+.access-file { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0; }
+.access-file > span { overflow-wrap: anywhere; }
+.access-urls { display: flex; flex-direction: column; gap: 4px; }
+.access-url { display: flex; align-items: center; gap: 6px; }
+.access-snippet { display: flex; gap: 8px; align-items: flex-start; margin-top: 8px; }
+.access-snippet .adm-pre { flex: 1; min-width: 0; padding: 10px 12px; background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--adm-radius); white-space: pre-wrap; word-break: break-all; }

@@ -51,7 +51,6 @@ test("an error search finds only errors, and an event opens with its fields", as
 });
 
 test("Access allows an address and creates a key that is shown once, then both are taken back", async ({ page }) => {
-  page.on("dialog", (dialog) => dialog.accept());
   await page.goto(state.url);
   await page.locator("#tabs").getByRole("button", { name: "Access" }).click();
   const view = page.locator("#view-access");
@@ -59,20 +58,27 @@ test("Access allows an address and creates a key that is shown once, then both a
 
   await page.locator("#allow-input").fill("192.0.2.0/24");
   await view.getByRole("button", { name: "Allow" }).click();
-  await expect(view.locator("code", { hasText: "192.0.2.0/24" })).toBeVisible();
+  await expect(view.locator("td", { hasText: "192.0.2.0/24" })).toBeVisible();
   await expect(view).toContainText("Other machines on the allowlist can connect");
 
+  // The new key is shown once, in a dialog, like the server's tokens.
+  await view.getByRole("tab", { name: /^Keys/ }).click();
   await page.locator("#key-name").fill("console-test");
   await view.getByRole("button", { name: "Create key" }).click();
-  const secret = view.locator(".secret-box pre");
-  await expect(secret).toHaveText(/^llk_[0-9a-f]{64}$/);
-  await view.getByRole("button", { name: "Done, I stored it" }).click();
-  await expect(view.locator(".secret-box")).toHaveCount(0);
+  const shown = page.getByRole("dialog");
+  await expect(shown.locator(".adm-secret")).toHaveText(/^llk_[0-9a-f]{64}$/);
+  await shown.locator("button.primary", { hasText: "Close" }).click(); // the dialog also has an X named Close
+  await expect(page.getByRole("dialog")).toHaveCount(0);
   const row = view.locator("tr", { hasText: "console-test" });
   await expect(row).toContainText("never");
 
+  // Revoking asks first, with what it does.
   await row.getByRole("button", { name: "Revoke" }).click();
-  await expect(view).toContainText("No keys yet.");
+  const confirm = page.getByRole("dialog");
+  await expect(confirm).toContainText("Whoever uses it loses access at once.");
+  await confirm.getByRole("button", { name: "Revoke" }).click();
+  await expect(view).toContainText("No keys yet");
+  await view.getByRole("tab", { name: /^Addresses/ }).click();
   await view.locator("tr", { hasText: "192.0.2.0/24" }).getByRole("button", { name: "Remove" }).click();
   await expect(view).toContainText("Only this machine can connect");
 });
@@ -80,14 +86,19 @@ test("Access allows an address and creates a key that is shown once, then both a
 test.describe("in Spanish", () => {
   test.use({ locale: "es-ES" });
 
-  test("Access is shown in Spanish, its copy buttons included", async ({ page }) => {
+  test("Access is shown in Spanish, its file picker included", async ({ page }) => {
     await page.goto(state.url);
     await page.locator("#tabs").getByRole("button", { name: "Acceso" }).click();
     const view = page.locator("#view-access");
     await expect(view).toContainText("Solo esta máquina puede conectarse");
-    await expect(view.getByRole("heading", { name: "Claves de acceso" })).toBeVisible();
+    await expect(view.getByRole("button", { name: "Permitir" })).toBeVisible();
+    await view.getByRole("tab", { name: /^Claves/ }).click();
     await expect(view.getByRole("button", { name: "Crear clave" })).toBeVisible();
-    await expect(view.getByRole("button", { name: "Copiar" }).first()).toBeVisible();
+    await view.getByRole("tab", { name: /^Certificado/ }).click();
+    await expect(view.getByRole("button", { name: "Copiar la huella" })).toBeVisible();
+    await view.getByText("Usar tu propio certificado (PFX)").click();
+    await expect(view.getByRole("button", { name: "Elegir fichero…" })).toBeVisible();
+    await expect(view).toContainText("Ningún fichero elegido");
     await expect(view).not.toContainText("Only this machine can connect");
   });
 });
