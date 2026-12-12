@@ -4303,6 +4303,45 @@ fn segments_move_to_object_storage_stay_queryable_and_survive_interruptions() {
         after["stats"]
     );
     server.stop();
+
+    // A crash during a recall, after the download was renamed into place and before the catalog swap: at the
+    // restart the local file wins, the stub goes, and nothing is lost or counted twice.
+    let other = cold[1]["segment"].as_u64().unwrap();
+    let server = start(&[("LATTICELOG_TIER_CRASH", "recalled".to_owned())]);
+    let answer = http(
+        &server.address,
+        "POST",
+        &format!("/v1/admin/tiers/recall?ns={ns}&segment={other}"),
+        ROOT,
+        "application/json",
+        b"",
+        &[],
+    );
+    assert!(
+        answer.as_ref().is_none_or(|(status, _)| *status != 200),
+        "recalled: the server should have stopped"
+    );
+    server.kill();
+    let server = start(&[]);
+    assert_eq!(server.orders(ns, "TRUE"), without_five, "after a crash during a recall");
+    let tiers = server.ok("GET", &format!("/v1/admin/tiers?ns={ns}"), None);
+    assert_eq!(tiers["totals"]["cold"]["segments"].as_u64().unwrap_or(0), 0, "{tiers}");
+    // The recalled segment is local and its stub is gone; the one warm segment (the erasure's output, moved by the
+    // run above) keeps its stub.
+    assert!(store.join(format!("segments/seg-{other:010}.llog")).is_file());
+    assert!(!store.join(format!("segments/seg-{other:010}.remote")).exists());
+    assert_eq!(segment_files(&store).1, 1, "{tiers}");
+    let all_read = server.ok("GET", &format!("/v1/search?ns={ns}&limit=100"), None);
+    assert_eq!(
+        (
+            all_read["stats"]["cold_segments_skipped"].as_u64(),
+            all_read["events"].as_array().map(Vec::len)
+        ),
+        (Some(0), Some(39)),
+        "{}",
+        all_read["stats"]
+    );
+    server.stop();
 }
 
 // ---------------------------------------------------------------------------------------------------------------
