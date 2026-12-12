@@ -10,6 +10,8 @@
   `docs/operations/publishing-sdks.md`.
 - The packages now carry the MIT license file and links to the repository; the READMEs show the registry installs
   (`pip install --pre latticelog`, `npm install latticelog@alpha`, `latticelog = "0.1.0-alpha.1"`).
+- PHP SDK `latticelog/latticelog` v0.1.0-alpha.2 on Packagist: the package now includes the MIT license file. No code
+  change since v0.1.0-alpha.1.
 
 ## 0.3.0-alpha.7 — 2026-12-12
 
