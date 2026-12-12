@@ -94,12 +94,13 @@ impl Server {
         let auth = token
             .map(|t| format!("Authorization: Bearer {t}\r\n"))
             .unwrap_or_default();
-        write!(
-            stream,
+        // One write: `write!` sends each piece on its own, and a server that answers (401) once it has the headers
+        // closes with the body's late bytes unread, which resets the connection before the answer is read.
+        let request = format!(
             "{method} {path} HTTP/1.1\r\nHost: test\r\nConnection: close\r\n{auth}Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
             body.len()
-        )
-        .unwrap();
+        );
+        stream.write_all(request.as_bytes()).unwrap();
         let mut response = String::new();
         stream.read_to_string(&mut response).unwrap();
         let status: u16 = response.split(' ').nth(1).unwrap().parse().unwrap();

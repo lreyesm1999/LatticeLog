@@ -36,6 +36,18 @@ impl Drop for Dir {
     }
 }
 
+/// Held while a test writes a store in this process and while one spawns a child. A child process starts with a
+/// copy of every open descriptor, closed only once its program is loaded (macOS takes milliseconds there), and a
+/// copy of the store's LOCK keeps its lock: opening the store again at that moment fails with "operation would
+/// block". Tests run in parallel threads, so a spawn must not overlap a store being written.
+static SPAWN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn spawn_lock() -> std::sync::MutexGuard<'static, ()> {
+    SPAWN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 fn trace(n: u64) -> String {
     format!("{:032x}", 0xfeed_0000 + n)
 }
@@ -44,6 +56,7 @@ fn trace(n: u64) -> String {
 /// 4,096 is a block of its own, so the traces of different blocks differ.
 fn store(count: u64) -> Dir {
     let dir = Dir::new();
+    let _no_spawn = spawn_lock();
     llog_scan::server::local::initialize(&dir.0).unwrap();
     let mut input =
         String::from("{\"type\":\"header\",\"format\":\"latticelog.jsonl\",\"version\":1}\n");
@@ -148,6 +161,7 @@ impl Mcp {
 
     /// Each call's result, in order.
     fn run(self, store: &Path) -> Vec<Value> {
+        let spawning = spawn_lock();
         let mut child = Command::new(env!("CARGO_BIN_EXE_latticelog"))
             .arg("mcp")
             .arg(store)
@@ -157,6 +171,7 @@ impl Mcp {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
+        drop(spawning);
         let mut input = child.stdin.take().unwrap();
         for request in &self.requests {
             writeln!(input, "{request}").unwrap();
