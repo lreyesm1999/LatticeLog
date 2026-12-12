@@ -671,7 +671,7 @@ fn archive_local(
         let target = dir.join("segments").join(name);
         if !target.exists() {
             let staging = dir.join(format!(".{}.partial", name.to_string_lossy()));
-            fs::copy(&segment.path, &staging)?;
+            fs::copy(&*segment.local_copy()?, &staging)?;
             sync_file(&staging)?;
             fs::rename(&staging, &target)?;
             store::sync_dir(&dir.join("segments"))?;
@@ -720,20 +720,21 @@ fn archive_encrypted(
             .expect("segment file name")
             .to_string_lossy()
             .into_owned();
-        let (_, records, issues) = store::verify_file(&segment.path);
+        let local = segment.local_copy()?;
+        let (_, records, issues) = store::verify_file(&local);
         if !issues.is_empty() || records != segment.records() {
             return Err(std::io::Error::other(format!(
                 "segment {name} did not verify before archiving"
             )));
         }
-        let plain = store::sha256_file(&segment.path)?;
+        let plain = store::sha256_file(&local)?;
         let target = dir
             .join("segments")
             .join(format!("{name}{}", crypt::SUFFIX));
         if !target.exists() {
             let staging = dir.join(format!(".{name}.partial"));
             let _ = fs::remove_file(&staging);
-            keys.encrypt_file(&segment.path, &staging)?;
+            keys.encrypt_file(&local, &staging)?;
             fs::rename(&staging, &target)?;
             store::sync_dir(&dir.join("segments"))?;
         }

@@ -29,12 +29,20 @@ fn segment_states(namespace: &super::Namespace) -> (u64, BTreeMap<String, u64>) 
     let snapshot = namespace.snapshot();
     let (mut plaintext, mut by_key) = (0, BTreeMap::new());
     for segment in &snapshot.segments {
-        match datakeys::segment_key(&segment.path) {
+        match key_of(segment) {
             Some(id) => *by_key.entry(id).or_insert(0u64) += 1,
             None => plaintext += 1,
         }
     }
     (plaintext, by_key)
+}
+
+/// The data key of a segment's frames, `None` when it is plaintext (a remote segment's stub records it).
+fn key_of(segment: &super::store::Segment) -> Option<String> {
+    match &segment.remote {
+        Some(remote) => remote.key_id.clone(),
+        None => datakeys::segment_key(&segment.path),
+    }
 }
 
 /// The key ID new segments of a namespace are written under, `None` when they are plaintext.
@@ -176,7 +184,7 @@ pub async fn migrate(
             .snapshot()
             .segments
             .iter()
-            .filter(|segment| segment.sealed && datakeys::segment_key(&segment.path) != current)
+            .filter(|segment| segment.sealed && key_of(segment) != current)
             .cloned()
             .collect();
         let (mut rewritten, mut bytes) = (0u64, 0u64);

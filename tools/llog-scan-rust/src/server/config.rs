@@ -44,6 +44,12 @@ pub struct FileConfig {
     /// from `VAULT_ADDR` and `VAULT_TOKEN`) or `aws-kms://<key id or ARN>` (region and credentials as for S3).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kms: Option<String>,
+    /// `s3://bucket/prefix` for warm and cold segments (ADR-0016); endpoint and credentials as for `remote_backup`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tier_storage: Option<String>,
+    /// Megabytes of remote blocks cached on local disk (default 1024).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tier_cache_mb: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote_backup: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

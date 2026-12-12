@@ -14,6 +14,7 @@ pub const USAGE: &str = "usage: latticelog-server admin <command> [--server <url
                --archive --legal-hold --no-legal-hold --clear-retention
                --retention-rules '[{\"where\":\"level <= DEBUG\",\"max_age\":\"7d\"},{\"where\":\"level >= ERROR\",\"keep\":true}]'
                --hold \"<filter>\" [--hold-reason <text>] | --unhold <hold id>
+               --warm-after 7d [--cold-after 90d] [--cold-class GLACIER] | --clear-tiering
   tokens list | create --scopes read,ingest --namespaces a/b,c [--producers p1,p2] [--rate n] [--expires-in 90d]
          [--description <text>] | revoke <id> | rotate <id> [--grace 1h]
   jobs list | runs [--job <id>] [--limit N] | run <id> | cancel <id> | enable <id> | disable <id> | delete <id>
@@ -23,6 +24,7 @@ pub const USAGE: &str = "usage: latticelog-server admin <command> [--server <url
   backups list <ns> | create <ns> | verify <ns> <backup> [--remote [--deep]]
           restore <ns> <backup> --confirm <ns> [--from <ns>] [--remote] [--allow-plaintext]
   retention <ns> [--dry-run] | retention history <ns> [--limit N]
+  tiers <ns> | tiers run <ns> [--dry-run] | tiers recall <ns> <segment id>   (storage tiers, --tier-storage)
   security   (encryption of live data: provider, data keys, segments per key)
   keys rotate <ns> | rewrap | migrate <ns> [--dry-run]
   ha status | promote --confirm promote   (promote: this replica becomes the primary; the old one is refused)
@@ -37,6 +39,7 @@ const FLAGS: &[&str] = &[
     "legal-hold",
     "no-legal-hold",
     "clear-retention",
+    "clear-tiering",
     "dry-run",
     "disabled",
     "clear-default-retention",
@@ -248,6 +251,19 @@ fn namespace_body(args: &Args) -> io::Result<Value> {
     }
     if let Some(id) = args.get("unhold") {
         body.insert("remove_hold".into(), json!(id));
+    }
+    if let Some(warm) = args.get("warm-after") {
+        let mut tiering = json!({"warm_after": warm});
+        if let Some(cold) = args.get("cold-after") {
+            tiering["cold_after"] = json!(cold);
+        }
+        if let Some(class) = args.get("cold-class") {
+            tiering["cold_storage_class"] = json!(class);
+        }
+        body.insert("tiering".into(), tiering);
+    }
+    if args.has("clear-tiering") {
+        body.insert("clear_tiering".into(), json!(true));
     }
     Ok(Value::Object(body))
 }
@@ -479,6 +495,19 @@ pub fn run(items: impl Iterator<Item = String>) -> io::Result<()> {
                 None,
             )?
         }
+        ("tiers", "run") => client.call(
+            "POST",
+            "/v1/admin/tiers/run",
+            &[("ns", ns(2)?), ("dry_run", if args.has("dry-run") { "true" } else { "false" })],
+            None,
+        )?,
+        ("tiers", "recall") => client.call(
+            "POST",
+            "/v1/admin/tiers/recall",
+            &[("ns", ns(2)?), ("segment", ns(3)?)],
+            None,
+        )?,
+        ("tiers", target) => client.call("GET", "/v1/admin/tiers", &[("ns", target)], None)?,
         ("security", _) => client.call("GET", "/v1/admin/security", &[], None)?,
         ("keys", "rotate") => client.call("POST", "/v1/admin/keys/rotate", &[("ns", ns(2)?)], None)?,
         ("keys", "rewrap") => client.call("POST", "/v1/admin/keys/rewrap", &[], None)?,

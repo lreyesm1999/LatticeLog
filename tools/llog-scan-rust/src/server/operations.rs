@@ -616,6 +616,11 @@ fn execute(server: &Server, job: &Job, cancel: &AtomicBool) -> Result<Value, Val
                 job.options["policy"].as_str(),
                 job.options["target_mb"].as_u64(),
             ),
+            JobKind::Tiering => super::tiers::run(
+                server,
+                &ns,
+                job.options["dry_run"].as_bool().unwrap_or(false),
+            ),
             JobKind::PurgeTrash => unreachable!(),
         };
         match result {
@@ -624,7 +629,7 @@ fn execute(server: &Server, job: &Job, cancel: &AtomicBool) -> Result<Value, Val
                 // "Nothing to do" is not a failure of a scheduled job.
                 if matches!(
                     error.1["error"].as_str(),
-                    Some("compaction_refused" | "retention_skipped" | "legal_hold")
+                    Some("compaction_refused" | "retention_skipped" | "legal_hold" | "no_tiering")
                 ) {
                     results.push(json!({"namespace": ns, "skipped": error.1["message"]}));
                 } else {

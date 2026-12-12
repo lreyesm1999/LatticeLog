@@ -23,6 +23,7 @@ mod ha;
 mod insight;
 mod kms;
 mod security;
+mod tiers;
 pub mod local;
 mod local_index;
 mod log;
@@ -62,8 +63,8 @@ use serde_json::{Value, json};
 use sha2::Sha256;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
-    fs::{self, File, OpenOptions},
-    io::{self, BufReader, Seek, SeekFrom, Write},
+    fs::{self, OpenOptions},
+    io::{self, Write},
     net::{Ipv4Addr, SocketAddr},
     path::{Path, PathBuf},
     sync::{
@@ -186,6 +187,8 @@ struct Server {
     keys: Option<Arc<crypt::Keyring>>,
     /// Copies backups and archives to S3-compatible storage when set (`--remote-backup`).
     remote: Option<Arc<remote::Target>>,
+    /// Object storage for warm and cold segments, with its block cache (`--tier-storage`).
+    tiers: Option<Arc<tiers::Tiers>>,
     /// Unwraps the data keys of encrypted namespaces, and makes them (`datakeys`).
     data_keys: Option<Arc<datakeys::DataKeys>>,
     /// New segments are encrypted (`--encrypt-data`).
@@ -548,6 +551,10 @@ pub struct RunOptions {
     pub kms: Option<String>,
     /// `s3://bucket/prefix` for remote copies of backups and archives; endpoint and credentials from the environment.
     pub remote_backup: Option<String>,
+    /// `s3://bucket/prefix` for warm and cold segments (storage tiers); endpoint and credentials as for backups.
+    pub tier_storage: Option<String>,
+    /// Bytes of blocks of remote segments kept on local disk.
+    pub tier_cache_mb: u64,
     pub replica_target: Option<(String, String)>,
     /// Receives replication from a primary (`--replica`): refuses producers until promoted.
     pub replica: bool,
@@ -573,6 +580,8 @@ impl Default for RunOptions {
             key_command: None,
             kms: None,
             remote_backup: None,
+            tier_storage: None,
+            tier_cache_mb: 1024,
             replica_target: None,
             replica: false,
             replicated_ack_timeout: std::time::Duration::from_secs(10),
@@ -759,6 +768,21 @@ fn serve(
         }
         None => None,
     };
+    let tiers = match &options.tier_storage {
+        Some(target) => {
+            let cache = tiers::BlockCache::new(
+                options.data.join("ops").join("tier-cache"),
+                options.tier_cache_mb.saturating_mul(1 << 20),
+            )?;
+            let tiers = Arc::new(tiers::Tiers {
+                target: remote::Target::from_env(target)?,
+                cache,
+            });
+            store::tier::install_reader(tiers.clone());
+            Some(tiers)
+        }
+        None => None,
+    };
     let scheduled = control.persistent();
     let operations = operations::Engine::new(scheduled.then_some(options.data.as_path()));
     let alert_log = alerting::AlertLog::open(scheduled.then_some(options.data.as_path()));
@@ -780,6 +804,7 @@ fn serve(
         archive_dir: options.archive_dir,
         keys,
         remote,
+        tiers,
         data_keys,
         encrypt_data: options.encrypt_data,
         replication: replica::Statuses::default(),
@@ -841,6 +866,9 @@ fn serve(
             .route("/v1/admin/keys/rotate", post(security::rotate))
             .route("/v1/admin/keys/rewrap", post(security::rewrap))
             .route("/v1/admin/keys/migrate", post(security::migrate))
+            .route("/v1/admin/tiers", get(tiers::status))
+            .route("/v1/admin/tiers/run", post(tiers::run_now))
+            .route("/v1/admin/tiers/recall", post(tiers::recall_now))
             .route("/v1/whoami", get(admin::whoami))
             .route("/v1/admin/overview", get(admin::overview))
             .route("/v1/admin/alerts/history", get(admin::alert_history))
@@ -1419,6 +1447,8 @@ fn search_document(
             "pruned_by": stats.pruned_by, "bytes_read": stats.bytes_read,
             "bytes_decompressed": stats.bytes_decompressed, "index_bytes_read": stats.index_bytes,
             "segments_without_block_index": stats.unindexed,
+            "remote_segments_read": stats.remote_segments, "remote_bytes_read": stats.remote_bytes,
+            "cold_segments_skipped": stats.cold_skipped,
             "elapsed_ms": start.elapsed().as_secs_f64() * 1000.0,
         }
     });
@@ -1498,6 +1528,11 @@ struct ScanStats {
     index_bytes: u64,
     /// Sealed segments whose block index was wanted but is missing or stale.
     unindexed: u64,
+    /// Segments in object storage that were read (ranged reads), and the bytes fetched for them.
+    remote_segments: u64,
+    remote_bytes: u64,
+    /// Segments in an archival storage class that had candidate blocks and were skipped.
+    cold_skipped: u64,
 }
 
 impl ScanStats {
@@ -1559,6 +1594,14 @@ fn walk_configured(
             }
             continue;
         }
+        if segment.remote.as_ref().is_some_and(|remote| remote.cold())
+            && segment.blocks.iter().any(|entry| candidate(&entry))
+        {
+            // Not read: its records would need a recall from the archival storage class first.
+            stats.cold_skipped += 1;
+            stats.partial = Some("segments in cold storage were skipped; recall them to include their records");
+            continue;
+        }
         let wants_index =
             use_index && segment.may_have_block_index() && predicate.uses_block_index();
         let mut block_index = None;
@@ -1610,15 +1653,18 @@ fn walk_configured(
                 break 'segments;
             }
             if input.is_none() {
-                input = Some(BufReader::new(
-                    File::open(&segment.path).map_err(ApiError::storage)?,
-                ));
+                input = Some(store::tier::BlockSource::new(segment));
                 stats.segments += 1;
+                stats.remote_segments += u64::from(segment.remote.is_some());
             }
-            let input = input.as_mut().unwrap();
-            input
-                .seek(SeekFrom::Start(entry.offset))
+            let source = input.as_mut().unwrap();
+            let mut input = source
+                .block(entry.offset, entry.length)
                 .map_err(ApiError::storage)?;
+            if segment.remote.is_some() {
+                stats.remote_bytes += entry.length;
+            }
+            let input = &mut input;
             let frame = Frame::read(input).map_err(ApiError::storage)?;
             if frame.kind != 3
                 || 24 + frame.stored as u64 != entry.length

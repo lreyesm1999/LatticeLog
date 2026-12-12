@@ -22,12 +22,13 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, PoisonError, RwLock,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicU8, Ordering},
     },
     time::Duration,
 };
 
 mod backup;
+pub mod tier;
 mod encoding;
 #[cfg(test)]
 mod level_curve;
@@ -222,6 +223,16 @@ impl ReadSnapshot {
             let mut issues = Vec::new();
             for item in fs::read_dir(dir.join("segments"))? {
                 let path = item?.path();
+                // A segment in object storage, unless its local file is still there (the local file wins).
+                if let Some(id) = tier::stub_id(&path) {
+                    if !history.retired.contains(&id) && !tier::segment_path(&path).exists() {
+                        match tier::open_remote(&path, &mut scanner) {
+                            Ok(segment) => snapshot.segments.push(Arc::new(segment)),
+                            Err(error) => issues.push(issue(&path, "CorruptBlock", 0, &error.to_string())),
+                        }
+                    }
+                    continue;
+                }
                 if segment_id(&path).is_none_or(|id| history.retired.contains(&id)) {
                     continue;
                 }
@@ -497,27 +508,53 @@ pub struct Segment {
     required: u32,
     /// The block index of the active segment, kept by its writer; `None` once sealed, when the index is a file.
     live: Option<Arc<sidecar::Live>>,
+    /// Where the segment lives when it was moved to object storage (`tier`); its records are read from there.
+    pub remote: Option<Arc<tier::Remote>>,
 }
 
 struct SegmentLease {
     path: PathBuf,
-    retired: AtomicBool,
+    /// What happens to the segment's files once no reader holds it: one of the `RETIRED_*` values.
+    retired: AtomicU8,
 }
+
+/// Still in use.
+const LIVE: u8 = 0;
+/// Deleted (retention, rewrite): its file, block index and remote stub go.
+const RETIRED_DELETED: u8 = 1;
+/// Moved to object storage: only the local file goes; the block index and the stub now describe it.
+const RETIRED_MOVED: u8 = 2;
+/// Brought back from object storage: only the stub goes.
+const RETIRED_RECALLED: u8 = 3;
 
 impl SegmentLease {
     fn new(path: &Path) -> Arc<Self> {
         Arc::new(Self {
             path: path.into(),
-            retired: AtomicBool::new(false),
+            retired: AtomicU8::new(LIVE),
         })
+    }
+
+    fn retire(&self, how: u8) {
+        self.retired.store(how, Ordering::Release);
     }
 }
 
 impl Drop for SegmentLease {
     fn drop(&mut self) {
-        if *self.retired.get_mut() {
+        let how = *self.retired.get_mut();
+        let mut remove = Vec::new();
+        if matches!(how, RETIRED_DELETED | RETIRED_MOVED) {
+            remove.push(self.path.clone());
+        }
+        if matches!(how, RETIRED_DELETED | RETIRED_RECALLED) {
+            remove.push(tier::stub_path(&self.path));
+        }
+        if how == RETIRED_DELETED {
             sidecar::remove(&self.path);
-            if let Err(error) = fs::remove_file(&self.path)
+        }
+        for path in remove {
+            if let Err(error) = fs::remove_file(&path)
                 && error.kind() != io::ErrorKind::NotFound
             {
                 eprintln!("retired segment cleanup deferred until restart: {error}");
@@ -1155,13 +1192,24 @@ impl Store {
         let mut paths = fs::read_dir(segments)?
             .map(|entry| entry.map(|entry| entry.path()))
             .collect::<Result<Vec<_>>>()?;
+        // Segments in object storage (`tier`), and what an interrupted move or download left behind.
+        let mut stubs = Vec::new();
+        for path in &paths {
+            let name = path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
+            if let Some(id) = tier::stub_id(path) {
+                stubs.push((id, path.clone()));
+            } else if name.starts_with(".fetch-") || name.ends_with(".partial") {
+                let _ = fs::remove_file(path);
+            }
+        }
         paths.retain(|path| segment_id(path).is_some());
         paths.sort_unstable_by_key(|path| segment_id(path));
         let highest_id = paths
             .last()
             .and_then(|path| segment_id(path))
             .unwrap_or_default()
-            .max(history.highest);
+            .max(history.highest)
+            .max(stubs.iter().map(|(id, _)| *id).max().unwrap_or_default());
         paths.retain(|path| !history.retired.contains(&segment_id(path).unwrap()));
         let mut snapshot = Snapshot::default();
         let mut cursors = HashMap::new();
@@ -1210,6 +1258,17 @@ impl Store {
             let mut segment = segment;
             segment.compacted = history.compacted.contains(&segment.id);
             snapshot.segments.push(Arc::new(segment));
+        }
+        let local: HashSet<u64> = paths.iter().filter_map(|path| segment_id(path)).collect();
+        for (id, stub) in stubs {
+            // Retired, or interrupted while moving or recalling: the local file wins and the move starts over.
+            if history.retired.contains(&id) || local.contains(&id) {
+                let _ = fs::remove_file(&stub);
+            } else {
+                let mut segment = tier::open_remote(&stub, &mut scanner)?;
+                segment.compacted = history.compacted.contains(&id);
+                snapshot.segments.push(Arc::new(segment));
+            }
         }
         order_snapshot(&mut snapshot)?;
         sidecar::remove_orphans(
@@ -1417,6 +1476,7 @@ impl Store {
                     created,
                     required,
                     live: Some(index.clone()),
+                    remote: None,
                 }),
                 file,
                 schema_refs: HashMap::new(),
@@ -1679,7 +1739,7 @@ impl Store {
             )
         });
         for segment in &rewrite.inputs {
-            segment.lease.retired.store(true, Ordering::Release);
+            segment.lease.retire(RETIRED_DELETED);
         }
         Ok(json!({
             "inputs": inputs.iter().map(u64::to_string).collect::<Vec<_>>(), "output": rewrite.output.to_string(),
@@ -1776,7 +1836,7 @@ impl Store {
                 Arc::make_mut(&mut current)
                     .segments
                     .retain(|entry| entry.id != segment.id);
-                segment.lease.retired.store(true, Ordering::Release);
+                segment.lease.retire(RETIRED_DELETED);
             }
         }
         Ok(())

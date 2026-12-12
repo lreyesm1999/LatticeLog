@@ -111,6 +111,7 @@ fn scan(
         created: i64::from_le_bytes(header[28..36].try_into().unwrap()),
         required: crate::le32(&header[12..16]),
         live: None,
+        remote: None,
     };
     let footer = if length >= 60 {
         input.seek(SeekFrom::End(-20))?;
@@ -334,7 +335,7 @@ fn scan(
     })
 }
 
-fn read_catalog_copy(
+pub(super) fn read_catalog_copy(
     totals: &Totals,
     schemas: &mut Schemas,
     contexts: &mut Contexts,
@@ -443,7 +444,7 @@ pub(super) fn discard_unstarted(path: &Path) -> Result<bool> {
 }
 
 pub(super) fn read_index(
-    input: &mut BufReader<File>,
+    input: &mut (impl Read + Seek),
     scanner: &mut Scanner,
     offset: u64,
     length: u64,

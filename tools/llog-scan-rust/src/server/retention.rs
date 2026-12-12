@@ -276,7 +276,10 @@ pub fn apply(
     let mut total_bytes = 0u64;
     let mut sizes = HashMap::new();
     for segment in &snapshot.segments {
-        let bytes = fs::metadata(&segment.path).map_err(ApiError::storage)?.len();
+        let bytes = match &segment.remote {
+            Some(remote) => remote.bytes,
+            None => fs::metadata(&segment.path).map_err(ApiError::storage)?.len(),
+        };
         total_bytes += bytes;
         sizes.insert(segment.id, bytes);
     }

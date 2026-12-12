@@ -6,6 +6,17 @@ pub fn verify_snapshot(snapshot: &Snapshot) -> (u64, Vec<Value>) {
     let mut count = 0;
     let mut scanner = Scanner::default();
     for segment in &snapshot.segments {
+        // A segment in object storage: its object must exist with its size (`deep` backups read it in full).
+        if let Some(remote) = &segment.remote {
+            match super::tier::reader().and_then(|reader| reader.check(remote)) {
+                Ok(()) => count += segment.records(),
+                Err(error) => issues.push(json!({
+                    "kind": "RemoteObject", "file": segment.path.file_name().and_then(|n| n.to_str()),
+                    "offset": 0, "lost_records": segment.records(), "message": error.to_string(),
+                })),
+            }
+            continue;
+        }
         let result = if segment.sealed {
             issues.extend(recovery::catalog_copy_issue(&segment.path, &mut scanner));
             recover_segment(
@@ -177,11 +188,10 @@ pub fn copy_backup_reusing(
         for segment in &snapshot.segments {
             let name = segment.path.file_name().unwrap();
             let path = segments_dir.join(name);
-            let input = File::open(&segment.path)?;
-            let length = if segment.sealed {
-                input.metadata()?.len()
-            } else {
-                segment.length
+            let length = match &segment.remote {
+                Some(remote) => remote.bytes,
+                None if segment.sealed => fs::metadata(&segment.path)?.len(),
+                None => segment.length,
             };
             let mut reused = false;
             // A reused segment was read in full to compare its footer; that read is its verification.
@@ -203,6 +213,9 @@ pub fn copy_backup_reusing(
                 }
             }
             if !reused {
+                // A segment in object storage is downloaded (size and SHA-256 checked) and copied from there.
+                let local = segment.local_copy()?;
+                let input = File::open(&*local)?;
                 let mut output = OpenOptions::new()
                     .create_new(true)
                     .write(true)
@@ -346,10 +359,10 @@ pub fn copy_backup_encrypted(
                 .to_string_lossy()
                 .into_owned();
             let path = segments_dir.join(format!("{name}{SUFFIX}"));
-            let length = if segment.sealed {
-                fs::metadata(&segment.path)?.len()
-            } else {
-                segment.length
+            let length = match &segment.remote {
+                Some(remote) => remote.bytes,
+                None if segment.sealed => fs::metadata(&segment.path)?.len(),
+                None => segment.length,
             };
             let mut entry = None;
             if segment.sealed
@@ -380,14 +393,15 @@ pub fn copy_backup_encrypted(
                 Some(entry) => entry,
                 None => {
                     let (plain, records) = if segment.sealed {
+                        let local = segment.local_copy()?;
                         let checked = recover_segment(
-                            &segment.path,
+                            &*local,
                             false,
                             &mut scanner,
                             &mut HashMap::new(),
                             None,
                         )
-                        .map_err(at("read", &segment.path))?;
+                        .map_err(at("read", &*local))?;
                         let mut output = io::BufWriter::new(
                             OpenOptions::new()
                                 .write(true)
@@ -396,7 +410,7 @@ pub fn copy_backup_encrypted(
                                 .map_err(at("create", &path))?,
                         );
                         let mut input =
-                            File::open(&segment.path).map_err(at("open", &segment.path))?;
+                            File::open(&*local).map_err(at("open", &*local))?;
                         let digest = keys
                             .encrypt(&mut (&mut input).take(length), &mut output)
                             .map_err(at("encrypt", &path))?;

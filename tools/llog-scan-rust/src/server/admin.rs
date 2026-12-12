@@ -187,6 +187,7 @@ fn describe(server: &Server, name: &str, config: Option<&NamespaceConfig>) -> Va
         "legal_hold_since": config.legal_hold_since.map(time_text),
         "legal_hold_by": Some(&config.legal_hold_by).filter(|by| !by.is_empty()),
         "legal_hold_reason": Some(&config.legal_hold_reason).filter(|reason| !reason.is_empty()),
+        "tiering": config.tiering,
         "holds": config.holds.iter().map(|hold| json!({
             "id": hold.id, "where": hold.filter, "reason": hold.reason, "by": hold.by, "at": time_text(hold.at),
         })).collect::<Vec<_>>(),
@@ -365,6 +366,10 @@ pub struct NamespaceBody {
     add_hold: Option<HoldBody>,
     /// Lifts a record hold by its id (administrators of every namespace only).
     remove_hold: Option<String>,
+    /// Storage tiers policy (ADR-0016).
+    tiering: Option<super::control::Tiering>,
+    #[serde(default)]
+    clear_tiering: bool,
 }
 
 #[derive(Deserialize, Default, serde::Serialize)]
@@ -463,6 +468,13 @@ fn apply_body(
     }
     if body.clear_retention {
         config.retention = None;
+    }
+    if body.clear_tiering {
+        config.tiering = None;
+    }
+    if let Some(tiering) = body.tiering.clone() {
+        super::tiers::check_policy(&tiering)?;
+        config.tiering = Some(tiering);
     }
     if let Some(retention) = body.retention {
         check_retention(&retention)?;
@@ -597,7 +609,7 @@ pub async fn update_namespace(
             "description": body.description.is_some(), "labels": body.labels.is_some(), "quota": body.quota,
             "retention": body.retention, "clear_retention": body.clear_retention, "legal_hold": body.legal_hold,
             "legal_hold_reason": body.legal_hold_reason,
-            "add_hold": body.add_hold, "remove_hold": body.remove_hold,
+            "add_hold": body.add_hold, "remove_hold": body.remove_hold, "tiering": body.tiering, "clear_tiering": body.clear_tiering,
         });
         let global = token.global();
         server.control.update(|state| {
@@ -2173,6 +2185,7 @@ fn check_options(kind: JobKind, options: &Value) -> ApiResult<()> {
         JobKind::VerifyBackups => &["deep"],
         JobKind::RestoreTest => &["source"],
         JobKind::Compact => &["policy", "target_mb"],
+        JobKind::Tiering => &["dry_run"],
         _ => &[],
     };
     match options {

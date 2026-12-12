@@ -3956,3 +3956,140 @@ fn live_data_is_encrypted_rotated_migrated_and_restored() {
     assert_eq!(server.orders("shop", "TRUE").len(), 250);
     server.stop();
 }
+
+/// The segment files (`.llog`) and stubs (`.remote`) of a namespace's store.
+fn segment_files(store: &Path) -> (usize, usize) {
+    let (mut local, mut stubs) = (0, 0);
+    for entry in fs::read_dir(store.join("segments")).unwrap() {
+        let name = entry.unwrap().file_name().to_string_lossy().into_owned();
+        local += usize::from(name.ends_with(".llog"));
+        stubs += usize::from(name.ends_with(".remote"));
+    }
+    (local, stubs)
+}
+
+#[test]
+fn segments_move_to_object_storage_stay_queryable_and_survive_interruptions() {
+    use std::ffi::OsStr;
+    let Some(lab) = S3Lab::from_env("tiers") else {
+        return;
+    };
+    let target = lab.target();
+    let (ok, checked, error) = lab.command(&[
+        OsStr::new("remote"),
+        OsStr::new("check"),
+        OsStr::new("--create-bucket"),
+        OsStr::new("--remote-backup"),
+        OsStr::new(&target),
+    ]);
+    assert!(ok && checked["ok"] == true, "{checked} {error}");
+    let dir = Dir::new("tiers");
+    let options = [OsStr::new("--tier-storage"), OsStr::new(&target)];
+    let env = lab.env(&lab.secret_key);
+    let start = |extra: &[(&str, String)]| {
+        let mut all = env.clone();
+        all.extend(extra.iter().cloned());
+        Server::start_env(&dir.0, &options, &all)
+    };
+    let ns = "tiered";
+    let store = dir.0.join("data/ns/tiered");
+    // Three sealed segments of month-old records, and recent ones.
+    let mut server = start(&[]);
+    for batch in 0..3u64 {
+        let records: Vec<_> = (0..10).map(|_| (days_ago(30), 9, "checkout")).collect();
+        assert_eq!(send_records(&server, ROOT, ns, 1, 1 + batch * 10, &records).0, 200);
+        server.stop();
+        server = start(&[]);
+    }
+    let recent: Vec<_> = (0..10).map(|_| (days_ago(1), 9, "checkout")).collect();
+    assert_eq!(send_records(&server, ROOT, ns, 1, 31, &recent).0, 200);
+    let all: Vec<u64> = (1..=40).collect();
+    assert_eq!(server.orders(ns, "TRUE"), all);
+    let reference = server.ok("GET", &format!("/v1/search?ns={ns}&limit=1&where=body%20CONTAINS%20%27order%2015%20%27"), None)
+        ["events"][0]["ref"].as_str().unwrap().replace('/', "%2F").replace(':', "%3A");
+
+    // A policy is needed, and checked.
+    let (status, refused) = server.call("POST", &format!("/v1/admin/tiers/run?ns={ns}"), ROOT, None);
+    assert_eq!((status, refused["error"].as_str()), (409, Some("no_tiering")), "{refused}");
+    let (status, _) = server.call("PATCH", &format!("/v1/admin/namespace?ns={ns}"), ROOT,
+        Some(json!({"tiering": {"warm_after": "7d", "cold_after": "1d"}})));
+    assert_eq!(status, 400, "cold before warm is refused");
+    server.ok("PATCH", &format!("/v1/admin/namespace?ns={ns}"), Some(json!({"tiering": {"warm_after": "7d"}})));
+    let dry = server.ok("POST", &format!("/v1/admin/tiers/run?ns={ns}&dry_run=true"), None);
+    assert_eq!(dry["moved_to_warm"].as_array().unwrap().len(), 3, "{dry}");
+    server.stop();
+
+    // A crash after each step of the move leaves every segment local and readable; the next run completes.
+    for phase in ["uploaded", "stubbed", "swapped"] {
+        let server = start(&[("LATTICELOG_TIER_CRASH", phase.to_owned())]);
+        let answer = http(&server.address, "POST", &format!("/v1/admin/tiers/run?ns={ns}"), ROOT, "application/json", b"", &[]);
+        assert!(answer.is_none_or(|(status, _)| status != 200), "{phase}: the server should have stopped");
+        server.kill();
+        let server = start(&[]);
+        assert_eq!(server.orders(ns, "TRUE"), all, "after a crash at {phase}");
+        let tiers = server.ok("GET", &format!("/v1/admin/tiers?ns={ns}"), None);
+        assert_eq!(tiers["totals"]["hot"]["segments"], 4, "{phase}: {tiers}");
+        assert_eq!(segment_files(&store).1, 0, "{phase}: no stub is left behind");
+        server.stop();
+    }
+
+    // The move itself: segments leave local disk and stay queryable through ranged reads.
+    let server = start(&[]);
+    let moved = server.ok("POST", &format!("/v1/admin/tiers/run?ns={ns}"), None);
+    assert_eq!(moved["moved_to_warm"].as_array().unwrap().len(), 3, "{moved}");
+    assert_eq!(segment_files(&store), (1, 3), "one local segment, three stubs");
+    let found = server.ok("GET", &format!("/v1/search?ns={ns}&limit=100"), None);
+    assert_eq!(found["events"].as_array().unwrap().len(), 40, "{found}");
+    assert_eq!(found["stats"]["remote_segments_read"], 3, "{}", found["stats"]);
+    assert!(found["stats"]["remote_bytes_read"].as_u64().unwrap() > 0);
+    // Pruning still works from the local footer: a query on recent records reads nothing remote.
+    let narrow = server.ok("GET", &format!("/v1/search?ns={ns}&limit=100&since={}", days_ago(3)), None);
+    assert_eq!(narrow["stats"]["remote_segments_read"], 0, "{}", narrow["stats"]);
+    // The second read of the same blocks comes from the cache.
+    server.ok("GET", &format!("/v1/search?ns={ns}&limit=100"), None);
+    let tiers = server.ok("GET", &format!("/v1/admin/tiers?ns={ns}"), None);
+    assert!(tiers["cache"]["hits"].as_u64().unwrap() >= 3, "{tiers}");
+    assert_eq!(tiers["totals"]["warm"]["segments"], 3, "{tiers}");
+    assert_eq!(tiers["totals"]["warm"]["records"], 30, "{tiers}");
+    let (status, event) = server.call("GET", &format!("/v1/events/{reference}?ns={ns}"), ROOT, None);
+    assert_eq!(status, 200, "{event}");
+    server.stop();
+
+    // After a restart the remote segments open from their stubs.
+    let server = start(&[]);
+    assert_eq!(server.orders(ns, "TRUE"), all);
+    // A rewrite (erasure) reads a remote segment by ranges and writes its output locally.
+    let erased = server.ok("POST", &format!("/v1/admin/erase?ns={ns}&where=body%20STARTSWITH%20%27order%205%20%27"), None);
+    assert_eq!(erased["records"], 1, "{erased}");
+    let without_five: Vec<u64> = all.iter().copied().filter(|order| *order != 5).collect();
+    assert_eq!(server.orders(ns, "TRUE"), without_five);
+    // Backups copy remote segments in full; the restored copy is local and complete.
+    let job = server.ok("POST", "/v1/admin/jobs", Some(json!({"kind": "backup", "namespace": ns})));
+    let run = server.run_job(job["id"].as_str().unwrap());
+    assert_eq!(run["state"], "succeeded", "{run}");
+    let name = run["result"]["namespaces"][0]["backup"].as_str().unwrap().to_owned();
+    server.ok("POST", &format!("/v1/admin/namespace/restore?ns=copy&from={ns}&backup={name}&confirm=copy"), None);
+    assert_eq!(server.orders("copy", "TRUE"), without_five);
+    assert_eq!(segment_files(&dir.0.join("data/ns/copy")).1, 0);
+    // Verification checks remote objects without downloading them.
+    let verified = server.ok("POST", &format!("/v1/admin/verify?ns={ns}"), None);
+    assert_eq!(verified["ok"], true, "{verified}");
+
+    // Cold: an archival storage class; queries skip those segments and say so; a recall brings one back.
+    server.ok("PATCH", &format!("/v1/admin/namespace?ns={ns}"),
+        Some(json!({"tiering": {"warm_after": "7d", "cold_after": "20d", "cold_storage_class": "STANDARD_IA"}})));
+    thread::sleep(Duration::from_millis(1500)); // past the sweep grace of the erased segment's object
+    let cooled = server.ok("POST", &format!("/v1/admin/tiers/run?ns={ns}"), None);
+    let cold = cooled["moved_to_cold"].as_array().unwrap();
+    assert_eq!(cold.len(), 2, "two remote segments are left after the erasure moved one back: {cooled}");
+    assert!(cooled["sweep"]["deleted"].as_u64().unwrap() >= 1, "the erased segment's object is swept: {cooled}");
+    let partial = server.ok("GET", &format!("/v1/search?ns={ns}&limit=100"), None);
+    assert_eq!(partial["coverage"]["partial_results"], true, "{}", partial["coverage"]);
+    assert_eq!(partial["stats"]["cold_segments_skipped"], 2, "{}", partial["stats"]);
+    let segment = cold[0]["segment"].as_u64().unwrap();
+    let recalled = server.ok("POST", &format!("/v1/admin/tiers/recall?ns={ns}&segment={segment}"), None);
+    assert_eq!(recalled["tier"], "hot", "{recalled}");
+    let after = server.ok("GET", &format!("/v1/search?ns={ns}&limit=100"), None);
+    assert_eq!(after["stats"]["cold_segments_skipped"], 1, "{}", after["stats"]);
+    server.stop();
+}

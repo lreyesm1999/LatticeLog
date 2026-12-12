@@ -227,11 +227,30 @@ pub struct NamespaceConfig {
     /// Legal holds on some of the namespace's records. Left out of the file while empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub holds: Vec<RecordHold>,
+    /// Storage tiers: when sealed segments move to object storage (warm) and to an archival class (cold).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tiering: Option<Tiering>,
     /// Where the namespace sits in `trash/` while it is deleted, and since when.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trash: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deleted_at: Option<i64>,
+}
+
+/// When a namespace's sealed segments leave local disk (ADR-0016). Ages count from a segment's newest record.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct Tiering {
+    /// Sealed segments whose newest record is older than this move to object storage and are read from there.
+    pub warm_after: String,
+    /// Remote segments older than this move to `cold_storage_class` and are skipped by queries until recalled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cold_after: Option<String>,
+    #[serde(default = "cold_class", skip_serializing_if = "String::is_empty")]
+    pub cold_storage_class: String,
+}
+
+fn cold_class() -> String {
+    "GLACIER".into()
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -271,6 +290,8 @@ pub enum JobKind {
     RestoreTest,
     Compact,
     PurgeTrash,
+    /// Moves segments between storage tiers (ADR-0016).
+    Tiering,
 }
 
 impl JobKind {
@@ -283,6 +304,7 @@ impl JobKind {
             Self::RestoreTest => "restore_test",
             Self::Compact => "compact",
             Self::PurgeTrash => "purge_trash",
+            Self::Tiering => "tiering",
         }
     }
 }

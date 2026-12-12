@@ -77,6 +77,7 @@ pub fn stage_rewrite(
         created,
         required,
         live: None,
+        remote: None,
     };
     let mut output = Output {
         sealer: rewrite.sealer.clone(),
@@ -96,14 +97,20 @@ pub fn stage_rewrite(
     let mut input_bytes = 0;
     let mut expected = Sha256::new();
     for source in &rewrite.inputs {
-        input_bytes += fs::metadata(&source.path)?.len();
-        recover_segment(
-            &source.path,
-            false,
-            &mut Scanner::default(),
-            &mut HashMap::new(),
-            None,
-        )?;
+        match &source.remote {
+            // In object storage: each block is checked (CRC, authentication) as it is read below.
+            Some(remote) => input_bytes += remote.bytes,
+            None => {
+                input_bytes += fs::metadata(&source.path)?.len();
+                recover_segment(
+                    &source.path,
+                    false,
+                    &mut Scanner::default(),
+                    &mut HashMap::new(),
+                    None,
+                )?;
+            }
+        }
         let mut moved = Moved::default();
         let mut content = Content::default();
         visit_blocks(source, |block| {
@@ -410,10 +417,10 @@ pub fn visit_blocks(
     segment: &Segment,
     mut visit: impl FnMut(&wire::Block<'_>) -> Result<()>,
 ) -> Result<()> {
-    let mut file = BufReader::new(File::open(&segment.path)?);
+    let mut source = super::tier::BlockSource::new(segment);
     let mut scanner = Scanner::default();
     for entry in segment.blocks.iter().filter(|b| b.kind == 3) {
-        file.seek(SeekFrom::Start(entry.offset))?;
+        let mut file = source.block(entry.offset, entry.length)?;
         let frame = Frame::read(&mut file)?;
         if frame.kind != 3
             || 24 + frame.stored as u64 != entry.length
