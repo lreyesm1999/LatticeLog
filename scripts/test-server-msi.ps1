@@ -162,3 +162,5 @@ if ($failures.Count -gt 0) {
     exit 1
 }
 Write-Host "`nAll checks passed."
+# Explicitly: the last native command above (service-run) fails on purpose, and pwsh would report its exit code.
+exit 0
