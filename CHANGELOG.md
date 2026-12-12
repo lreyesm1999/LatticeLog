@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.0-alpha.5 — 2026-12-12
+
+### Fixed
+
+- The Access tab of the console (remote access, allowed addresses, access keys, certificate) is shown in Spanish
+  when the console is in Spanish; it was always in English. The Copy buttons of the Sources panel are translated
+  again: the Access tab had replaced them with its own, untranslated ones.
+
 ## 0.3.0-alpha.4 — 2026-12-12
 
 Enterprise second round: retention by record class, encryption of live data, storage tiers on S3 and automatic
