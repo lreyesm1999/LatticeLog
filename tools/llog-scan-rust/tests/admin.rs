@@ -4635,6 +4635,7 @@ fn without_its_witness_a_primary_stops_writing_and_no_replica_is_promoted() {
     witness.stop();
 }
 
+#[cfg(feature = "encryption")]
 /// A request to the OpenBao (or Vault) lab with `token`; returns the status and the JSON answer.
 fn bao(address: &str, token: &str, method: &str, path: &str, body: Value) -> (u16, Value) {
     let body = if body.is_null() {
@@ -4655,6 +4656,7 @@ fn bao(address: &str, token: &str, method: &str, path: &str, body: Value) -> (u1
     (status, serde_json::from_str(&text).unwrap_or(Value::Null))
 }
 
+#[cfg(feature = "encryption")]
 #[test]
 fn data_keys_wrapped_by_openbao_transit_survive_restarts_rotation_and_revocation() {
     use std::ffi::OsStr;
