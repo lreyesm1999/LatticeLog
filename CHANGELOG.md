@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- `latticelog mcp` no longer stays in-process for the whole session when the service answers late. At logon an
+  editor often starts before the service has opened its registered roots; the shim gave up after about 30 seconds
+  (`background service unavailable … os error 10060`) and served in-process until the editor restarted. It now looks
+  for the service every 20 seconds and moves the session to it, between two calls.
+- `latticelog mcp` could freeze when the service connection was lost with requests in flight: the main thread held
+  the lock on standard error for the whole command, and the shim logged the loss from another thread while holding
+  its own state lock.
+- The service log now says when the service starts opening its registered roots and how long that took
+  (`starting: …`, `registered roots opened in N s`): clients reach the port during that time but get no answer yet.
+
 ## 0.3.0-alpha.8 — 2026-12-12
 
 ### Publishing the SDKs

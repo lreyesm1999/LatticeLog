@@ -121,6 +121,8 @@ impl Session {
             .command()
             .arg("mcp")
             .args(args)
+            // A shim serving in process looks for the service again this often (default 20 s).
+            .env("LATTICELOG_MCP_SERVICE_RETRY_MS", "200")
             .current_dir(&fixture.root)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -250,6 +252,49 @@ fn a_second_service_refuses_to_start_and_no_service_serves_in_process() {
     let mut session = Session::start(&fixture, &["--no-service"]);
     let sources = session.tool(2, "list_sources", json!({}));
     assert_eq!(sources["served_by"], "in-process");
+    session.finish();
+}
+
+#[test]
+fn a_session_served_in_process_moves_to_a_service_that_answers_later() {
+    let fixture = Fixture::new();
+    fixture.ok(&["roots", "add", fixture.root.join("logs").to_str().unwrap()]);
+    // A file where the service keeps its lock and endpoint: the service the shim starts cannot run.
+    let service_dir = fixture.root.join("data/service");
+    let _ = fs::remove_dir_all(&service_dir);
+    fs::write(&service_dir, b"").unwrap();
+    let mut session = Session::start(&fixture, &[]);
+    let sources = session.tool(2, "list_sources", json!({}));
+    assert_eq!(sources["served_by"], "in-process");
+    assert_eq!(sources["sources"][0]["name"], "orders");
+
+    // The service comes up later, as at logon; the session moves to it between two calls.
+    fs::remove_file(&service_dir).unwrap();
+    fixture.start();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let mut id = 3;
+    loop {
+        let sources = session.tool(id, "list_sources", json!({}));
+        if sources["served_by"] == "service" {
+            assert_eq!(sources["sources"][0]["name"], "orders");
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "still in-process: {sources}"
+        );
+        id += 1;
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let search = session.tool(
+        id + 1,
+        "search_events",
+        json!({"source": "orders", "limit": 2}),
+    );
+    assert_eq!(search["events"].as_array().unwrap().len(), 2, "{search}");
+    let status: Value =
+        serde_json::from_str(&fixture.ok(&["service", "status", "--format", "json"])).unwrap();
+    assert_eq!(status["sessions"]["active"], 1);
     session.finish();
 }
 

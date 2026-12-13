@@ -612,6 +612,13 @@ impl Host {
             change_signal: Condvar::new(),
             prints: Mutex::new((HashMap::new(), String::new())),
         });
+        // Clients reach the port from here on but get no answer until the catalog below is open: this line and the
+        // time it took say how long they waited.
+        host.log.write(&format!(
+            "starting: pid {}, port {}, opening the registered roots",
+            host.endpoint.pid, host.endpoint.port
+        ));
+        let opening = Instant::now();
         // Before the catalog opens: roots a packaged client added while an earlier service ran inside its package.
         let package = crate::package::redirected_into(&host.layout.data);
         for line in crate::package::adopt_private_copies(&host.layout, package.is_some()) {
@@ -621,6 +628,10 @@ impl Host {
         if let Err(error) = host.catalog_for(None) {
             host.error(&format!("per-user catalog: {error}"));
         }
+        host.log.write(&format!(
+            "registered roots opened in {:.1} s",
+            opening.elapsed().as_secs_f64()
+        ));
         local::atomic_json(&host.paths.endpoint, &host.endpoint.document(), true)?;
         if !catalog::same_path(&host.paths.endpoint, &host.paths.legacy_endpoint) {
             let _ = fs::remove_file(&host.paths.legacy_endpoint);

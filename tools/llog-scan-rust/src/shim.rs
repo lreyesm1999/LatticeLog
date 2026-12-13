@@ -4,6 +4,10 @@
 //! started; when it cannot start, the shim serves in process. If the service goes away mid-session, the shim
 //! reconnects (or falls back), replays `initialize` and sends the requests in flight once more, so the client keeps
 //! its session. Same behaviour as `LatticeLog.Service.McpShim`.
+//!
+//! A service that did not answer in time is looked for again while the shim serves in process (at logon, an MCP
+//! client often starts before the service has opened its stores): once it answers and no request is in flight, the
+//! session moves to it.
 use crate::{
     catalog::{Catalog, Layout},
     mcp_stdio, service,
@@ -24,6 +28,8 @@ const REPLAY_PREFIX: &str = "latticelog-shim-replay-";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const START_TIMEOUT: Duration = Duration::from_secs(15);
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(120);
+/// How often a shim serving in process because the service did not answer looks for it again.
+const SERVICE_RETRY: Duration = Duration::from_secs(20);
 
 pub struct Options {
     pub layout: Layout,
@@ -86,6 +92,8 @@ struct State {
     initialize: Option<String>,
     initialized: Option<String>,
     service_failed: bool,
+    /// A thread looks for the service while the session is served in process.
+    watching: bool,
     closing: bool,
     mode: &'static str,
 }
@@ -242,14 +250,79 @@ impl Shim {
                 None if reason.is_empty() => "it did not start".to_owned(),
                 None => format!("it did not start; before that: {reason}"),
             };
-            // For this session: do not wait for a start again on every reconnect.
+            // For this session: do not wait for a start again on every reconnect; look for it now and then.
             state.service_failed = true;
             self.log(&format!(
-                "background service unavailable ({reason}); serving in-process"
+                "background service unavailable ({reason}); serving in-process until it answers"
             ));
+            self.watch_for_service(state);
         }
         state.mode = "in-process";
         self.in_process_backend(id)
+    }
+
+    /// Starts the thread that moves the session to the service once it answers. It starts nothing itself: the
+    /// service is the one registered with the OS, or one that another client started.
+    fn watch_for_service(self: &Arc<Self>, state: &mut State) {
+        if state.watching {
+            return;
+        }
+        state.watching = true;
+        let every = std::env::var("LATTICELOG_MCP_SERVICE_RETRY_MS")
+            .ok()
+            .and_then(|ms| ms.parse().ok())
+            .map_or(SERVICE_RETRY, Duration::from_millis);
+        let shim = Arc::clone(self);
+        let spawned = thread::Builder::new()
+            .name("latticelog-mcp-service-watch".into())
+            .spawn(move || {
+                let mut wait = every;
+                loop {
+                    thread::sleep(wait);
+                    if shim.lock().closing {
+                        return;
+                    }
+                    if service::running(&shim.options.layout).is_none() {
+                        wait = every;
+                        continue;
+                    }
+                    match shim.move_to_service() {
+                        Some(true) => return,
+                        // A request is in flight in process: try again shortly.
+                        Some(false) => wait = Duration::from_millis(500),
+                        None => wait = every,
+                    }
+                }
+            });
+        if spawned.is_err() {
+            state.watching = false;
+        }
+    }
+
+    /// Moves the session from the in-process backend to the service. `Some(false)` while a request is in flight,
+    /// `None` when the service could not be reached after all.
+    fn move_to_service(self: &Arc<Self>) -> Option<bool> {
+        let mut state = self.lock();
+        if state.closing || state.mode != "in-process" {
+            return Some(true);
+        }
+        if !state.pending.is_empty() {
+            return Some(false);
+        }
+        let id = state.next_backend + 1;
+        let backend = self.service_backend(id).ok()?;
+        state.next_backend = id;
+        // Dropping the in-process backend closes its pipe, which ends its server thread.
+        if let Some(mut old) = state.backend.replace(backend) {
+            old.close();
+        }
+        state.mode = "service";
+        state.service_failed = false;
+        state.watching = false;
+        self.replay(&mut state);
+        drop(state);
+        self.log("the background service answers now; the session moved to it");
+        Some(true)
     }
 
     fn service_backend(self: &Arc<Self>, id: u64) -> Result<Backend, String> {

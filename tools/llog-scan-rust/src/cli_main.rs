@@ -79,9 +79,10 @@ fn main() -> ExitCode {
         print!("{HELP}");
         return ExitCode::SUCCESS;
     }
-    // Not locked: the MCP shim writes to standard output from its backend threads.
+    // Neither is locked for the whole command: the MCP shim writes to both from its backend threads, and a thread
+    // waiting for a lock the main thread holds would wait forever.
     let mut output = BufWriter::new(io::stdout());
-    let mut diagnostics = io::stderr().lock();
+    let mut diagnostics = io::stderr();
     let outcome = run(&command, args, &mut output, &mut diagnostics).and_then(|code| {
         output.flush()?;
         Ok(code)

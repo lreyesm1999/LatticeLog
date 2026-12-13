@@ -113,8 +113,10 @@ each group's sample ref. A scripted version of that conversation, with real outp
 ## How it runs
 
 `latticelog mcp` is a thin shim. When the per-user service is installed it forwards to it (one index shared by every
-editor; the service is started if it is not running) and falls back to serving in-process if the service cannot
-start. `--no-service` forces in-process mode; `latticelog mcp <dir>` binds the server to a single store. Design:
+editor; the service is started if it is not running) and falls back to serving in-process if the service does not
+answer within about 30 seconds. While it serves in-process it looks for the service every 20 seconds and moves the
+session to it once it answers, between two calls: at logon an editor often starts before the service has opened its
+stores. `--no-service` forces in-process mode; `latticelog mcp <dir>` binds the server to a single store. Design:
 [`specs/local-sources.md` §6](../../specs/local-sources.md#6-background-service).
 
 Problems: [Troubleshooting](troubleshooting.md#mcp).
