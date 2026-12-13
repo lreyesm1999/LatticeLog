@@ -19,6 +19,14 @@
   write is already in place: on Windows it skips `schtasks /Create` for an unchanged task. Re-creating a logon task
   right after replacing the executable made Microsoft Defender remove `latticelog.exe` as
   `Behavior:Win32/Persistence.A!ml` (a false positive) on 0.3.0-alpha.6.
+- The local service no longer shares its port with another program. On macOS and Windows a second listener could
+  take the same port when one listened on all addresses (remote access) and the other on 127.0.0.1, and local
+  clients then reached the wrong one. The service now refuses a port that already answers on 127.0.0.1 and, after
+  starting, checks that local connections reach it. If they do not, a local-only service moves to a free port the
+  system picks, and remote access stays off with the reason in the log.
+- Opening a store retries a held lock for up to 2 seconds before reporting it in use. A child process started by
+  another thread could briefly hold the store's lock while it was starting. A store another process really has open
+  is still refused.
 
 ## 0.3.0-alpha.7 — 2026-12-12
 
