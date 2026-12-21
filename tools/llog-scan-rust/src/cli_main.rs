@@ -175,7 +175,7 @@ impl Args {
 fn run(
     command: &str,
     tokens: impl Iterator<Item = String>,
-    output: &mut impl Write,
+    output: &mut (impl Write + Send),
     diagnostics: &mut impl Write,
 ) -> Result<u8, Error> {
     let tokens: Vec<_> = tokens.collect();
@@ -1788,7 +1788,7 @@ fn export(
     path: &Path,
     args: &Args,
     format: &str,
-    output: &mut impl Write,
+    output: &mut (impl Write + Send),
     diagnostics: &mut impl Write,
 ) -> Result<u8, Error> {
     let kind = match format {
@@ -1807,7 +1807,7 @@ fn export(
         ));
     }
     let store = LocalStore::open(path)?;
-    let run = |out: &mut dyn Write| -> Result<(bool, Option<(u64, String)>), Error> {
+    let run = |out: &mut (dyn Write + Send)| -> Result<(bool, Option<(u64, String)>), Error> {
         let mut out = out;
         match kind {
             None => Ok((store.export(args.scope(), &mut out)?, None)),
@@ -1939,7 +1939,7 @@ fn follow(
     initial: &LocalStore,
     selection: Selection,
     format: &str,
-    output: &mut impl Write,
+    output: &mut (impl Write + Send),
     diagnostics: &mut impl Write,
 ) -> Result<u8, Error> {
     output.flush()?;

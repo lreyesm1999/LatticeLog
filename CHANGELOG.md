@@ -9,6 +9,11 @@
   1.20×, `overview` 1.16×. Blocks are now inflated with zlib-rs (already a flate2 dependency; writers keep flate2);
   `text CONTAINS` and `STARTSWITH` skip formatting numbers whose text cannot contain the needle; `stats --by` no
   longer copies the group key of every record.
+- Queries that read many blocks now read them with up to 4 threads, with the same results, order and statistics.
+  Measured on 1 M events (warm cache, 4 CPUs), on top of the change above: `text CONTAINS` 3.2×, `stats --by service`
+  3.2×, `overview` 2.9×, `level >= ERROR` 2.4×, `event = …` 2.2×. Peak memory grows by 6 to 8 MiB in those queries and
+  CPU time by 5 to 11 %. A process never runs more than 3 extra threads; short queries and remote-storage snapshots
+  stay on one thread.
 
 ## 0.3.0-alpha.9 — 2026-12-12
 

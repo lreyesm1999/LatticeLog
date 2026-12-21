@@ -40,6 +40,7 @@ mod retention;
 #[cfg(test)]
 mod rewrite_tests;
 mod s3;
+mod scan;
 pub mod secrets;
 mod security;
 pub mod server_config;
@@ -51,6 +52,8 @@ mod transport;
 #[cfg(windows)]
 pub mod winsvc;
 mod wire;
+
+use scan::{walk, walk_configured};
 
 use axum::{
     Json, Router,
@@ -67,7 +70,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::Sha256;
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap},
     fs::{self, OpenOptions},
     io::{self, Write},
     net::{Ipv4Addr, SocketAddr},
@@ -84,10 +87,9 @@ use tokio::{
     task::spawn_blocking,
 };
 
-use crate::{Frame, Scanner};
 use auth::{ADMIN, Auth, READ};
 use store::{AppendError, Catalog, Snapshot, Store, StoreOptions};
-use wire::{Batch, Block};
+use wire::Batch;
 
 type Signature = Hmac<Sha256>;
 type ApiResult<T> = Result<T, ApiError>;
@@ -1593,207 +1595,6 @@ fn cost_document(
         "conditions": conditions(&scope.filter, scope.since.is_some() || scope.until.is_some())?,
         "note": "Counted from block directories, footers and block indexes; no record was read. Records to decode is an upper bound: every candidate block is decoded whole and the predicate is evaluated on each of its records.",
     }))
-}
-
-#[derive(Default)]
-struct ScanStats {
-    records: u64,
-    segments: u64,
-    blocks: u64,
-    pruned: u64,
-    active_pruned: u64,
-    active_indexed: u64,
-    includes_active: bool,
-    partial: Option<&'static str>,
-    /// Blocks skipped, by the index that ruled them out.
-    pruned_by: BTreeMap<&'static str, u64>,
-    bytes_read: u64,
-    bytes_decompressed: u64,
-    index_bytes: u64,
-    /// Sealed segments whose block index was wanted but is missing or stale.
-    unindexed: u64,
-    /// Segments in object storage that were read (ranged reads), and the bytes fetched for them.
-    remote_segments: u64,
-    remote_bytes: u64,
-    /// Segments in an archival storage class that had candidate blocks and were skipped.
-    cold_skipped: u64,
-}
-
-impl ScanStats {
-    fn prune(&mut self, reason: &'static str, sealed: bool) {
-        self.pruned += 1;
-        self.active_pruned += u64::from(!sealed);
-        *self.pruned_by.entry(reason).or_default() += 1;
-    }
-}
-
-fn walk(
-    snapshot: &Snapshot,
-    cursor: &Cursor,
-    timeout: std::time::Duration,
-    visit: impl for<'a> FnMut(&Block<'a>, &wire::Row<'a>, &store::Segment) -> io::Result<bool>,
-) -> ApiResult<ScanStats> {
-    walk_configured(snapshot, cursor, timeout, true, false, visit)
-}
-
-/// With `plan_only`, applies every pruning rule and counts what would be read (blocks, records, stored bytes) without
-/// opening a block: `visit` is never called.
-fn walk_configured(
-    snapshot: &Snapshot,
-    cursor: &Cursor,
-    timeout: std::time::Duration,
-    use_index: bool,
-    plan_only: bool,
-    mut visit: impl for<'a> FnMut(&Block<'a>, &wire::Row<'a>, &store::Segment) -> io::Result<bool>,
-) -> ApiResult<ScanStats> {
-    let start = Instant::now();
-    let scope = &cursor.scope;
-    let predicate = query::Predicate::parse(&scope.filter)
-        .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, "invalid_query", e))?;
-    const MAX_SCANNED: u64 = 20_000_000;
-    let mut scanner = Scanner::default();
-    let mut stats = ScanStats::default();
-    'segments: for segment in ordered(&snapshot.segments, scope.descending) {
-        let candidate = |entry: &&store::Entry| {
-            entry.kind == 3
-                && entry.first <= cursor.watermark
-                && if scope.descending {
-                    entry.first < cursor.after
-                } else {
-                    entry.last > cursor.after
-                }
-        };
-        let mut input = None;
-        let mut planned = false;
-        if use_index
-            && segment
-                .totals()
-                .and_then(|totals| totals.bloom.as_ref())
-                .is_some_and(|bloom| predicate.rules_out_segment(bloom))
-        {
-            let blocks = segment.blocks.iter().filter(candidate).count() as u64;
-            if blocks != 0 {
-                stats.pruned += blocks;
-                *stats.pruned_by.entry("segment_id_filter").or_default() += blocks;
-            }
-            continue;
-        }
-        if segment.remote.as_ref().is_some_and(|remote| remote.cold())
-            && segment.blocks.iter().any(|entry| candidate(&entry))
-        {
-            // Not read: its records would need a recall from the archival storage class first.
-            stats.cold_skipped += 1;
-            stats.partial =
-                Some("segments in cold storage were skipped; recall them to include their records");
-            continue;
-        }
-        let wants_index =
-            use_index && segment.may_have_block_index() && predicate.uses_block_index();
-        let mut block_index = None;
-        if !segment.sealed && segment.blocks.iter().any(|entry| candidate(&entry)) {
-            stats.includes_active = true;
-            stats.active_indexed += 1;
-        }
-        for entry in ordered_blocks(&segment.blocks, scope.descending).filter(candidate) {
-            if start.elapsed() >= timeout {
-                stats.partial = Some("query timed out");
-                break 'segments;
-            }
-            if use_index {
-                let outside = scope.since.is_some_and(|since| entry.max < since)
-                    || scope.until.is_some_and(|until| entry.min > until);
-                let mut reason = if outside {
-                    Some("time")
-                } else {
-                    predicate.rules_out(entry, segment.sealed, None)
-                };
-                if reason.is_none() && wants_index {
-                    let index = block_index.get_or_insert_with(|| {
-                        let index = segment.block_index();
-                        match &index {
-                            Some(index) => stats.index_bytes += index.bytes,
-                            None => stats.unindexed += 1,
-                        }
-                        index
-                    });
-                    reason = index.as_ref().and_then(|index| {
-                        predicate.rules_out(entry, segment.sealed, index.block(entry).as_ref())
-                    });
-                }
-                if let Some(reason) = reason {
-                    stats.prune(reason, segment.sealed);
-                    continue;
-                }
-            }
-            if plan_only {
-                stats.segments += u64::from(!planned);
-                planned = true;
-                stats.blocks += 1;
-                stats.records += u64::from(entry.count);
-                stats.bytes_read += entry.length;
-                continue;
-            }
-            if stats.records + u64::from(entry.count) > MAX_SCANNED {
-                stats.partial = Some("scan limit of 20000000 records reached");
-                break 'segments;
-            }
-            if input.is_none() {
-                input = Some(store::tier::BlockSource::new(segment));
-                stats.segments += 1;
-                stats.remote_segments += u64::from(segment.remote.is_some());
-            }
-            let source = input.as_mut().unwrap();
-            let mut input = source
-                .block(entry.offset, entry.length)
-                .map_err(ApiError::storage)?;
-            if segment.remote.is_some() {
-                stats.remote_bytes += entry.length;
-            }
-            let input = &mut input;
-            let frame = Frame::read(input).map_err(ApiError::storage)?;
-            if frame.kind != 3
-                || 24 + frame.stored as u64 != entry.length
-                || frame.records != entry.count
-            {
-                return Err(ApiError::storage(crate::invalid(
-                    "record frame disagrees with directory",
-                )));
-            }
-            let data = scanner.payload(input, &frame).map_err(ApiError::storage)?;
-            let block = Block::read(
-                data,
-                frame.codec,
-                frame.records,
-                &segment.schemas,
-                segment.contexts.len(),
-            )
-            .map_err(ApiError::storage)?;
-            stats.records += u64::from(frame.records);
-            stats.blocks += 1;
-            stats.bytes_read += entry.length;
-            stats.bytes_decompressed += frame.decoded as u64;
-            for row in ordered(&block.rows, scope.descending) {
-                if row.sequence > cursor.watermark
-                    || (if scope.descending {
-                        row.sequence >= cursor.after
-                    } else {
-                        row.sequence <= cursor.after
-                    })
-                    || scope.since.is_some_and(|since| row.timestamp < since)
-                    || scope.until.is_some_and(|until| row.timestamp > until)
-                    || !predicate
-                        .matches(&block, row, &segment.schemas, &segment.contexts)
-                        .map_err(ApiError::storage)?
-                {
-                    continue;
-                }
-                if !visit(&block, row, segment).map_err(ApiError::storage)? {
-                    break 'segments;
-                }
-            }
-        }
-    }
-    Ok(stats)
 }
 
 fn ordered_blocks(

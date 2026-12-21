@@ -42,7 +42,11 @@ fn batch(number: u64) -> Batch {
     }
 }
 
-fn search(namespace: &Namespace, filter: &str, use_index: bool) -> (Vec<u64>, super::ScanStats) {
+fn search(
+    namespace: &Namespace,
+    filter: &str,
+    use_index: bool,
+) -> (Vec<u64>, super::scan::ScanStats) {
     let snapshot = namespace.snapshot();
     let cursor = Cursor {
         scope: Scope {
