@@ -1052,6 +1052,19 @@ struct TextMatch<'a> {
 }
 
 impl TextMatch<'_> {
+    /// False only when the needle is ASCII and holds a byte that no integer or float display contains
+    /// (compared ASCII case-insensitively, as `matches` does for ASCII needles).
+    fn may_match_number(&self) -> bool {
+        !self.needle.is_ascii()
+            || self.needle.bytes().all(|b| {
+                b.is_ascii_digit()
+                    || matches!(
+                        b.to_ascii_uppercase(),
+                        b'-' | b'+' | b'.' | b'E' | b'N' | b'A' | b'I' | b'F' | b'T' | b'Y'
+                    )
+            })
+    }
+
     fn matches(&self, s: &str) -> bool {
         if self.needle.is_empty() {
             return true;
@@ -1107,6 +1120,9 @@ impl TextMatch<'_> {
                 })?;
                 matched
             }
+            // Numbers display only as digits, sign, '.', exponent or NaN/Infinity: skip formatting them when
+            // the needle cannot occur in that text.
+            3..=5 if !self.may_match_number() => false,
             _ => self.matches(&value.display()?),
         })
     }
@@ -1155,5 +1171,35 @@ impl<'a> Group<'a> {
             None if matches!(self.0, Field::Event | Field::Service) => "(none)".into(),
             None => "(missing)".into(),
         })
+    }
+
+    /// Adds one to this record's group in `counts`. Same key as [`Self::key`], but a text key is looked up borrowed
+    /// and copied only when its group is new.
+    pub fn count(
+        &self,
+        block: &Block<'_>,
+        row: &Row<'_>,
+        schemas: &Schemas,
+        contexts: &Contexts,
+        counts: &mut std::collections::HashMap<String, u64>,
+    ) -> Result<()> {
+        let record = Record {
+            block,
+            row,
+            schemas,
+            contexts,
+        };
+        if let Some(Cell::Text(value)) = record.value(&self.0)? {
+            if let Some(count) = counts.get_mut(value.as_ref()) {
+                *count += 1;
+            } else {
+                counts.insert(value.into_owned(), 1);
+            }
+            return Ok(());
+        }
+        *counts
+            .entry(self.key(block, row, schemas, contexts)?)
+            .or_default() += 1;
+        Ok(())
     }
 }

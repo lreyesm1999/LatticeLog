@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- Queries that read blocks are faster, with the same results and the same bytes on disk. Measured on 1 M events
+  (warm cache, 4 CPUs): `text CONTAINS` 1.50×, `stats --by service` 1.23×, `level >= ERROR` and `event = …` scans
+  1.20×, `overview` 1.16×. Blocks are now inflated with zlib-rs (already a flate2 dependency; writers keep flate2);
+  `text CONTAINS` and `STARTSWITH` skip formatting numbers whose text cannot contain the needle; `stats --by` no
+  longer copies the group key of every record.
+
 ## 0.3.0-alpha.9 — 2026-12-12
 
 ### Fixed

@@ -5,13 +5,13 @@ mod records;
 #[cfg(feature = "server-pilot")]
 pub mod server;
 
-use flate2::{Decompress, FlushDecompress, Status};
 use index::Index;
 use records::Catalog;
 use std::fs::File;
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 use std::sync::OnceLock;
+use zlib_rs::{Inflate, InflateFlush, Status};
 
 type Result<T> = io::Result<T>;
 const MAX_PAYLOAD: usize = 64 * 1024 * 1024;
@@ -47,7 +47,8 @@ pub struct Scanner {
     stored: Vec<u8>,
     opened: Vec<u8>,
     decoded: Vec<u8>,
-    inflater: Decompress,
+    /// Raw DEFLATE reader (zlib-rs; the writers use flate2, same stream format).
+    inflater: Inflate,
 }
 
 /// Bytes an encrypted frame adds to its payload (format §3.7): key ID (8), nonce (24) and tag (16).
@@ -78,7 +79,7 @@ impl Default for Scanner {
             stored: Vec::new(),
             opened: Vec::new(),
             decoded: Vec::new(),
-            inflater: Decompress::new(false),
+            inflater: Inflate::new(false, 15),
         }
     }
 }
@@ -216,7 +217,7 @@ impl Scanner {
         self.inflater.reset(false);
         let status = self
             .inflater
-            .decompress(data, &mut self.decoded, FlushDecompress::Finish)
+            .decompress(data, &mut self.decoded, InflateFlush::Finish)
             .map_err(|_| invalid("invalid raw deflate stream"))?;
         if status != Status::StreamEnd
             || self.inflater.total_in() != data.len() as u64

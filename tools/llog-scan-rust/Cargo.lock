@@ -847,6 +847,7 @@ dependencies = [
  "ureq",
  "windows-service",
  "x509-parser",
+ "zlib-rs",
 ]
 
 [[package]]

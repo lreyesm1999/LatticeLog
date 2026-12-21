@@ -114,8 +114,7 @@ pub(super) fn stats_document(
                 .saturating_sub(row.timestamp.rem_euclid(width));
             *times.entry(key).or_insert(0u64) += 1;
         } else {
-            let key = group.key(block, row, &segment.schemas, &segment.contexts)?;
-            *counts.entry(key).or_default() += 1;
+            group.count(block, row, &segment.schemas, &segment.contexts, &mut counts)?;
         }
         Ok(true)
     })?;

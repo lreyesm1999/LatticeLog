@@ -32,6 +32,7 @@ aead-stream = { version = "0.6", optional = true, features = ["alloc"] }
 chacha20poly1305 = { version = "0.11", optional = true }
 crc32fast = "1"
 flate2 = "1"
+zlib-rs = "0.6"
 axum = { version = "0.8", optional = true, default-features = false, features = ["http1", "json", "query", "tokio"] }
 base64 = { version = "0.23", optional = true }
 chrono = { version = "0.4", optional = true, default-features = false, features = ["std"] }
