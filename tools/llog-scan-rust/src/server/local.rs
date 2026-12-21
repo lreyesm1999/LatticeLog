@@ -321,7 +321,7 @@ impl LocalStore {
         &self,
         mut selection: Selection,
         sequence: u64,
-        mut output: impl FnMut(Value) -> io::Result<()>,
+        mut output: impl FnMut(Value) -> io::Result<()> + Send,
     ) -> Result<bool, Error> {
         selection.descending = false;
         let mut cursor = self.cursor(selection, now_nanos())?;
@@ -550,7 +550,11 @@ impl LocalStore {
         Ok(evidence::sequence(reference)?)
     }
 
-    pub fn export(&self, selection: Selection, output: &mut impl Write) -> Result<bool, Error> {
+    pub fn export(
+        &self,
+        selection: Selection,
+        output: &mut (impl Write + Send),
+    ) -> Result<bool, Error> {
         let cursor = self.cursor(selection, now_nanos())?;
         let mut export = exchange::Export::new(&self.0.store_id)?;
         let mut write_error = None;
@@ -579,7 +583,7 @@ impl LocalStore {
         &self,
         selection: Selection,
         format: ExportFormat,
-        output: &mut impl Write,
+        output: &mut (impl Write + Send),
     ) -> Result<(bool, u64, String), Error> {
         let mut exporter = formats::Exporter::new(format, output);
         let partial = self.export(selection, &mut exporter)?;
