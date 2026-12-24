@@ -39,7 +39,8 @@ appears only for tokens with the `admin` scope.
 The tab is grouped as System, Data management, Protection and Automation. Every page has its own address
 (`/ui#admin/<section>`, `/ui#admin/namespaces/<namespace>` for one namespace), so it can be bookmarked or shared, and a
 shortcut: `g` then the key shown in the sidebar, `/` to search the table on the page, `[` to fold the sidebar and `?`
-for the list. A restricted admin sees only their namespaces; pages that need a global admin are hidden. Figures the
+for the list. The other tabs have addresses too (`/ui#search/<namespace>`), and a reload stays on the page with its
+filters; the filters are kept in the browser tab's history, not in the address. A restricted admin sees only their namespaces; pages that need a global admin are hidden. Figures the
 server does not measure are shown as unknown, never estimated.
 
 The console speaks English and Spanish. It follows the browser's language until the **EN/ES** button in the top bar

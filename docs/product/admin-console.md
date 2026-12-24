@@ -61,7 +61,8 @@ All three levels were implemented; the gaps are in section 8.
 ### Console architecture
 
 - `ui/admin.js`: the core. Section registry with four groups (System; Data management; Protection; Automation),
-  hash routing `#admin/<section>/<arg>` with history, collapsible sidebar (remembered), breadcrumbs, scope chips,
+  hash routing `#admin/<section>/<arg>` with history (shared with the other tabs: `remember()` in `ui/app.js`), menus and
+  tooltips in the browser's top layer (`openLayer()` in `ui/app.js`, never a `z-index` in a page), collapsible sidebar (remembered), breadcrumbs, scope chips,
   keyboard chords (`g` + key per section, `/` search, `[` sidebar, `?` help), and the component library: page,
   panel, figures, health and status chips (icon and word, never colour alone), notices, empty states by kind
   (none, filtered, forbidden, offline, unconfigured, unimplemented, error), table (search, filters, sort, paging,

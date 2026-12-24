@@ -9,6 +9,19 @@
   1.20×, `overview` 1.16×. Blocks are now inflated with zlib-rs (already a flate2 dependency; writers keep flate2);
   `text CONTAINS` and `STARTSWITH` skip formatting numbers whose text cannot contain the needle; `stats --by` no
   longer copies the group key of every record.
+- Console: every page has its own address (`#search/<source>`, `#stats/<source>`, `#sources/<folder>`, …), not only
+  Administration, and Back and Forward go through pages, folders and searches. The filters of a search stay in the
+  tab's history, not in the address.
+
+### Fixed
+
+- Console: after a visit to Administration, reloading any other page went back to Administration. A reload now stays on
+  the page, with its source, filters and time range; reloading Administration with no source chosen no longer shows an
+  empty page.
+- Console: the "⋯" menus of a table opened under the rows below, the chart's tooltip under the top bar, explanations of
+  terms were cut by their table, and notices showed behind an open dialog. Menus, tooltips and notices now open over
+  everything, stay inside the window, and Escape or a click elsewhere closes them (the Columns menu too).
+- Console: the top bar stays in place when a long page scrolls.
 
 ## 0.3.0-alpha.9 — 2026-12-12
 

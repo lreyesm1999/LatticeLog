@@ -24,9 +24,11 @@ function takeHashSetupCode() {
 }
 const linkedSetupCode = takeHashSetupCode();
 
-// The open tab and explorer folder survive a reload of this tab (sessionStorage, like the token); a new tab starts in
-// the explorer.
+// Every page has its address (#search/<source>, #sources/<folder>, #admin/<section>...): a reload, Back and Forward and
+// a bookmark open that page. The last one is also kept in sessionStorage, like the token, for an address without a
+// page (a new #token= link); a new tab starts in the explorer.
 const VIEWS = ["sources", "search", "stats", "catalog", "admin", "access"];
+const SOURCE_VIEWS = ["search", "stats", "catalog"]; // these show one source, named in their address
 function loadSession(key) { try { return sessionStorage.getItem(key) || ""; } catch { return ""; } }
 function saveSession(key, value) { try { sessionStorage.setItem(key, value || ""); } catch { /* blocked storage: not remembered */ } }
 
@@ -34,15 +36,25 @@ function loadPrefs() { try { return JSON.parse(localStorage.getItem("ll-prefs") 
 function savePrefs() { try { localStorage.setItem("ll-prefs", JSON.stringify({ range: state.range, order: $("order").value, by: state.statsBy })); } catch { /* private mode */ } }
 const prefs = loadPrefs();
 
+/** The page in the address: { view, arg } (arg: a source or a folder), or null when it names none. */
+function readPlace() {
+  const m = /^#([a-z]+)(?:\/(.*))?$/.exec(location.hash);
+  if (!m || !VIEWS.includes(m[1])) return null;
+  let arg = "";
+  try { arg = decodeURIComponent(m[2] || ""); } catch { /* a malformed address: the page without its argument */ }
+  return { view: m[1], arg };
+}
+const firstPlace = readPlace();
+
 const state = {
   token: sessionStorage.getItem("ll-token") || "",
-  ns: sessionStorage.getItem("ll-ns") || "",
+  ns: (firstPlace && SOURCE_VIEWS.includes(firstPlace.view) && firstPlace.arg) || sessionStorage.getItem("ll-ns") || "",
   namespaces: [],     // names of the sources that hold data (can be opened)
   sources: [],        // every source as /v1/sources describes it
   roots: [],          // registered folders, also the ones without sources yet
   fallback: false,    // talking to a server or an older service without /v1/sources
   manage: false,      // this page may manage remote access (opened on the service's machine with its token)
-  view: VIEWS.includes(loadSession("ll-view")) ? loadSession("ll-view") : "sources",
+  view: firstPlace?.view || (VIEWS.includes(loadSession("ll-view")) ? loadSession("ll-view") : "sources"),
   cursor: null,
   loadingMore: false, // the next page of the current search is being fetched (infinite scroll)
   events: [],
@@ -142,10 +154,95 @@ function bytes(n) {
 function toast(text) {
   const t = $("toast");
   t.textContent = text;
-  t.hidden = false;
+  raise(t); // over an open dialog too
   clearTimeout(toast.timer);
-  toast.timer = setTimeout(() => { t.hidden = true; }, 1800);
+  toast.timer = setTimeout(() => lower(t), 1800);
 }
+
+// ------------------------------------------------------------------ menus and tooltips over the page
+
+// They open in the browser's top layer (popover), so no table, sticky header or dialog covers or clips them. A browser
+// without popovers shows them as fixed boxes above the page.
+function raise(el) {
+  el.classList.add("layer");
+  el.hidden = false;
+  if (!el.showPopover) return;
+  el.popover = "manual";
+  if (el.matches(":popover-open")) el.hidePopover(); // shown again, it goes over what opened since
+  el.showPopover();
+}
+function lower(el) {
+  if (el.hidePopover && el.matches(":popover-open")) el.hidePopover();
+  el.hidden = true;
+}
+
+/** Puts a raised box under its anchor (side "top": over it), on the other side when it only fits there, inside the window. */
+function place(el, anchor, { align = "start", side = "bottom", gap = 6 } = {}) {
+  const a = anchor.getBoundingClientRect();
+  const edge = 8;
+  const scrolled = el.scrollTop;
+  el.style.maxHeight = "";
+  const { offsetWidth: w, offsetHeight: height } = el;
+  const above = a.top - gap - edge;
+  const below = window.innerHeight - a.bottom - gap - edge;
+  const up = side === "top" ? above >= height || above >= below : below < height && above > below;
+  const fit = Math.min(height, Math.max(80, up ? above : below));
+  if (fit < height) { el.style.maxHeight = `${fit}px`; el.scrollTop = scrolled; }
+  const x = align === "end" ? a.right - w : align === "center" ? a.left + a.width / 2 - w / 2 : a.left;
+  el.style.left = `${Math.max(edge, Math.min(x, document.documentElement.clientWidth - w - edge))}px`;
+  el.style.top = `${Math.max(edge, up ? a.top - gap - fit : a.bottom + gap)}px`;
+}
+
+/**
+ * Opens a menu next to its button. It follows the button while the page scrolls or the menu changes size, and calls
+ * onclose for a click elsewhere, Escape, or when the button leaves the screen. Returns the function that closes it.
+ */
+function openLayer(el, anchor, { onclose, ...where }) {
+  const events = new AbortController();
+  const { signal } = events;
+  const close = () => { events.abort(); sizes.disconnect(); lower(el); };
+  const dismiss = () => { close(); onclose?.(); };
+  const follow = () => {
+    const a = anchor.getBoundingClientRect();
+    const gone = !el.isConnected || !a.width || a.bottom < 0 || a.top > window.innerHeight;
+    if (gone) dismiss(); else place(el, anchor, where);
+  };
+  const sizes = new ResizeObserver(follow);
+  raise(el);
+  place(el, anchor, where);
+  sizes.observe(el);
+  document.addEventListener("pointerdown", (ev) => { if (!el.contains(ev.target) && !anchor.contains(ev.target)) dismiss(); }, { capture: true, signal });
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key !== "Escape") return;
+    ev.preventDefault(); ev.stopPropagation(); // only the menu closes, not the dialog or panel it is in
+    dismiss(); anchor.focus();
+  }, { capture: true, signal });
+  window.addEventListener("scroll", (ev) => { if (!el.contains(ev.target)) follow(); }, { capture: true, passive: true, signal });
+  window.addEventListener("resize", follow, { signal });
+  return close;
+}
+
+// Explanations of terms: an element with data-tip shows it on hover and on keyboard focus.
+const tip = { el: null, of: null };
+function showTip(of) {
+  if (tip.of === of) return;
+  hideTip();
+  if (!tip.el) { tip.el = h("div", { class: "tip-box", "aria-hidden": "true", hidden: true }); document.body.append(tip.el); } // the term's label already says it
+  tip.of = of;
+  tip.el.textContent = of.dataset.tip;
+  raise(tip.el);
+  place(tip.el, of);
+}
+function hideTip() { if (tip.of) { tip.of = null; lower(tip.el); } }
+document.addEventListener("pointerover", (ev) => { const of = ev.target.closest?.("[data-tip]"); if (of) showTip(of); else hideTip(); });
+document.addEventListener("focusin", (ev) => { const of = ev.target.closest?.("[data-tip]"); if (of?.matches(":focus-visible")) showTip(of); else hideTip(); });
+document.addEventListener("focusout", hideTip);
+document.documentElement.addEventListener("pointerleave", hideTip);
+document.addEventListener("keydown", (ev) => { if (ev.key === "Escape") hideTip(); });
+window.addEventListener("scroll", hideTip, { capture: true, passive: true });
+
+// The top bar wraps to more rows in a narrow window: what sticks or scrolls under it needs its real height.
+new ResizeObserver(() => document.documentElement.style.setProperty("--topbar-h", `${document.querySelector(".topbar").offsetHeight}px`)).observe(document.querySelector(".topbar"));
 
 // ------------------------------------------------------------------ filters
 
@@ -352,11 +449,14 @@ async function connect() {
     if (typeof adminProbe === "function") await adminProbe();
     if (state.view === "admin" && $("tabs").querySelector('[data-view="admin"]').hidden) state.view = "sources";
     // Search, Overview and Storage show one source: with none chosen in this tab, start in the explorer instead.
-    if (!state.ns && !["sources", "admin", "access"].includes(state.view)) state.view = "sources";
+    if (!state.ns && SOURCE_VIEWS.includes(state.view)) state.view = "sources";
     syncTabs();
-    if (state.view === "sources") renderExplorer();
-    else if (state.view === "access") renderAccess();
-    else await sourceChanged();
+    if (state.view === "sources") await renderExplorer();
+    remember(true);
+    if (state.view === "access") renderAccess();
+    else if (state.view === "admin") { renderAdmin(); if (state.ns) loadSpan(); } // Administration needs no source
+    else if (state.view !== "sources") await sourceChanged(restored);
+    restored = false; // only the first page comes from the history
     startLive();
   } catch (err) {
     setStatus(tx("Not connected"), "bad");
@@ -416,12 +516,14 @@ function fitRange() {
   return tx("Nothing in {before} (newest event {ago}), so this shows {fit}.", { before: RANGE_LABEL[before], ago: ago(sp.max), fit: RANGE_LABEL[fit] });
 }
 
-async function sourceChanged() {
-  state.zoom = null;
+/** keep: the search came back from the browser's history, so its time range stays as it was. */
+async function sourceChanged(keep = false) {
+  if (!keep) state.zoom = null;
   renderChips();
   if (!state.ns) { showNoSource(); return; }
   if (!await loadSpan()) return;
-  const note = fitRange();
+  const note = keep ? null : fitRange();
+  remember(true);
   await refreshView(note);
 }
 
@@ -504,6 +606,7 @@ async function runSearch(more = false, note = null, quiet = false) {
   const tbody = $("events").tBodies[0];
   let pending = [];
   if (!more) {
+    if (!quiet) remember();
     $("live-pill").hidden = true;
     state.searchedWhere = $("where").value;
   }
@@ -767,7 +870,7 @@ function bucketRange(t, width) {
 function histTip(ev) {
   const cell = ev.target.closest(".b");
   const tip = $("hist-tip");
-  if (!cell) { tip.hidden = true; return; }
+  if (!cell) { lower(tip); return; }
   const b = hist.bars[Number(cell.dataset.i)];
   if (!b) return;
   tip.replaceChildren(
@@ -775,17 +878,15 @@ function histTip(ev) {
     h("span", { text: txn("{n} event", "{n} events", b.n, { n: num(b.n) }) }),
     hist.errors === null ? null : h("span", { class: b.e ? "bad" : "muted", text: hist.errors === undefined ? tx("errors: counting…") : txn("{n} error", "{n} errors", b.e, { n: num(b.e) }) }),
     b.n ? h("span", { class: "muted", text: tx("Click to see only this period") }) : null);
-  tip.hidden = false;
-  const box = $("histogram").getBoundingClientRect();
-  const r = cell.getBoundingClientRect();
-  const x = Math.min(Math.max(r.left + r.width / 2 - box.left, 90), box.width - 90);
-  tip.style.left = `${x}px`;
+  if (tip.hidden) raise(tip);
+  place(tip, cell, { side: "top", align: "center" });
 }
 $("hist-bars").addEventListener("mousemove", histTip);
-$("hist-bars").addEventListener("mouseleave", () => { $("hist-tip").hidden = true; });
+$("hist-bars").addEventListener("mouseleave", () => lower($("hist-tip")));
+window.addEventListener("scroll", () => lower($("hist-tip")), { passive: true });
 $("hist-bars").addEventListener("click", (ev) => {
   const b = hist.bars[Number(ev.target.closest(".b")?.dataset.i)];
-  if (b?.n) { $("hist-tip").hidden = true; zoomTo(b.t, b.t + hist.width); }
+  if (b?.n) { lower($("hist-tip")); zoomTo(b.t, b.t + hist.width); }
 });
 // The chart can be folded away (remembered per browser).
 function setHistFolded(folded) {
@@ -1123,7 +1224,7 @@ function isUnder(path, base) {
 }
 const relParts = (path, base) => pathParts(trimSep(path).slice(trimSep(base).length));
 
-const ex = { nodes: new Map(), locOf: new Map(), derived: new Map(), listKey: "", node: loadSession("ll-folder") || null, sel: null, filter: "", sort: { key: "name", dir: 1 }, open: new Set(), rows: [], stats: new Map(), seq: 0 };
+const ex = { nodes: new Map(), locOf: new Map(), derived: new Map(), listKey: "", node: firstPlace?.view === "sources" ? firstPlace.arg || "all" : loadSession("ll-folder") || null, sel: null, filter: "", sort: { key: "name", dir: 1 }, open: new Set(), rows: [], stats: new Map(), seq: 0 };
 
 /**
  * The folder tree: one location per registered root (and latticelog.toml project), its subfolders down to each
@@ -1442,6 +1543,7 @@ function goFolder(id) {
   for (let n = ex.nodes.get(id); n; n = n.parent) ex.open.add(n.id);
   ex.sel = null;
   renderExplorerParts();
+  remember();
 }
 
 function goUp() {
@@ -1660,6 +1762,8 @@ async function openSource(name, view = "search", setup = null) {
   if (setup) setup();
   state.view = view;
   syncTabs();
+  remember();
+  window.scrollTo(0, 0);
   await sourceChanged();
 }
 
@@ -2093,6 +2197,8 @@ function syncTabs() {
   saveSession("ll-view", view);
   for (const b of $("tabs").children) b.classList.toggle("active", b.dataset.view === view);
   for (const v of VIEWS) $("view-" + v).hidden = v !== view;
+  // Administration names its section in the title once it is drawn.
+  if (view !== "admin") document.title = `${$("tabs").querySelector(`[data-view="${view}"]`).textContent} · LatticeLog`;
   $("source-span").hidden = view === "sources" || view === "admin" || view === "access";
   $("source-btn").classList.toggle("active", view === "sources");
   if (view !== "search") { closeDetail(); $("to-top").hidden = true; }
@@ -2101,15 +2207,80 @@ function syncTabs() {
 function switchView(view) {
   state.view = view;
   syncTabs();
+  remember();
+  window.scrollTo(0, 0);
   refreshView();
 }
+
+// ------------------------------------------------------------------ the address and the browser's history
+
+/** What Search is showing. It goes with each history entry (history.state), not in the address: filters hold log data. */
+function searchSnapshot() {
+  return { where: $("where").value, level: state.level, chips: state.chips.map((c) => c.expr), range: state.range,
+    since: $("since-custom").value, zoom: state.zoom, order: $("order").value };
+}
+/** Puts back the search of a history entry; false when the entry has none (a typed or bookmarked address). */
+function restoreSearch(s) {
+  if (!s || typeof s !== "object" || !Array.isArray(s.chips)) return false;
+  $("where").value = s.where || "";
+  $("since-custom").value = s.since || "";
+  $("order").value = s.order === "asc" ? "asc" : "desc";
+  setLevel(s.level || "");
+  state.chips = s.chips.map((expr) => ({ expr }));
+  setRange(s.range === "custom" || s.range === "all" || s.range in RANGES ? s.range : "24h");
+  state.zoom = s.zoom || null;
+  renderChips();
+  syncClear();
+  return true;
+}
+
+/** The address of the page on screen; readPlace and admin.js's readAddress read it back. */
+function address() {
+  let page = state.view;
+  let arg = "";
+  if (page === "admin") { page = `admin/${adm.section}`; arg = adm.arg; }
+  else if (page === "sources") arg = ex.node === "all" ? "" : ex.node;
+  else if (SOURCE_VIEWS.includes(page)) arg = state.ns;
+  return `#${page}${arg ? "/" + encodeURIComponent(arg) : ""}`;
+}
+
+/**
+ * Records the page on screen, so a reload stays on it and Back returns to the one before. replace: the current entry
+ * is corrected (the first page, a range widened by the console) instead of adding a step to go back through.
+ */
+function remember(replace = false) {
+  const hash = address();
+  const entry = { search: searchSnapshot() };
+  if (location.hash === hash && JSON.stringify(history.state) === JSON.stringify(entry)) return;
+  history[replace ? "replaceState" : "pushState"](entry, "", hash);
+}
+
+// Back, Forward and typed or clicked addresses (#admin/... ones too, read by admin.js).
+window.addEventListener("popstate", async () => {
+  if ($("app").hidden || /[#&]token=/.test(location.hash)) return; // a new token: the hashchange listener connects with it
+  const to = readPlace();
+  if (!to || $("tabs").querySelector(`[data-view="${to.view}"]`).hidden) { remember(true); return; }
+  closePalette();
+  closeDetail();
+  const kept = restoreSearch(history.state?.search);
+  const ns = SOURCE_VIEWS.includes(to.view) && state.namespaces.includes(to.arg) ? to.arg : state.ns;
+  const moved = ns !== state.ns;
+  if (moved) { state.ns = ns; sessionStorage.setItem("ll-ns", ns); touchRecent(ns); renderSourceButton(); }
+  if (to.view === "admin") readAddress();
+  if (to.view === "sources") { ex.node = ex.nodes.has(to.arg) ? to.arg : "all"; ex.sel = null; ex.filter = ""; $("ex-filter").value = ""; $("ex-clear").hidden = true; }
+  state.view = to.view;
+  syncTabs();
+  remember(true); // an address that named something unknown now says what is shown
+  if (!kept) window.scrollTo(0, 0);
+  if (moved) await sourceChanged(kept); else await refreshView();
+});
 
 function refreshView(note) {
   if (state.view === "sources") return renderExplorer("reload");
   if (state.view === "admin") return typeof renderAdmin === "function" ? renderAdmin() : undefined;
   if (state.view === "access") return renderAccess();
   if (!state.ns) {
-    if (state.view !== "search") { state.view = "search"; syncTabs(); }
+    if (state.view !== "search") { state.view = "search"; syncTabs(); remember(true); }
     showNoSource();
     return;
   }
@@ -2153,16 +2324,17 @@ const FILTER_FIELDS = [
   { label: tx("Exception type"), by: "exception.type", field: "exception.type", hint: tx("Events that carry an exception") },
   { label: tx("Has a trace"), expr: "EXISTS(trace_id)", hint: tx("Events that belong to a distributed trace") },
 ];
-const fmenu = { field: null, values: [], sel: 0 };
+const fmenu = { field: null, values: [], sel: 0, close: null };
 
 function openFilterMenu() {
   fmenu.field = null;
-  renderFilterMenu();
-  $("filter-menu").hidden = false;
+  fmenu.close = openLayer($("filter-menu"), $("add-filter"), { onclose: closeFilterMenu });
+  renderFilterMenu(); // once shown: it moves the focus into the menu
   $("add-filter").setAttribute("aria-expanded", "true");
 }
 function closeFilterMenu() {
-  $("filter-menu").hidden = true;
+  fmenu.close?.();
+  fmenu.close = null;
   $("add-filter").setAttribute("aria-expanded", "false");
 }
 
@@ -2232,7 +2404,6 @@ function markFilterValues(list) {
 }
 
 $("add-filter").addEventListener("click", () => { if ($("filter-menu").hidden) openFilterMenu(); else closeFilterMenu(); });
-document.addEventListener("mousedown", (ev) => { if (!$("filter-menu").hidden && !ev.target.closest(".add-filter-wrap")) closeFilterMenu(); });
 
 $("auth").addEventListener("submit", (ev) => {
   ev.preventDefault();
@@ -2340,7 +2511,6 @@ document.addEventListener("keydown", (ev) => {
     return;
   }
   if (ev.key === "Escape" && !$("palette").hidden) { closePalette(); return; }
-  if (ev.key === "Escape" && !$("filter-menu").hidden) { closeFilterMenu(); $("add-filter").focus(); return; }
   if (ev.key === "Escape") {
     if (typing) { ev.target.blur(); return; }
     if (!$("detail").hidden) closeDetail();
@@ -2368,6 +2538,7 @@ document.addEventListener("keydown", (ev) => {
 $("order").value = prefs.order === "asc" ? "asc" : "desc";
 setRange(state.range in RANGES || state.range === "all" ? state.range : "24h");
 setLevel("");
+let restored = restoreSearch(history.state?.search); // a reload keeps the search
 // First-run setup (latticelog-server with no administrator yet): the console asks for the one-time code the operator
 // reads on the server, creates the first admin token and shows it once. The per-user service has no /v1/setup.
 async function setupRequired() {
@@ -2429,8 +2600,9 @@ $("setup-continue").addEventListener("click", () => {
   connect();
 });
 
-if (state.token) connect();
-else {
+// Once every script has run: the administration sections register in theirs, and the address may name one.
+document.addEventListener("DOMContentLoaded", () => {
+  if (state.token) { connect(); return; }
   setStatus(tx("Not connected"), "bad");
   showConnect("");
   setupRequired().then((required) => {
@@ -2438,4 +2610,4 @@ else {
     showSetup();
     if (linkedSetupCode) $("setup-code").value = linkedSetupCode;
   });
-}
+});
