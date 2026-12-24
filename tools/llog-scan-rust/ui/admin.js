@@ -166,9 +166,6 @@ async function adminProbe() {
     if (me.scopes?.includes("admin") && me.features?.admin_api) adm.me = me;
   } catch { /* a per-user service or an older server: no administration here */ }
   tab.hidden = !adm.me;
-  if (!adm.me && state.view === "admin") switchView("sources");
-  // An address such as #admin/namespaces/acme~web opens that page (app.js shows the view after this).
-  if (adm.me && readAddress()) state.view = "admin";
 }
 
 /** Runs an action, reports it, and redraws the section. Returns the result, or null when it failed. */
@@ -360,29 +357,22 @@ ui.menu = (items, label) => {
   const wrap = h("span", { class: "adm-menu" });
   const pop = h("div", { class: "adm-menu-pop", role: "menu", hidden: true });
   const btn = h("button", { type: "button", class: "ghost icon-btn small", "aria-haspopup": "menu", "aria-expanded": "false", "aria-label": label || tx("More actions"), title: label || tx("More actions"), text: "⋯" });
-  const close = () => { pop.hidden = true; btn.setAttribute("aria-expanded", "false"); document.removeEventListener("click", outside, true); };
-  const outside = (ev) => { if (!wrap.contains(ev.target)) close(); };
+  let closeLayer = null;
+  const close = () => { closeLayer?.(); closeLayer = null; btn.setAttribute("aria-expanded", "false"); };
   const entries = list.map((it) => h("button", { type: "button", role: "menuitem", class: it.danger ? "danger-text" : "",
     "aria-disabled": it.disabled ? "true" : null, title: it.disabled || it.hint || null,
     onclick: (ev) => { ev.stopPropagation(); if (it.disabled) { toast(it.disabled); return; } close(); it.run(); } }, it.label));
   pop.append(...entries);
   btn.addEventListener("click", (ev) => {
     ev.stopPropagation();
-    if (!pop.hidden) { close(); return; }
-    pop.hidden = false; btn.setAttribute("aria-expanded", "true");
-    // fixed to the viewport so a scrolling table does not clip it; it closes when the page scrolls
-    const r = btn.getBoundingClientRect();
-    const below = window.innerHeight - r.bottom > pop.offsetHeight + 8;
-    pop.style.top = `${below ? r.bottom + 4 : Math.max(8, r.top - pop.offsetHeight - 4)}px`;
-    pop.style.left = `${Math.max(8, r.right - pop.offsetWidth)}px`;
+    if (closeLayer) { close(); return; }
+    closeLayer = openLayer(pop, btn, { align: "end", gap: 4, onclose: close });
+    btn.setAttribute("aria-expanded", "true");
     entries[0]?.focus({ preventScroll: true });
-    document.addEventListener("click", outside, true);
-    window.addEventListener("scroll", close, { once: true, capture: true });
   });
   pop.addEventListener("keydown", (ev) => {
     const i = entries.indexOf(document.activeElement);
-    if (ev.key === "Escape") { ev.preventDefault(); close(); btn.focus(); }
-    else if (ev.key === "ArrowDown") { ev.preventDefault(); entries[(i + 1) % entries.length].focus(); }
+    if (ev.key === "ArrowDown") { ev.preventDefault(); entries[(i + 1) % entries.length].focus(); }
     else if (ev.key === "ArrowUp") { ev.preventDefault(); entries[(i - 1 + entries.length) % entries.length].focus(); }
   });
   wrap.append(btn, pop);
@@ -514,8 +504,15 @@ ui.table = ({ id, columns, rows, search, filters = [], pageSize = 25, empty, onR
   });
   const optional = columns.filter((c) => c.optional);
   const colBtn = optional.length ? h("details", { class: "adm-cols" }, h("summary", { title: tx("Show or hide columns"), text: tx("Columns") }),
-    h("div", { class: "menu" }, ...optional.map((c) => { const ck = ui.check(c.label, !prefs.hidden.includes(c.key)); ck.input.addEventListener("change", () => {
+    h("div", { class: "menu", hidden: true }, ...optional.map((c) => { const ck = ui.check(c.label, !prefs.hidden.includes(c.key)); ck.input.addEventListener("change", () => {
       prefs.hidden = ck.input.checked ? prefs.hidden.filter((k) => k !== c.key) : [...prefs.hidden, c.key]; if (id) saveTablePrefs(id, prefs); draw(); }); return ck; }))) : null;
+  if (colBtn) {
+    let closeLayer = null;
+    colBtn.addEventListener("toggle", () => {
+      closeLayer?.();
+      closeLayer = colBtn.open ? openLayer(colBtn.querySelector(".menu"), colBtn.querySelector("summary"), { align: "end", gap: 4, onclose: () => { colBtn.open = false; } }) : null;
+    });
+  }
   const bar = searchBox || filterEls.length || colBtn || toolbar.length ? h("div", { class: "adm-table-bar" }, searchBox, ...filterEls, h("span", { class: "spacer" }), ...toolbar, colBtn) : null;
   wrap.append(...[bar, body].filter(Boolean));
 
@@ -734,22 +731,18 @@ function readAddress() {
   const m = /^#admin(?:\/([a-z-]+))?(?:\/(.+))?$/.exec(location.hash);
   if (!m) return false;
   adm.section = m[1] && ADMIN.sections.has(m[1]) ? m[1] : adm.section;
-  adm.arg = m[2] ? decodeURIComponent(m[2]) : "";
+  try { adm.arg = m[2] ? decodeURIComponent(m[2]) : ""; } catch { adm.arg = ""; } // a malformed address
   return true;
 }
 
 /** Opens a section (and an optional argument such as a namespace); the address can be bookmarked and shared. */
 function go(section, arg = "") {
-  const hash = `#admin/${section}${arg ? "/" + encodeURIComponent(arg) : ""}`;
-  if (location.hash !== hash) history.pushState(null, "", hash);
   adm.section = section; adm.arg = arg;
   saveSession("ll-admin", section);
-  if (state.view !== "admin") switchView("admin"); else renderAdmin();
+  switchView("admin");
 }
 ui.go = go;
 ui.link = (section, arg, text) => h("a", { href: `#admin/${section}${arg ? "/" + encodeURIComponent(arg) : ""}`, text });
-
-window.addEventListener("popstate", () => { if (readAddress() && adm.me) { if (state.view !== "admin") switchView("admin"); else renderAdmin(); } });
 
 function collapsed() { try { return localStorage.getItem("ll-adm-nav") === "collapsed"; } catch { return false; } }
 
@@ -841,14 +834,7 @@ document.addEventListener("keydown", (ev) => {
   }
 });
 
-// The sections register after this file; open the section in the address once they have.
+// The sections register after this file; take the one in the address (or the last one open) once they have.
 document.addEventListener("DOMContentLoaded", () => {
-  const fromAddress = readAddress();
-  if (!fromAddress) { const saved = loadSession("ll-admin"); if (saved) adm.section = saved; }
-  // app.js may have connected before this file loaded.
-  if (state.token && !$("app").hidden) adminProbe().then(() => {
-    if (!adm.me) return;
-    if (fromAddress && state.view !== "admin") switchView("admin");
-    else if (state.view === "admin") { syncTabs(); renderAdmin(); }
-  });
+  if (!readAddress()) { const saved = loadSession("ll-admin"); if (ADMIN.sections.has(saved)) adm.section = saved; }
 });
