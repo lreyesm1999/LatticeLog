@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0-alpha.10 — 2026-12-24
 
 ### Changed
 
