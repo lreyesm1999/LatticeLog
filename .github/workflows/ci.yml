@@ -305,6 +305,23 @@ jobs:
       - name: Smoke test in a bare container (debian; OpenSSL is the only library added)
         if: runner.os == 'Linux'
         run: docker run --rm -v "$PWD:/w" -w /w debian:bookworm-slim sh -c "apt-get update -qq && apt-get install -y -qq libssl3 >/dev/null && sh scripts/smoke-native.sh native/latticelog"
+      - name: Docker engine (now and then not running yet on the Windows runner)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $deadline = (Get-Date).AddMinutes(2)
+          while ($true) {
+            docker version --format 'Docker {{.Server.Version}}'
+            if ($LASTEXITCODE -eq 0) { break }
+            if ((Get-Date) -gt $deadline) {
+              Get-Service docker -ErrorAction Continue | Format-List Status, StartType
+              Write-Host "::error::The runner's Docker engine did not start in 2 minutes."
+              exit 1
+            }
+            Start-Service docker -ErrorAction Continue
+            Start-Sleep -Seconds 5
+          }
       - name: Smoke test in a bare container (Windows Server Core)
         if: runner.os == 'Windows'
         shell: pwsh
