@@ -692,7 +692,8 @@ pub fn run_with_file(mut options: RunOptions) -> io::Result<()> {
     )
 }
 
-/// Locks `data/server.lock` for as long as the returned file lives; fails at once if another process holds it.
+/// Locks `data/server.lock` for as long as the returned file lives; fails if another process holds it (on Unix after
+/// a short wait: see [`store::try_lock_settled`]).
 pub fn lock_data(data: &Path) -> io::Result<fs::File> {
     fs::create_dir_all(data)?;
     let file = fs::OpenOptions::new()
@@ -701,16 +702,20 @@ pub fn lock_data(data: &Path) -> io::Result<fs::File> {
         .create(true)
         .truncate(false)
         .open(data.join("server.lock"))?;
-    match file.try_lock() {
+    #[cfg(unix)]
+    let locked = store::try_lock_settled(&file);
+    #[cfg(not(unix))]
+    let locked = file.try_lock().map_err(io::Error::from);
+    match locked {
         Ok(()) => Ok(file),
-        Err(fs::TryLockError::WouldBlock) => Err(io::Error::new(
+        Err(error) if error.kind() == io::ErrorKind::WouldBlock => Err(io::Error::new(
             io::ErrorKind::WouldBlock,
             format!(
                 "{} is in use by a running server: stop it first",
                 data.display()
             ),
         )),
-        Err(fs::TryLockError::Error(error)) => Err(error),
+        Err(error) => Err(error),
     }
 }
 

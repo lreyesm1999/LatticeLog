@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- `latticelog-server`: on Linux and macOS, `init` and the other commands that need the server stopped could report
+  "in use by a running server" with no server running, when a child process was starting at that moment. The data
+  folder's lock is now retried for up to 2 s, as the store lock already was. With a server really running, these
+  commands (and `doctor`) take up to 2 s longer to say so.
+
 ## 0.3.0-alpha.10 — 2026-12-24
 
 ### Changed
