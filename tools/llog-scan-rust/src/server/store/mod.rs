@@ -2115,16 +2115,16 @@ fn lock_store(dir: &Path) -> Result<File> {
     Ok(lock)
 }
 
-/// How long a store lock that looks held is tried again before the store is reported in use.
+/// How long a store or data folder lock that looks held is tried again before it is reported in use.
 #[cfg(unix)]
 const LOCK_SETTLE: Duration = Duration::from_secs(2);
 
 /// Locks `file`, waiting [`LOCK_SETTLE`] for a lock that only a starting child process holds. The descriptor is
 /// close-on-exec, but a child spawned by another thread of this process has a copy of every descriptor until its
-/// program is loaded (milliseconds on macOS), and that copy keeps a `flock` the store dropped a moment ago held.
-/// A writer that really holds the store keeps it longer and is still reported as `WouldBlock`.
+/// program is loaded (milliseconds on macOS), and that copy keeps a `flock` this process dropped a moment ago held.
+/// A process that really holds the lock keeps it longer and is still reported as `WouldBlock`.
 #[cfg(unix)]
-fn try_lock_settled(file: &File) -> io::Result<()> {
+pub(super) fn try_lock_settled(file: &File) -> io::Result<()> {
     let deadline = std::time::Instant::now() + LOCK_SETTLE;
     loop {
         match file.try_lock() {
@@ -2196,9 +2196,8 @@ mod lock_tests {
 
     /// Children spawned by another thread hold copies of every descriptor until their program loads: locking,
     /// unlocking and locking a store again meanwhile must not report it in use.
-    #[test]
-    fn a_store_lock_survives_children_spawned_meanwhile() {
-        let dir = std::env::temp_dir().join(format!("latticelog-lockspawn-{}", std::process::id()));
+    fn relocks_while_children_start(name: &str, lock: impl Fn(&Path) -> io::Result<File>) {
+        let dir = std::env::temp_dir().join(format!("latticelog-{name}-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let stop = Arc::new(AtomicBool::new(false));
         let spawners: Vec<_> = (0..2)
@@ -2220,9 +2219,9 @@ mod lock_tests {
         let started = std::time::Instant::now();
         let mut result = Ok(());
         while result.is_ok() && started.elapsed() < Duration::from_secs(3) {
-            result = lock_store(&dir).and_then(|first| {
+            result = lock(&dir).and_then(|first| {
                 drop(first);
-                lock_store(&dir).map(drop)
+                lock(&dir).map(drop)
             });
         }
         stop.store(true, Ordering::Relaxed);
@@ -2233,17 +2232,37 @@ mod lock_tests {
         result.unwrap();
     }
 
-    /// A lock another open file really holds is still refused, after the settle time.
     #[test]
-    fn a_held_store_lock_is_still_refused() {
-        let dir = std::env::temp_dir().join(format!("latticelog-lockheld-{}", std::process::id()));
+    fn a_store_lock_survives_children_spawned_meanwhile() {
+        relocks_while_children_start("lockspawn", lock_store);
+    }
+
+    #[test]
+    fn a_data_lock_survives_children_spawned_meanwhile() {
+        relocks_while_children_start("datalockspawn", crate::server::lock_data);
+    }
+
+    /// A lock another open file really holds is still refused, after the settle time.
+    fn refuses_a_held_lock(name: &str, lock: impl Fn(&Path) -> io::Result<File>) {
+        let dir = std::env::temp_dir().join(format!("latticelog-{name}-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
-        let held = lock_store(&dir).unwrap();
+        let held = lock(&dir).unwrap();
         let started = std::time::Instant::now();
-        let error = lock_store(&dir).unwrap_err();
+        let error = lock(&dir).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
         assert!(started.elapsed() >= LOCK_SETTLE, "{error}");
         drop(held);
-        lock_store(&dir).unwrap();
+        lock(&dir).unwrap();
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_held_store_lock_is_still_refused() {
+        refuses_a_held_lock("lockheld", lock_store);
+    }
+
+    #[test]
+    fn a_held_data_lock_is_still_refused() {
+        refuses_a_held_lock("datalockheld", crate::server::lock_data);
     }
 }
