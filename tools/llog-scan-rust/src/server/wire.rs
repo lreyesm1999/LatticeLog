@@ -56,7 +56,7 @@ pub fn string(out: &mut Vec<u8>, s: &str) {
 }
 
 fn utf8<'a>(bytes: &mut Bytes<'a>) -> Result<&'a str> {
-    Ok(std::str::from_utf8(bytes.utf8()?).expect("checked UTF-8"))
+    bytes.str()
 }
 
 fn text<'a>(bytes: &mut Bytes<'a>, dict: Option<&[&'a str]>) -> Result<&'a str> {

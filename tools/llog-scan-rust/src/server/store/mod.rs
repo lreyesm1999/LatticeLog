@@ -30,6 +30,8 @@ use std::{
 mod backup;
 mod encoding;
 #[cfg(test)]
+mod ingest_stages;
+#[cfg(test)]
 mod level_curve;
 mod recovery;
 mod repair;

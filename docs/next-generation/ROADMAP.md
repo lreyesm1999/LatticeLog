@@ -5,7 +5,7 @@ Estado por tarea: [IMPLEMENTATION-STATUS.md](IMPLEMENTATION-STATUS.md). Solo una
 | fase | título | estado | qué falta para pasar |
 |---|---|---|---|
 | 0 | Auditoría, línea base, investigación y plan | PASSED | — |
-| I | LatticeCore | IMPLEMENTING | CORE-06 (bloqueada); medidas en Windows y en máquina estable. Hechas: CORE-01 a 05, 07 a 11 |
+| I | LatticeCore | IMPLEMENTING | medidas en Windows y, salvo la ingesta, en máquina estable. Hechas: CORE-01 a 11 |
 | III | LatticeIndex | VALIDATING | 100 M de eventos (10 M ya medido); texto (INDEX-05); planificador por carga (INDEX-04). Hecho: segmento activo (INDEX-06) |
 | IV | LatticeCompress | VALIDATING | medidas en Windows; COMP-05 con un servicio real. Hechas: COMP-01 a 08 (recién escrito −1,7 % frente a JSONL + zstd-3; amplificación de compactación 15 → 3,6 en simulación; contextos `ingest` −29 % en caliente con lotes de 1, formato 0.4) |
 | V | LatticeQuery | NOT_STARTED | perfil; dos fases; paralelismo |

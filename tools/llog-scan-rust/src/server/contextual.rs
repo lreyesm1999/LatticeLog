@@ -44,10 +44,20 @@ impl std::hash::Hasher for TextHasher {
 
 type TextMap<'a, T> = HashMap<&'a str, T, std::hash::BuildHasherDefault<TextHasher>>;
 
+/// Reads the rows twice, first to count their texts and then to write them. Both passes meet the same texts in the same
+/// order, so the second one follows what the first one found instead of looking every text up again.
 struct Encoder<'a> {
-    /// While counting: occurrences and first position. While writing: the dictionary index.
-    counts: TextMap<'a, (u32, u32)>,
-    dictionary: TextMap<'a, u32>,
+    /// The distinct texts in the order they appear, each with its occurrences; `ids` finds them.
+    texts: Vec<(&'a str, u32)>,
+    ids: TextMap<'a, u32>,
+    /// The text at each position of the previous record: the next one often repeats it.
+    recent: Vec<u32>,
+    position: usize,
+    /// The text of every occurrence, and how many the writing pass has met.
+    occurrences: Vec<u32>,
+    written: usize,
+    /// While writing, per text: its dictionary index plus one, or 0 for a text written in place.
+    references: Vec<u32>,
     writing: bool,
     out: Vec<u8>,
 }
@@ -59,8 +69,13 @@ pub fn encode<'a>(
     place: &Placement<'_>,
 ) -> Result<Vec<u8>> {
     let mut encoder = Encoder {
-        counts: TextMap::default(),
-        dictionary: TextMap::default(),
+        texts: Vec::new(),
+        ids: TextMap::default(),
+        recent: Vec::new(),
+        position: 0,
+        occurrences: Vec::with_capacity(rows.len() * 8),
+        written: 0,
+        references: Vec::new(),
         writing: false,
         out: Vec::new(),
     };
@@ -68,21 +83,22 @@ pub fn encode<'a>(
         encoder.texts(block, row)?;
     }
     let mut entries: Vec<_> = encoder
-        .counts
+        .texts
         .iter()
-        .filter(|(text, (count, _))| *count > 1 && text.len() >= MIN_TEXT)
-        .map(|(text, (count, position))| (*text, *count, *position))
+        .enumerate()
+        .filter(|(_, (text, count))| *count > 1 && text.len() >= MIN_TEXT)
+        .map(|(id, (_, count))| (*count, id))
         .collect();
     // The most repeated texts get the shortest references.
-    entries.sort_unstable_by_key(|&(_, count, position)| (std::cmp::Reverse(count), position));
+    entries.sort_unstable_by_key(|&(count, id)| (std::cmp::Reverse(count), id));
     entries.truncate(MAX_ENTRIES);
     encoder.out.reserve(rows.len() * 96);
     var(&mut encoder.out, entries.len() as u64);
-    for (i, (text, ..)) in entries.iter().enumerate() {
-        string(&mut encoder.out, text);
-        encoder.dictionary.insert(text, i as u32);
+    encoder.references = vec![0; encoder.texts.len()];
+    for (i, &(_, id)) in entries.iter().enumerate() {
+        string(&mut encoder.out, encoder.texts[id].0);
+        encoder.references[id] = i as u32 + 1;
     }
-    encoder.counts = TextMap::default();
     encoder.writing = true;
 
     let mut traces: HashMap<[u8; 16], u64> = HashMap::new();
@@ -126,7 +142,9 @@ pub fn encode<'a>(
         if let Some(body) = row.raw_body() {
             encoder.value(&mut Bytes(body))?;
         }
-        if !inherit && let Some(links) = links {
+        if inherit {
+            encoder.written += links.map_or(0, |links| links.operations.iter().flatten().count());
+        } else if let Some(links) = links {
             if let Some(trace) = links.trace {
                 let next = traces.len() as u64 + 1;
                 match traces.entry(trace) {
@@ -160,12 +178,14 @@ pub fn encode<'a>(
         encoder.attributes(row, schemas, shaped)?;
         previous = (sequence, row.timestamp, Some((context, links)));
     }
+    debug_assert_eq!(encoder.written, encoder.occurrences.len());
     Ok(encoder.out)
 }
 
 impl<'a> Encoder<'a> {
     /// Counts every text of a record.
     fn texts(&mut self, block: &Block<'a>, row: &Row<'a>) -> Result<()> {
+        self.position = 0;
         if let Some(name) = row.own_event() {
             self.text(name);
         }
@@ -190,21 +210,59 @@ impl<'a> Encoder<'a> {
         Ok(())
     }
 
+    fn count(&mut self, text: &'a str) {
+        let recent = self.recent.get(self.position).copied();
+        let id = match recent.filter(|&id| self.texts[id as usize].0 == text) {
+            Some(id) => id,
+            None => {
+                let next = self.texts.len() as u32;
+                let id = *self.ids.entry(text).or_insert(next);
+                if id == next {
+                    self.texts.push((text, 0));
+                }
+                match self.recent.get_mut(self.position) {
+                    Some(recent) => *recent = id,
+                    None => self.recent.push(id),
+                }
+                id
+            }
+        };
+        self.position += 1;
+        self.texts[id as usize].1 += 1;
+        self.occurrences.push(id);
+    }
+
+    /// The reference of the next text in reading order: its dictionary index plus one, or 0.
+    fn reference(&mut self) -> u64 {
+        let id = self.occurrences[self.written];
+        self.written += 1;
+        u64::from(self.references[id as usize])
+    }
+
+    fn write_text(&mut self, text: &[u8]) {
+        let reference = self.reference();
+        var(&mut self.out, reference);
+        if reference == 0 {
+            var(&mut self.out, text.len() as u64);
+            self.out.extend_from_slice(text);
+        }
+    }
+
     fn text(&mut self, text: &'a str) {
-        if !self.writing {
-            let next = self.counts.len() as u32;
-            self.counts.entry(text).or_insert((0, next)).0 += 1;
-        } else if let Some(&index) = self.dictionary.get(text) {
-            var(&mut self.out, u64::from(index) + 1);
+        if self.writing {
+            self.write_text(text.as_bytes());
         } else {
-            self.out.push(0);
-            string(&mut self.out, text);
+            self.count(text);
         }
     }
 
     fn read_text(&mut self, bytes: &mut Bytes<'a>) -> Result<()> {
-        let text = std::str::from_utf8(bytes.utf8()?).expect("checked UTF-8");
-        self.text(text);
+        if self.writing {
+            let text = bytes.unchecked_text()?;
+            self.write_text(text);
+        } else {
+            self.count(bytes.str()?);
+        }
         Ok(())
     }
 
@@ -217,15 +275,21 @@ impl<'a> Encoder<'a> {
     fn payload(&mut self, tag: u8, bytes: &mut Bytes<'a>, tagged: bool) -> Result<()> {
         match tag {
             6 => {
-                let text = std::str::from_utf8(bytes.utf8()?).expect("checked UTF-8");
                 if !self.writing {
-                    self.text(text);
-                } else if let Some(&index) = self.dictionary.get(text) {
-                    self.out.push(15);
-                    var(&mut self.out, u64::from(index));
-                } else {
-                    self.out.push(6);
-                    string(&mut self.out, text);
+                    self.count(bytes.str()?);
+                    return Ok(());
+                }
+                let text = bytes.unchecked_text()?;
+                match self.reference() {
+                    0 => {
+                        self.out.push(6);
+                        var(&mut self.out, text.len() as u64);
+                        self.out.extend_from_slice(text);
+                    }
+                    reference => {
+                        self.out.push(15);
+                        var(&mut self.out, reference - 1);
+                    }
                 }
             }
             8 | 9 => {
@@ -316,14 +380,16 @@ impl<'a> Encoder<'a> {
         let mut scan = Bytes(bytes.0);
         let mut mismatch = 0u64;
         for (i, field) in fields.iter().enumerate() {
-            scan.utf8()?;
+            scan.unchecked_text()?;
             let tag = scan.byte()?;
             scan.value_payload(tag, None, 0)?;
             mismatch |= u64::from(kind_of(tag) != field.kind()) << i;
         }
         var(&mut self.out, mismatch);
         for (i, field) in fields.iter().enumerate() {
-            bytes.utf8()?;
+            // The schema has the name.
+            bytes.unchecked_text()?;
+            self.written += 1;
             let tag = bytes.byte()?;
             let tagged = mismatch & (1 << i) != 0 || matches!(field.kind(), 1 | 6);
             self.payload(tag, &mut bytes, tagged)?;

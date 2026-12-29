@@ -89,10 +89,17 @@ impl<'a> Bytes<'a> {
     }
 
     pub(crate) fn utf8(&mut self) -> Result<&'a [u8]> {
+        self.str().map(str::as_bytes)
+    }
+
+    pub(crate) fn str(&mut self) -> Result<&'a str> {
+        std::str::from_utf8(self.unchecked_text()?).map_err(|_| invalid("invalid UTF-8"))
+    }
+
+    /// The bytes of a text that was read before as UTF-8.
+    pub(crate) fn unchecked_text(&mut self) -> Result<&'a [u8]> {
         let len = self.count(1, usize::MAX)?;
-        let bytes = self.take(len)?;
-        std::str::from_utf8(bytes).map_err(|_| invalid("invalid UTF-8"))?;
-        Ok(bytes)
+        self.take(len)
     }
 
     fn text(&mut self, dictionary: Option<usize>) -> Result<()> {

@@ -54,6 +54,68 @@ Los casos «no existe» son los más favorables al índice.
 
 El tiempo de pared de la ingesta durable no se compara: en ese volumen mide el disco (los mismos binarios variaron de 24 a 48 s).
 
+### Ingesta durable: regresión de #76 y su recuperación (CORE-06)
+
+[`benchmark-ingest.py`](../../scripts/benchmark-ingest.py), 50.000 eventos por productor (SDK de Rust de alpha.10, JSONL con gzip en
+lotes de 5.000), ACK `fsync`, 10 rondas con los binarios alternados. i9-14900KF estable (BIOS F12), contenedor Debian 12 con 4 CPU
+fijadas y **datos en tmpfs**: mide el trabajo del servidor, no el disco. 2026-12-29, con otros programas abiertos. Cada binario usa su
+propio CLI para `init` y para el lector MCP. Cero pérdidas en todos los ensayos. La razón es la mediana de las razones por ronda
+frente a alpha.5; la CPU es la del proceso servidor, con las consultas de la sonda incluidas. Datos por ensayo:
+[`results/durable-ingest-core06.csv`](../../research/next-generation/results/durable-ingest-core06.csv).
+
+Bisección, `solo-burst` (un productor):
+
+| versión | eventos/s | frente a alpha.5 | rondas más lentas | CPU del servidor |
+|---|---:|---:|---:|---:|
+| v0.2.0-alpha.5 | 351.586 | 1 | — | 121 ms |
+| `4f99571`, justo antes de #76 | 347.134 | 1,000 | 5/10 | 123 ms |
+| **`5b5595c`, #76** (índice por bloque y códec Contextual) | 284.574 | **0,830** | 10/10 | 155 ms |
+| `78a790b`, #90 (tras #91, DEFLATE nivel 2) | 287.321 | 0,818 | 10/10 | 155 ms |
+| `b7cfe12`, #96 (tras #93, índice del segmento activo) | 294.980 | 0,857 | 10/10 | 145 ms |
+| `002f7f8`, #104 (plano de control) | 279.406 | 0,806 | 10/10 | 156 ms |
+| v0.3.0-alpha.10 (tras #112) | 288.850 | 0,812 | 10/10 | 145 ms |
+
+Con `four-burst-mcp` (cuatro productores y un lector MCP): `4f99571` 0,982; #76 0,875; alpha.10 0,849. **La caída entera es de #76**;
+desde ahí la razón se queda entre 0,81 y 0,86 sin tendencia, así que ni #91, ni #104, ni #112 añaden nada que se distinga del ruido.
+
+Tiempo por etapa de los mismos 50.000 eventos, un hilo, sin `fsync`, mejor de 40 pasadas (prueba ignorada `ingest_stages`):
+
+| etapa | alpha.10 | ahora |
+|---|---:|---:|
+| gzip y JSONL → bloque Raw | 82,6 ms | 22,1 ms |
+| leer y validar el bloque Raw | 4,5 ms | 3,9 ms |
+| códec Contextual (de #76) | 15,7 ms | 6,7 ms |
+| DEFLATE nivel 2 y sumas | 4,4 ms | 4,2 ms |
+| índice por bloque (de #76) | 8,9 ms | 4,0 ms |
+
+Qué cambió, con **los mismos bytes** en disco (bloques, catálogo e índices idénticos a los de alpha.10 al importar 100.000 eventos de
+`workload.py` y el conjunto golden 0.3):
+
+- el índice deja de reunir los valores de un atributo cuando ya no caben en el filtro del bloque (antes los reunía todos para
+  descartarlos después) y no repite el trabajo si un registro repite el valor del anterior;
+- el códec busca cada texto en la tabla una vez, no dos, y valida UTF-8 una vez por lectura;
+- los registros JSONL corrientes se codifican sin construir un `serde_json::Value`; los que tienen algo poco común (exponentes,
+  excepciones, miembros repetidos o desconocidos) siguen el camino de siempre. Una prueba y el objetivo de fuzzing `jsonl` exigen que
+  los dos caminos den los mismos bytes o el mismo error.
+
+Antes y después (mediana de 10 rondas; entre paréntesis, la razón frente a alpha.5). En las 20 rondas alpha.10 fue el más lento de los
+tres y la versión nueva la más rápida:
+
+| | alpha.5 | alpha.10 | ahora |
+|---|---:|---:|---:|
+| `solo-burst`, eventos/s | 354.038 | 295.901 (0,835) | **543.685 (1,581)** |
+| … CPU del servidor | 117 ms | 140 ms | 60 ms |
+| `four-burst-mcp`, eventos/s | 868.149 | 761.634 (0,865) | **1.210.368 (1,391)** |
+| … CPU del servidor | 482 ms | 572 ms | 249 ms |
+
+Otros programas del equipo reducían a ratos la CPU disponible a la mitad. Por eso una ronda de esta tabla solo cuenta si un bucle fijo
+en las 4 CPU va, antes y después de ella, a menos de un 15 % de su velocidad normal; el criterio no mira los resultados (se
+descartaron 5 de 25 rondas). Sin ese filtro las razones fueron 1,57 con un productor y 1,50 y 1,26 con cuatro; esos ensayos están
+también en los datos (`ungated-*`).
+
+No medido: Windows (no hay binario publicado del servidor antiguo y este equipo no puede enlazarlo), disco real, y registros con
+excepción, que no toman el camino corto.
+
 ### Flush fuera del mutex (E-006)
 
 8 productores, 150 lotes de 50 eventos cada uno, ACK `fsync`, 12 ensayos con el orden de los binarios alternado. Mediana y rango:
@@ -303,6 +365,7 @@ python3 lab.py open --server base=… --server final=… --data w1m.jsonl --work
 python3 lab.py refresh --build base=… --build final=… --data w1m.jsonl --work r
 sh flush_trials.sh lab.py work out 12 base=… final=…
 sh mutants.sh <repositorio> <temporal>
+python3 ../../../scripts/benchmark-ingest.py --cli …/latticelog --server …/latticelog-server --producer …/ingest_bench --case solo-burst
 python3 mcp_bench.py --binary …/latticelog --work b --records 1000000 --warn-rate 0.02 --out r.json
 python3 mcp_bench.py --binary …/latticelog --work b --records 1000000 --warn-rate 0.02 --rare-rate 3 --strategies shell-router,rare-then-pack
 python3 mcp_bench.py --binary …/latticelog --work b --records 1000000 --warn-rate 0.02 --compact --strategies context-pack,rare-then-pack
