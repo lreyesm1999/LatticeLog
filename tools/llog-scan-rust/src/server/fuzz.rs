@@ -197,9 +197,13 @@ pub fn jsonl(data: &[u8]) {
         .split(|&byte| byte == b'\n')
         .filter(|line| line.windows(8).any(|window| window == b"\"record\""))
         .count() as u32;
-    if let Ok(normalized) =
-        exchange::normalize(data, "00000000000000000000000000000001", 1, count.max(1))
-    {
+    let [direct, general] = [true, false].map(|direct| {
+        let producer = "00000000000000000000000000000001";
+        exchange::normalize_with(data, producer, 1, count.max(1), direct)
+            .map_err(|error| error.to_string())
+    });
+    assert_eq!(direct, general, "the two readers of records disagree");
+    if let Ok(normalized) = direct {
         let _ = wire::decode_block(&normalized, count.max(1));
     }
 }

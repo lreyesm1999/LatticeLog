@@ -1,5 +1,6 @@
 //! Canonical JSONL ingestion, normalized to a Raw block for the common writer.
 use super::{
+    lines,
     store::{Segment, Store},
     wire::{Block, Row, Schema, signed, string, var},
 };
@@ -166,18 +167,47 @@ pub fn read_line(input: &mut impl BufRead, line: &mut Vec<u8>) -> Result<bool> {
 }
 
 pub fn normalize(data: &[u8], producer: &str, first: u64, count: u32) -> Result<Vec<u8>> {
+    normalize_with(data, producer, first, count, true)
+}
+
+/// `direct` lets records take the shortcut of [`lines`]; without it every line goes through `Value`. Both ways give the
+/// same bytes and the same errors.
+pub(super) fn normalize_with(
+    data: &[u8],
+    producer: &str,
+    first: u64,
+    count: u32,
+    direct: bool,
+) -> Result<Vec<u8>> {
     let document = std::str::from_utf8(data).map_err(|_| invalid("JSONL is not UTF-8"))?;
     let document = document.strip_prefix('\u{feff}').unwrap_or(document);
     let mut schema_refs = HashMap::new();
     let mut context_refs = HashMap::new();
     let mut schemas = Vec::new();
     let mut contexts = Vec::new();
-    let mut records = Vec::new();
+    let mut records = Vec::with_capacity(data.len() / 2);
     let mut header = false;
     let mut rows = 0u32;
+    let mut scratch = lines::Scratch::default();
     for line in document.lines().filter(|line| !line.is_empty()) {
         if line.len() > 1024 * 1024 {
             return Err(invalid("JSONL line exceeds 1 MiB"));
+        }
+        if header
+            && rows < count
+            && direct
+            && lines::record(
+                line,
+                &schema_refs,
+                &context_refs,
+                first + u64::from(rows),
+                &mut scratch,
+                &mut records,
+            )
+            .is_some()
+        {
+            rows += 1;
+            continue;
         }
         let value: Value = serde_json::from_str(line)?;
         let kind = required_string(&value["type"])?;
@@ -256,10 +286,77 @@ fn parse<T: std::str::FromStr>(value: &Value) -> Result<T> {
 }
 
 fn timestamp(value: &Value) -> Result<i64> {
-    DateTime::parse_from_rfc3339(required_string(value)?)
+    timestamp_text(required_string(value)?)
+}
+
+pub(super) fn timestamp_text(text: &str) -> Result<i64> {
+    if let Some(time) = utc_nanos(text) {
+        return Ok(time);
+    }
+    DateTime::parse_from_rfc3339(text)
         .ok()
         .and_then(|time| time.timestamp_nanos_opt())
         .ok_or_else(|| invalid("invalid JSONL timestamp"))
+}
+
+/// Nanoseconds since 1970 of `YYYY-MM-DDThh:mm:ss[.fraction]Z`, the form LatticeLog and its SDKs write. Anything else,
+/// leap seconds and years that nanoseconds cannot reach included, is left to the full parser.
+fn utc_nanos(text: &str) -> Option<i64> {
+    let (head, fraction) = text
+        .as_bytes()
+        .strip_suffix(b"Z")?
+        .split_first_chunk::<19>()?;
+    let separators = [head[4], head[7], head[10], head[13], head[16]];
+    if separators != *b"--T::" {
+        return None;
+    }
+    let digits = |bytes: &[u8]| {
+        bytes.iter().try_fold(0i64, |value, byte| {
+            byte.is_ascii_digit()
+                .then(|| value * 10 + i64::from(byte - b'0'))
+        })
+    };
+    let (year, month, day) = (
+        digits(&head[..4])?,
+        digits(&head[5..7])?,
+        digits(&head[8..10])?,
+    );
+    let (hour, minute, second) = (
+        digits(&head[11..13])?,
+        digits(&head[14..16])?,
+        digits(&head[17..])?,
+    );
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days = match month {
+        2 => 28 + i64::from(leap),
+        4 | 6 | 9 | 11 => 30,
+        1..=12 => 31,
+        _ => return None,
+    };
+    if !(1700..2200).contains(&year)
+        || !(1..=days).contains(&day)
+        || hour > 23
+        || minute > 59
+        || second > 59
+    {
+        return None;
+    }
+    let nanos = match fraction {
+        [] => 0,
+        [b'.', fraction @ ..] if (1..=9).contains(&fraction.len()) => {
+            digits(fraction)? * 10i64.pow(9 - fraction.len() as u32)
+        }
+        _ => return None,
+    };
+    // Days since 0000-03-01 of the proleptic Gregorian calendar, whose years then end with the leap day.
+    let (year, month) = if month > 2 {
+        (year, month - 3)
+    } else {
+        (year - 1, month + 9)
+    };
+    let day = year * 365 + year / 4 - year / 100 + year / 400 + (month * 153 + 2) / 5 + day - 1;
+    let seconds = (day - 719_468) * 86_400 + hour * 3_600 + minute * 60 + second;
+    Some(seconds * 1_000_000_000 + nanos)
 }
 
 fn enum_number(value: &Value, names: &[&str]) -> Result<u8> {
@@ -476,7 +573,7 @@ fn exception(value: &Value, out: &mut Vec<u8>, depth: u8) -> Result<()> {
     Ok(())
 }
 
-fn hex_bytes<const N: usize>(text: &str) -> Result<[u8; N]> {
+pub(super) fn hex_bytes<const N: usize>(text: &str) -> Result<[u8; N]> {
     if text.len() != N * 2 {
         return Err(invalid("incorrect hexadecimal length"));
     }
@@ -492,7 +589,7 @@ fn hex_bytes<const N: usize>(text: &str) -> Result<[u8; N]> {
     Ok(bytes)
 }
 
-fn encode_value(value: &Value, out: &mut Vec<u8>, depth: u8) -> Result<()> {
+pub(super) fn encode_value(value: &Value, out: &mut Vec<u8>, depth: u8) -> Result<()> {
     if depth > 32 {
         return Err(invalid("JSONL value nesting too deep"));
     }

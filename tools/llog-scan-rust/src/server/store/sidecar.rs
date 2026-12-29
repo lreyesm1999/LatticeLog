@@ -97,9 +97,17 @@ fn bit(hash: u64, i: u32, bits: u32) -> u32 {
     first.wrapping_add(i.wrapping_mul(step)) % bits
 }
 
-struct Attribute {
-    name: String,
+/// How many keys the filter of a block of `stored` bytes may hold.
+fn key_budget(stored: u64) -> usize {
+    (stored as usize / BUDGET_SHARE).max(MIN_BUDGET) * 8 / BITS_PER_KEY
+}
+
+struct Attribute<'a> {
+    name: &'a str,
+    /// The value added last: records in a row often repeat it, and adding it again changes nothing.
+    last: Option<(u8, &'a [u8])>,
     kinds: u8,
+    /// The first `budget + 1` keys: with that many the attribute is not keyed, however many more it has.
     keys: KeySet,
     /// Bounds as f64. Rounding keeps order, so comparing a rounded bound with a rounded literal, bounds included, never
     /// rules out a value that the exact comparison accepts.
@@ -176,8 +184,9 @@ impl Builder {
         rows: &[Row<'_>],
         schemas: &Schemas,
     ) -> Result<()> {
+        let budget = key_budget(stored);
         let mut links = KeySet::default();
-        let mut attributes: Vec<Attribute> = Vec::new();
+        let mut attributes: Vec<Attribute<'_>> = Vec::new();
         let mut complete = true;
         let mut buffer = Vec::with_capacity(128);
         let mut previous = None;
@@ -221,7 +230,8 @@ impl Builder {
                     }
                     None => {
                         attributes.push(Attribute {
-                            name: name.to_owned(),
+                            name,
+                            last: None,
                             kinds: 0,
                             keys: KeySet::default(),
                             min: f64::INFINITY,
@@ -231,21 +241,20 @@ impl Builder {
                     }
                 };
                 position = index + 1;
-                attributes[index].add(value, &mut buffer)
+                attributes[index].add(value, budget, &mut buffer)
             })?;
         }
-        self.encode(offset, stored, links, complete.then_some(attributes));
+        self.encode(offset, budget, links, complete.then_some(attributes));
         Ok(())
     }
 
     fn encode(
         &mut self,
         offset: u64,
-        stored: u64,
+        budget: usize,
         mut keys: KeySet,
-        attributes: Option<Vec<Attribute>>,
+        attributes: Option<Vec<Attribute<'_>>>,
     ) {
-        let budget = (stored as usize / BUDGET_SHARE).max(MIN_BUDGET) * 8 / BITS_PER_KEY;
         let mut flags = 0;
         if keys.len() <= budget {
             flags |= LINKS;
@@ -274,7 +283,7 @@ impl Builder {
             attributes
         });
         if let Some(attributes) = &mut attributes {
-            attributes.sort_by(|a, b| a.name.cmp(&b.name));
+            attributes.sort_by(|a, b| a.name.cmp(b.name));
         }
         let out = &mut self.blocks;
         wire::var(out, offset - self.last_offset);
@@ -295,13 +304,14 @@ impl Builder {
             wire::var(out, attributes.len() as u64);
             for attribute in attributes {
                 let next = self.names.len();
-                let reference = *self
-                    .references
-                    .entry(attribute.name)
-                    .or_insert_with_key(|name| {
-                        self.names.push(name.clone());
+                let reference = match self.references.get(attribute.name) {
+                    Some(&reference) => reference,
+                    None => {
+                        self.references.insert(attribute.name.to_owned(), next);
+                        self.names.push(attribute.name.to_owned());
                         next
-                    });
+                    }
+                };
                 wire::var(out, reference as u64);
                 out.push(attribute.kinds);
                 if attribute.kinds & RANGED != 0 {
@@ -414,8 +424,13 @@ impl Live {
     }
 }
 
-impl Attribute {
-    fn add(&mut self, value: WireValue<'_>, buffer: &mut Vec<u8>) -> Result<()> {
+impl<'a> Attribute<'a> {
+    fn add(&mut self, value: WireValue<'a>, budget: usize, buffer: &mut Vec<u8>) -> Result<()> {
+        if self.last == Some((value.tag, value.payload)) {
+            return Ok(());
+        }
+        self.last = Some((value.tag, value.payload));
+        let room = self.keys.len() <= budget;
         let mut number = |number: f64, kinds: &mut u8| {
             if number.is_nan() {
                 *kinds |= OTHER;
@@ -435,8 +450,10 @@ impl Attribute {
                     bytes.var()? as f64
                 };
                 number(float, &mut self.kinds);
-                self.keys
-                    .insert(Key::Number(&self.name, float).hash_with(buffer));
+                if room {
+                    self.keys
+                        .insert(Key::Number(self.name, float).hash_with(buffer));
+                }
             }
             5 => {
                 self.kinds |= FLOAT;
@@ -451,13 +468,17 @@ impl Attribute {
             6 | 15 => {
                 self.kinds |= TEXT;
                 let text = value.plain_text()?;
-                self.keys
-                    .insert(Key::Text(&self.name, text).hash_with(buffer));
+                if room {
+                    self.keys
+                        .insert(Key::Text(self.name, text).hash_with(buffer));
+                }
             }
             12 => {
                 self.kinds |= UUID;
-                self.keys
-                    .insert(Key::Uuid(&self.name, value.payload).hash_with(buffer));
+                if room {
+                    self.keys
+                        .insert(Key::Uuid(self.name, value.payload).hash_with(buffer));
+                }
             }
             _ => self.kinds |= OTHER,
         }
@@ -906,13 +927,15 @@ mod tests {
     #[test]
     fn the_live_index_follows_its_builder_through_rewinds() {
         let live = Live::new(Builder::default());
-        live.builder().encode(40, 4096, traces(&["a"]), None);
+        live.builder()
+            .encode(40, key_budget(4096), traces(&["a"]), None);
         let first = live.snapshot().unwrap();
         assert!(holds(&first, 40, "a"));
         assert!(Arc::ptr_eq(&first, &live.snapshot().unwrap()));
 
         // A reader keeps the first copy: the next one is extended from a clone.
-        live.builder().encode(100, 4096, traces(&["b"]), None);
+        live.builder()
+            .encode(100, key_budget(4096), traces(&["b"]), None);
         let second = live.snapshot().unwrap();
         assert!(first.block(&Entry::new(100, 4096, 3, 1)).is_none());
         assert!(holds(&second, 40, "a") && holds(&second, 100, "b"));
@@ -921,14 +944,55 @@ mod tests {
         // An append adds its block, a reader looks, and the write fails: the block is undone and another one takes its
         // offset.
         let mark = live.builder().mark();
-        live.builder().encode(200, 4096, traces(&["undone"]), None);
+        live.builder()
+            .encode(200, key_budget(4096), traces(&["undone"]), None);
         assert!(holds(&live.snapshot().unwrap(), 200, "undone"));
         live.builder().rewind(mark);
-        live.builder().encode(200, 4096, traces(&["written"]), None);
+        live.builder()
+            .encode(200, key_budget(4096), traces(&["written"]), None);
         let index = live.snapshot().unwrap();
         assert!(holds(&index, 200, "written"));
         assert!(!holds(&index, 200, "undone"));
         assert!(holds(&index, 40, "a") && holds(&index, 100, "b"));
         assert_eq!(index.blocks.len(), 3);
+    }
+
+    /// Collecting stops once an attribute cannot be keyed, and only then: one with exactly as many values as the
+    /// filter holds is keyed whole, and one more value leaves it out, with its range complete.
+    #[test]
+    fn an_attribute_is_keyed_up_to_the_budget_of_its_block() {
+        let budget = key_budget(4096);
+        for distinct in [budget, budget + 1, budget + 500] {
+            let mut lines = String::from(
+                "{\"type\":\"header\",\"format\":\"latticelog.jsonl\",\"version\":1}\n",
+            );
+            for i in 0..distinct {
+                // Every value twice, once in a row and once after all the others.
+                for (at, value) in [(0, i), (1, i), (2, distinct - 1 - i)] {
+                    lines += &format!(
+                        "{{\"type\":\"record\",\"seq\":\"{}\",\"time\":\"2026-01-01T00:00:00Z\",\
+                         \"severity_number\":9,\"attributes\":[[\"order\",{value}]]}}\n",
+                        i * 3 + at + 1
+                    );
+                }
+            }
+            let count = distinct as u32 * 3;
+            let id = "07".repeat(16);
+            let data = crate::server::exchange::normalize(lines.as_bytes(), &id, 1, count).unwrap();
+            let decoded = crate::server::wire::decode_block(&data, count).unwrap();
+            let live = Live::new(Builder::default());
+            let rows = &decoded.block.rows;
+            live.builder()
+                .add(40, 4096, &decoded.block, rows, &decoded.schemas)
+                .unwrap();
+            let index = live.snapshot().unwrap();
+            let probe = index.block(&Entry::new(40, 4096, 3, count)).unwrap();
+            let equals = |value: f64| probe.equals("order", Literal::Number(value, "-"));
+            assert!((0..distinct).all(|i| equals(i as f64)));
+            // Inside the range, only an attribute without keys accepts a value that no record has.
+            assert_eq!(equals(0.5), distinct > budget);
+            assert!(!equals(distinct as f64));
+            assert!(probe.reaches("order", Side::Above, distinct as f64 - 1.5));
+        }
     }
 }

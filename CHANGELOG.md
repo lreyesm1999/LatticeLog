@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Changed
+
+- Durable ingest is faster, with the same bytes on disk. The block index and the Contextual codec of 0.3 had made it
+  13–17 % slower than 0.2.0-alpha.5; both now cost less than half, and common JSONL records are encoded without an
+  intermediate JSON tree. Measured on Linux with the Rust SDK, `fsync` acknowledgement and data in memory: 1.58× the events
+  per second of 0.2.0-alpha.5 with one producer and 1.39× with four, for about half the server CPU.
+
 ### Fixed
 
 - `latticelog-server`: on Linux and macOS, `init` and the other commands that need the server stopped could report

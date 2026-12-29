@@ -23,6 +23,7 @@ mod ha;
 mod insight;
 mod kms;
 mod lease;
+mod lines;
 pub mod local;
 mod local_index;
 mod log;
